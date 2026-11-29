@@ -104,12 +104,45 @@ export const useStore = create<AppState>()(
       name: 'ai-summary-storage',
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<AppState>;
+        const safeNotes: Note[] = Array.isArray(persisted.notes)
+          ? persisted.notes
+              .filter((n): n is Note => Boolean(n && typeof n === 'object'))
+              .map((n, index) => ({
+                id: typeof n.id === 'string' && n.id ? n.id : `note-${index}`,
+                title: typeof n.title === 'string' ? n.title : 'Untitled Note',
+                originalText: typeof n.originalText === 'string' ? n.originalText : '',
+                summary: typeof n.summary === 'string' ? n.summary : '',
+                date: typeof n.date === 'string' && n.date ? n.date : new Date().toISOString(),
+                folder: typeof n.folder === 'string' && n.folder ? n.folder : 'Uncategorized',
+                syncSource: n.syncSource,
+              }))
+          : [];
+        const safeFlashcardSets: FlashcardSet[] = Array.isArray(persisted.flashcardSets)
+          ? persisted.flashcardSets
+              .filter((s): s is FlashcardSet => Boolean(s && typeof s === 'object'))
+              .map((s, index) => ({
+                id: typeof s.id === 'string' && s.id ? s.id : `fc-${index}`,
+                noteId: typeof s.noteId === 'string' ? s.noteId : '',
+                title: typeof s.title === 'string' ? s.title : 'Flashcards',
+                cards: Array.isArray(s.cards) ? s.cards : [],
+              }))
+          : [];
+        const safeQuizSets: QuizSet[] = Array.isArray(persisted.quizSets)
+          ? persisted.quizSets
+              .filter((q): q is QuizSet => Boolean(q && typeof q === 'object'))
+              .map((q, index) => ({
+                id: typeof q.id === 'string' && q.id ? q.id : `quiz-${index}`,
+                noteId: typeof q.noteId === 'string' ? q.noteId : '',
+                title: typeof q.title === 'string' ? q.title : 'Practice Quiz',
+                questions: Array.isArray(q.questions) ? q.questions : [],
+              }))
+          : [];
         return {
           ...currentState,
           ...persisted,
-          notes: Array.isArray(persisted.notes) ? persisted.notes : [],
-          flashcardSets: Array.isArray(persisted.flashcardSets) ? persisted.flashcardSets : [],
-          quizSets: Array.isArray(persisted.quizSets) ? persisted.quizSets : [],
+          notes: safeNotes,
+          flashcardSets: safeFlashcardSets,
+          quizSets: safeQuizSets,
           pendingSummaries: Array.isArray(persisted.pendingSummaries) ? persisted.pendingSummaries : [],
         };
       },

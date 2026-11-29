@@ -1,136 +1,201 @@
 import React, { useState } from 'react';
-import { Search, Folder, FileText, Trash2, Clock, MoreVertical } from 'lucide-react';
-import { useStore } from '../store/useStore';
+import { motion } from 'motion/react';
+import { Search, Folder, FileText, Trash2, Clock, ArrowRight, Plus } from 'lucide-react';
+import { useStore, Note } from '../store/useStore';
+import { PageHeader } from './ui/Typography';
+import { InputField } from './ui/InputField';
+import { EmptyState } from './ui/EmptyState';
+import { PrimaryButton } from './ui/Button';
+import { ConfirmDialog } from './ui/Modal';
 
 interface NotesListProps {
   onSelectNote: (id: string) => void;
+  onCreateNew?: () => void;
 }
 
-export function NotesList({ onSelectNote }: NotesListProps) {
+export function NotesList({ onSelectNote, onCreateNew }: NotesListProps) {
   const { notes, deleteNote } = useStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
-  const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
+  const [notePendingDelete, setNotePendingDelete] = useState<Note | null>(null);
 
-  const folders = Array.from(new Set(notes.map(n => n.folder)));
+  const folders = Array.from(new Set(notes.map((n) => n.folder || 'Uncategorized')));
 
-  const filteredNotes = notes.filter(note => {
-    const matchesSearch = note.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                          note.summary.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesFolder = selectedFolder ? note.folder === selectedFolder : true;
+  const filteredNotes = notes.filter((note) => {
+    const query = searchQuery.toLowerCase();
+    const matchesSearch =
+      (note.title ?? '').toLowerCase().includes(query) ||
+      (note.summary ?? '').toLowerCase().includes(query);
+    const matchesFolder = selectedFolder
+      ? (note.folder || 'Uncategorized') === selectedFolder
+      : true;
     return matchesSearch && matchesFolder;
   });
 
   return (
-    <div className="max-w-5xl mx-auto p-6 pb-24 md:pb-8 space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900">My Notes</h2>
-          <p className="text-gray-600">Organize and review your summaries.</p>
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+      <PageHeader
+        eyebrow="Library"
+        icon={<Folder className="w-4 h-4" />}
+        title="My Notes"
+        description="Search, read, edit, and export your saved Madhyamik summaries offline."
+        actions={
+          onCreateNew ? (
+            <PrimaryButton
+              variant="brand"
+              leftIcon={<Plus className="w-4 h-4" />}
+              onClick={onCreateNew}
+            >
+              New Summary
+            </PrimaryButton>
+          ) : undefined
+        }
+      />
+
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex gap-2 overflow-x-auto pb-1 hide-scrollbar">
+          <button
+            type="button"
+            onClick={() => setSelectedFolder(null)}
+            className={`min-h-[40px] px-4 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap transition-colors border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 ${
+              selectedFolder === null
+                ? 'bg-[#111827] border-[#111827] text-white'
+                : 'bg-white border-[#E5E7EB] text-[#475569] hover:bg-[#F8FAFC] hover:text-[#111827]'
+            }`}
+          >
+            All Notes ({notes.length})
+          </button>
+          {folders.map((folder) => (
+            <button
+              key={folder}
+              type="button"
+              onClick={() => setSelectedFolder(folder)}
+              className={`min-h-[40px] px-4 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap transition-colors border flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 ${
+                selectedFolder === folder
+                  ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8]'
+                  : 'bg-white border-[#E5E7EB] text-[#475569] hover:bg-[#F8FAFC] hover:text-[#111827]'
+              }`}
+            >
+              <Folder className="w-3.5 h-3.5" />
+              <span>{folder}</span>
+            </button>
+          ))}
         </div>
-        
-        <div className="relative w-full md:w-72">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4" />
-          <input
+
+        <div className="w-full md:w-72 shrink-0">
+          <InputField
             type="text"
+            aria-label="Search saved notes"
             placeholder="Search notes..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-white border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500"
+            leftIcon={<Search className="w-4 h-4" />}
           />
         </div>
       </div>
 
-      <div className="flex gap-2 overflow-x-auto pb-2">
-        <button
-          onClick={() => setSelectedFolder(null)}
-          className={`px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
-            selectedFolder === null ? 'bg-gray-900 text-white' : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
-          }`}
-        >
-          All Notes
-        </button>
-        {folders.map(folder => (
-          <button
-            key={folder}
-            onClick={() => setSelectedFolder(folder)}
-            className={`px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors flex items-center gap-2 ${
-              selectedFolder === folder ? 'bg-blue-100 text-blue-700 border border-blue-200' : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
-            }`}
-          >
-            <Folder className="w-3 h-3" />
-            {folder}
-          </button>
-        ))}
-      </div>
-
       {filteredNotes.length === 0 ? (
-        <div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed">
-          <FileText className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-          <h3 className="text-lg font-medium text-gray-900">No notes found</h3>
-          <p className="text-gray-500">Create a new summary to see it here.</p>
-        </div>
+        <EmptyState
+          icon={<FileText className="w-6 h-6" />}
+          title={notes.length === 0 ? 'Your library is empty' : 'No matching notes'}
+          description={
+            notes.length === 0
+              ? 'Create a summary or save a Study Mode lesson to access it anytime offline.'
+              : 'Try adjusting your search keywords or folder filter.'
+          }
+          action={
+            notes.length === 0 && onCreateNew ? (
+              <PrimaryButton
+                variant="brand"
+                leftIcon={<Plus className="w-4 h-4" />}
+                onClick={onCreateNew}
+              >
+                Create Summary
+              </PrimaryButton>
+            ) : undefined
+          }
+        />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredNotes.map(note => (
-            <div key={note.id} className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm hover:shadow-md transition-shadow group flex flex-col h-48 relative">
-              <div className="flex justify-between items-start mb-2">
-                <h3 
-                  onClick={() => onSelectNote(note.id)}
-                  className="font-semibold text-gray-900 line-clamp-1 cursor-pointer hover:text-blue-600 pr-8"
-                >
-                  {note.title}
-                </h3>
-                <div className="flex items-center gap-1 absolute right-4 top-4">
-                  <button 
-                    onClick={() => deleteNote(note.id)}
-                    className="p-1 text-gray-400 hover:text-red-500 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity"
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.2 }}
+          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+        >
+          {filteredNotes.map((note) => (
+            <article
+              key={note.id}
+              className="bg-white rounded-2xl border border-[#E5E7EB] shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-[#BFDBFE] transition-colors flex flex-col justify-between min-h-[188px] overflow-hidden"
+            >
+              <div className="p-5 flex-1 flex flex-col">
+                <div className="flex items-start justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectNote(note.id)}
+                    className="text-left flex-1 min-w-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 rounded-lg"
+                  >
+                    <h3 className="font-display font-semibold text-base text-[#111827] group-hover:text-[#2563EB] transition-colors line-clamp-1">
+                      {note.title || 'Untitled Note'}
+                    </h3>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotePendingDelete(note)}
+                    aria-label={`Delete ${note.title || 'note'}`}
                     title="Delete Note"
-                    aria-label="Delete Note"
+                    className="min-w-[36px] min-h-[36px] -mt-1.5 -mr-1.5 inline-flex items-center justify-center rounded-xl text-[#94A3B8] hover:text-rose-600 hover:bg-rose-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35 shrink-0"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
-                  <div className="relative">
-                    <button 
-                      onClick={() => setActiveMenuId(activeMenuId === note.id ? null : note.id)}
-                      className="p-1 text-gray-400 hover:text-gray-700 transition-colors"
-                      title="More Options"
-                    >
-                      <MoreVertical className="w-4 h-4" />
-                    </button>
-                    {activeMenuId === note.id && (
-                      <div className="absolute right-0 mt-1 w-40 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-20">
-                        <button 
-                          className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
-                          onClick={() => {
-                            setActiveMenuId(null);
-                            onSelectNote(note.id);
-                          }}
-                        >
-                          Open Note
-                        </button>
-                      </div>
-                    )}
-                  </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectNote(note.id)}
+                  className="text-left mt-2.5 flex-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 rounded-lg"
+                >
+                  <p className="text-sm text-[#475569] line-clamp-3 leading-relaxed">
+                    {(note.summary ?? '').replace(/[*#`]/g, '').trim() || 'No summary preview'}
+                  </p>
+                </button>
               </div>
-              
-              <p className="text-sm text-gray-600 line-clamp-3 mb-auto cursor-pointer mt-2" onClick={() => onSelectNote(note.id)}>
-                {note.summary.replace(/[*#]/g, '')}
-              </p>
-              
-              <div className="flex items-center justify-between mt-4 pt-4 border-t border-gray-100 text-xs text-gray-500">
-                <span className="flex items-center gap-1">
-                  <Folder className="w-3 h-3" /> {note.folder}
-                </span>
-                <span className="flex items-center gap-1">
-                  <Clock className="w-3 h-3" /> {new Date(note.date).toLocaleDateString()}
-                </span>
+
+              <div className="px-5 py-3 border-t border-[#F1F5F9] bg-[#F8FAFC]/70 flex items-center justify-between gap-2 text-xs text-[#64748B]">
+                <div className="flex items-center gap-2 min-w-0 truncate tabular-nums">
+                  <span className="truncate">{note.folder || 'Uncategorized'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 shrink-0">
+                    <Clock className="w-3 h-3" />
+                    {note.date ? new Date(note.date).toLocaleDateString() : 'Saved'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSelectNote(note.id)}
+                  className="inline-flex items-center gap-1 font-semibold text-[#2563EB] hover:text-[#1D4ED8] shrink-0"
+                >
+                  <span>Open</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-            </div>
+            </article>
           ))}
-        </div>
+        </motion.div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(notePendingDelete)}
+        onClose={() => setNotePendingDelete(null)}
+        onConfirm={() => {
+          if (notePendingDelete) {
+            deleteNote(notePendingDelete.id);
+          }
+        }}
+        title="Delete saved note?"
+        description={`"${notePendingDelete?.title || 'This note'}" will be permanently removed from your local library.`}
+        confirmLabel="Delete Note"
+        tone="danger"
+      />
     </div>
   );
 }

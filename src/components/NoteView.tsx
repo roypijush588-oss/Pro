@@ -1,31 +1,47 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useStore } from '../store/useStore';
-import { Columns, MessageSquare, Volume2, VolumeX, Edit3, Save, MoreVertical, X, Download } from 'lucide-react';
+import {
+  Columns,
+  MessageSquare,
+  Volume2,
+  VolumeX,
+  Edit3,
+  Save,
+  MoreVertical,
+  X,
+  Download,
+  Send,
+  ArrowLeft,
+} from 'lucide-react';
 import Markdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { chatWithSummary, formatGeminiErrorMessage } from '../lib/gemini';
 import html2pdf from 'html2pdf.js';
+import { Surface } from './ui/Surface';
+import { IconButton } from './ui/Button';
+import { StatusPill } from './ui/StatusIndicator';
 
 interface NoteViewProps {
   noteId: string;
+  onBack?: () => void;
 }
 
-export function NoteView({ noteId }: NoteViewProps) {
-  const note = useStore(state => state.notes.find(n => n.id === noteId));
-  const updateNote = useStore(state => state.updateNote);
+export function NoteView({ noteId, onBack }: NoteViewProps) {
+  const note = useStore((state) => state.notes.find((n) => n.id === noteId));
+  const updateNote = useStore((state) => state.updateNote);
   const [isComparing, setIsComparing] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isFlatView, setIsFlatView] = useState(false);
   const [editedSummary, setEditedSummary] = useState('');
   const [showMenu, setShowMenu] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
-  
+
   // Chat state
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
-  const [messages, setMessages] = useState<{role: 'user'|'ai', content: string}[]>([]);
+  const [messages, setMessages] = useState<{ role: 'user' | 'ai'; content: string }[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
@@ -34,7 +50,7 @@ export function NoteView({ noteId }: NoteViewProps) {
 
   useEffect(() => {
     if (note) {
-      setEditedSummary(note.summary);
+      setEditedSummary(note.summary ?? '');
     }
   }, [note]);
 
@@ -52,7 +68,22 @@ export function NoteView({ noteId }: NoteViewProps) {
     };
   }, [noteId]);
 
-  if (!note) return <div className="p-8 text-center">Note not found</div>;
+  if (!note) {
+    return (
+      <div className="max-w-3xl mx-auto p-8 text-center space-y-3">
+        <p className="text-base font-medium text-[#111827]">Note not found</p>
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]"
+          >
+            ← Back to My Notes
+          </button>
+        )}
+      </div>
+    );
+  }
 
   const handleToggleEdit = () => {
     if (isEditing) {
@@ -62,11 +93,12 @@ export function NoteView({ noteId }: NoteViewProps) {
   };
 
   const handleTTS = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     if (isPlaying) {
       window.speechSynthesis.cancel();
       setIsPlaying(false);
     } else {
-      const utterance = new SpeechSynthesisUtterance(note.summary.replace(/[*#]/g, ''));
+      const utterance = new SpeechSynthesisUtterance((note.summary ?? '').replace(/[*#]/g, ''));
       utterance.onend = () => setIsPlaying(false);
       window.speechSynthesis.speak(utterance);
       setIsPlaying(true);
@@ -77,21 +109,35 @@ export function NoteView({ noteId }: NoteViewProps) {
     e.preventDefault();
     if (!chatInput.trim()) return;
     if (!navigator.onLine) {
-      setMessages(prev => [...prev, { role: 'user', content: chatInput }, { role: 'ai', content: "You're currently offline. AI chat requires an internet connection, though you can still read and edit this saved note." }]);
+      setMessages((prev) => [
+        ...prev,
+        { role: 'user', content: chatInput },
+        {
+          role: 'ai',
+          content:
+            "You're currently offline. AI chat requires an internet connection, though you can still read and edit this saved note.",
+        },
+      ]);
       setChatInput('');
       return;
     }
 
     const userMsg = chatInput;
-    setMessages(prev => [...prev, { role: 'user', content: userMsg }]);
+    setMessages((prev) => [...prev, { role: 'user', content: userMsg }]);
     setChatInput('');
     setIsChatting(true);
 
     try {
       const reply = await chatWithSummary(note.summary, userMsg);
-      setMessages(prev => [...prev, { role: 'ai', content: reply }]);
+      setMessages((prev) => [...prev, { role: 'ai', content: reply }]);
     } catch (error: unknown) {
-      setMessages(prev => [...prev, { role: 'ai', content: formatGeminiErrorMessage(error, "Sorry, I couldn't process that request.") }]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'ai',
+          content: formatGeminiErrorMessage(error, "Sorry, I couldn't process that request."),
+        },
+      ]);
     } finally {
       setIsChatting(false);
     }
@@ -105,72 +151,85 @@ export function NoteView({ noteId }: NoteViewProps) {
       filename: `${note.title || 'summary'}.pdf`,
       image: { type: 'jpeg' as const, quality: 0.98 },
       html2canvas: { scale: 2 },
-      jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const }
+      jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
     };
     html2pdf().set(opt).from(element).save();
   };
 
   return (
-    <div className="max-w-6xl mx-auto p-6 h-full flex flex-col">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 md:px-8 py-5 sm:py-7 min-h-full flex flex-col gap-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 pb-4 border-b border-gray-200">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">{note.title}</h1>
-          <div className="flex flex-wrap items-center gap-2 mt-1">
-            <p className="text-sm text-gray-500">{new Date(note.date).toLocaleDateString()} • {note.folder}</p>
-            <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${note.syncSource === 'synced' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-gray-100 text-gray-600'}`}>
+      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#E5E7EB]">
+        <div className="space-y-2 min-w-0">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#64748B] hover:text-[#111827] transition-colors print:hidden"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>My Notes</span>
+            </button>
+          )}
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-[#111827] tracking-tight break-words">
+            {note.title}
+          </h1>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B] tabular-nums">
+            <span>{note.date ? new Date(note.date).toLocaleDateString() : 'Saved'}</span>
+            <span aria-hidden="true">·</span>
+            <span>{note.folder || 'Uncategorized'}</span>
+            <span aria-hidden="true">·</span>
+            <StatusPill tone={note.syncSource === 'synced' ? 'success' : 'neutral'}>
               {note.syncSource === 'synced' ? 'Synced from Queue' : 'Saved Locally'}
-            </span>
+            </StatusPill>
           </div>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <button 
-            onClick={downloadPDF}
-            className="p-2 bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
-            title="Download PDF"
-          >
-            <Download className="w-5 h-5" />
-          </button>
-          <button 
+
+        <div className="flex items-center gap-2 flex-wrap print:hidden">
+          <IconButton label="Download PDF" onClick={downloadPDF}>
+            <Download className="w-4 h-4" />
+          </IconButton>
+          <IconButton
+            label={isPlaying ? 'Stop reading aloud' : 'Read aloud'}
+            active={isPlaying}
             onClick={handleTTS}
-            className={`p-2 rounded-lg transition-colors ${isPlaying ? 'bg-blue-100 text-blue-700' : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'}`}
-            title="Read Aloud"
           >
-            {isPlaying ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
-          </button>
-          <button 
+            {isPlaying ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </IconButton>
+          <IconButton
+            label="Compare with original text"
+            active={isComparing}
             onClick={() => setIsComparing(!isComparing)}
-            className={`p-2 rounded-lg transition-colors ${isComparing ? 'bg-blue-100 text-blue-700' : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'}`}
-            title="Compare Original"
           >
-            <Columns className="w-5 h-5" />
-          </button>
-          <button 
+            <Columns className="w-4 h-4" />
+          </IconButton>
+          <IconButton
+            label="Chat with summary"
+            active={isChatOpen}
             onClick={() => setIsChatOpen(!isChatOpen)}
-            className={`p-2 rounded-lg transition-colors ${isChatOpen ? 'bg-blue-100 text-blue-700' : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'}`}
-            title="Chat with Summary"
           >
-            <MessageSquare className="w-5 h-5" />
-          </button>
-          <button 
+            <MessageSquare className="w-4 h-4" />
+          </IconButton>
+          <IconButton
+            label={isEditing ? 'Save summary edits' : 'Edit summary'}
+            active={isEditing}
             onClick={handleToggleEdit}
-            className="p-2 bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
-            title={isEditing ? "Save Summary" : "Edit Summary"}
           >
-            {isEditing ? <Save className="w-5 h-5" /> : <Edit3 className="w-5 h-5" />}
-          </button>
+            {isEditing ? <Save className="w-4 h-4" /> : <Edit3 className="w-4 h-4" />}
+          </IconButton>
+
           <div className="relative">
-            <button 
+            <IconButton
+              label="More view options"
               onClick={() => setShowMenu(!showMenu)}
-              className="p-2 bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
-              title="More Options"
             >
-              <MoreVertical className="w-5 h-5" />
-            </button>
+              <MoreVertical className="w-4 h-4" />
+            </IconButton>
             {showMenu && (
-              <div className="absolute right-0 mt-2 w-48 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-10">
-                <button 
-                  className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
+              <div className="absolute right-0 mt-2 w-48 bg-white rounded-xl shadow-lg border border-[#E5E7EB] py-1 z-20">
+                <button
+                  type="button"
+                  className="w-full text-left px-4 py-2.5 text-sm text-[#111827] hover:bg-[#F8FAFC]"
                   onClick={() => {
                     setShowMenu(false);
                     setIsFlatView((prev) => !prev);
@@ -182,67 +241,95 @@ export function NoteView({ noteId }: NoteViewProps) {
             )}
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Content Area */}
-      <div className="flex-1 flex flex-col lg:flex-row gap-6 min-h-0">
-        {/* Main Content (Summary & Original) */}
-        <div className={`flex-1 flex flex-col lg:flex-row gap-6 overflow-y-auto lg:overflow-hidden ${isChatOpen ? 'hidden lg:flex' : 'flex'}`}>
+      <div className="flex-1 flex flex-col lg:flex-row gap-5 min-h-0">
+        <div
+          className={`flex-1 flex flex-col lg:flex-row gap-5 ${isChatOpen ? 'hidden lg:flex' : 'flex'}`}
+        >
           {isComparing && (
-            <div className="flex-1 bg-white rounded-xl border border-gray-200 p-6 overflow-y-auto shadow-sm">
-              <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-4">Original Text</h3>
-              <div className="prose prose-sm max-w-none text-gray-700 whitespace-pre-wrap">
+            <Surface variant="inset" padding="lg" className="flex-1 overflow-y-auto">
+              <h3 className="text-xs font-semibold text-[#64748B] uppercase tracking-[0.06em] mb-3">
+                Original Source
+              </h3>
+              <div className="text-sm text-[#334155] leading-relaxed whitespace-pre-wrap">
                 {note.originalText}
               </div>
-            </div>
+            </Surface>
           )}
-          
-          <div className={`flex-1 overflow-y-auto ${isFlatView ? 'bg-transparent p-2' : 'bg-white rounded-xl border border-gray-200 p-6 shadow-sm'}`} ref={contentRef}>
+
+          <div
+            ref={contentRef}
+            className={`flex-1 overflow-y-auto ${
+              isFlatView
+                ? 'bg-transparent p-1'
+                : 'bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-8 shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+            }`}
+          >
             {!isFlatView && (
-              <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-4">AI Summary</h3>
+              <h3 className="text-xs font-semibold text-[#64748B] uppercase tracking-[0.06em] mb-4">
+                AI Summary
+              </h3>
             )}
             {isEditing ? (
               <textarea
+                aria-label="Edit note summary"
                 value={editedSummary}
                 onChange={(e) => setEditedSummary(e.target.value)}
-                className="w-full h-full min-h-[300px] p-4 border border-blue-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 resize-none"
+                className="w-full min-h-[360px] p-4 bg-[#F8FAFC] border border-[#BFDBFE] rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-[#2563EB]/25 resize-y text-[15px] leading-relaxed"
               />
             ) : (
-              <div className="prose prose-blue max-w-none">
-                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{editedSummary}</Markdown>
+              <div className="prose prose-blue max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827]">
+                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                  {editedSummary}
+                </Markdown>
               </div>
             )}
           </div>
         </div>
 
-        {/* Chat Sidebar */}
+        {/* AI Chat Drawer / Panel */}
         {isChatOpen && (
-          <div className="w-full lg:w-96 bg-white rounded-xl border border-gray-200 flex flex-col shadow-sm overflow-hidden flex-shrink-0 h-[500px] lg:h-auto">
-            <div className="p-4 border-b border-gray-200 bg-gray-50 flex justify-between items-center">
+          <Surface
+            variant="elevated"
+            padding="none"
+            className="w-full lg:w-96 flex flex-col overflow-hidden shrink-0 h-[520px] lg:h-[calc(100vh-220px)] print:hidden"
+          >
+            <div className="p-4 border-b border-[#E5E7EB] bg-[#F8FAFC] flex justify-between items-center">
               <div>
-                <h3 className="font-semibold text-gray-900 flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-blue-600" />
-                  Chat with Summary
+                <h3 className="font-display text-sm font-bold text-[#111827] flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-[#2563EB]" />
+                  <span>Ask About This Note</span>
                 </h3>
-                <p className="text-xs text-gray-500 mt-1">Ask questions about the content.</p>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Clarify formulas, definitions, or examples.
+                </p>
               </div>
-              <button onClick={() => setIsChatOpen(false)} className="lg:hidden p-2 text-gray-500 hover:bg-gray-200 rounded-lg">
-                <X className="w-5 h-5" />
-              </button>
+              <IconButton label="Close chat" size="sm" onClick={() => setIsChatOpen(false)}>
+                <X className="w-4 h-4" />
+              </IconButton>
             </div>
-            
-            <div className="flex-1 p-4 overflow-y-auto space-y-4">
+
+            <div className="flex-1 p-4 overflow-y-auto space-y-3.5">
               {messages.length === 0 && (
-                <div className="text-center text-gray-400 text-sm mt-10">
-                  Ask me anything about this summary!
+                <div className="text-center text-[#64748B] text-sm mt-10 px-4">
+                  Ask a question about this summary to get a focused explanation.
                 </div>
               )}
               {messages.map((msg, idx) => (
-                <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  <div className={`max-w-[85%] rounded-2xl px-4 py-2 text-sm ${
-                    msg.role === 'user' ? 'bg-blue-600 text-white rounded-tr-sm' : 'bg-gray-100 text-gray-800 rounded-tl-sm'
-                  }`}>
-                    <div className="prose prose-sm max-w-none">
+                <div
+                  key={idx}
+                  className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                      msg.role === 'user'
+                        ? 'bg-[#2563EB] text-white rounded-tr-sm'
+                        : 'bg-[#F1F5F9] text-[#111827] rounded-tl-sm'
+                    }`}
+                  >
+                    <div className="prose prose-sm max-w-none prose-p:my-1">
                       <Markdown>{msg.content}</Markdown>
                     </div>
                   </div>
@@ -250,26 +337,36 @@ export function NoteView({ noteId }: NoteViewProps) {
               ))}
               {isChatting && (
                 <div className="flex justify-start">
-                  <div className="bg-gray-100 text-gray-800 rounded-2xl rounded-tl-sm px-4 py-2 text-sm flex gap-1 items-center">
-                    <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" />
-                    <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0.2s' }} />
-                    <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0.4s' }} />
+                  <div className="bg-[#F1F5F9] text-[#475569] rounded-2xl rounded-tl-sm px-4 py-2.5 text-xs font-medium">
+                    Thinking...
                   </div>
                 </div>
               )}
               <div ref={chatEndRef} />
             </div>
 
-            <form onSubmit={handleChatSubmit} className="p-3 border-t border-gray-200 bg-white">
+            <form
+              onSubmit={handleChatSubmit}
+              className="p-3 border-t border-[#E5E7EB] bg-white flex items-center gap-2"
+            >
               <input
                 type="text"
+                aria-label="Ask a question about this summary"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder="Ask a question..."
-                className="w-full bg-gray-100 border-transparent rounded-full px-4 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                className="flex-1 min-h-[42px] bg-[#F8FAFC] border border-[#E5E7EB] rounded-xl px-3.5 py-2 text-sm outline-none focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20"
               />
+              <button
+                type="submit"
+                disabled={!chatInput.trim() || isChatting}
+                aria-label="Send question"
+                className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center rounded-xl bg-[#2563EB] text-white hover:bg-[#1D4ED8] disabled:opacity-45 transition-colors"
+              >
+                <Send className="w-4 h-4" />
+              </button>
             </form>
-          </div>
+          </Surface>
         )}
       </div>
     </div>

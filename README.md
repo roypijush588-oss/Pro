@@ -1,6 +1,6 @@
-# Pro — AI Study Companion
+# PRO — AI Study Companion
 
-Pro is a Vite + React study web application with serverless/Express API routes for AI summarization, structured question generation, flashcards, quizzes, homework solving, and PDF export.
+PRO is a Vite + React study web application with serverless/Express API routes for AI summarization, structured question generation, flashcards, quizzes, homework solving, and PDF export.
 
 ## Security Architecture
 

@@ -62,8 +62,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Pro',
-          short_name: 'Pro',
+          name: 'PRO',
+          short_name: 'PRO',
           description:
             'Snap a picture of a textbook page or paste text to summarize topics, generate notes, flashcards, quizzes, and study lessons.',
           theme_color: '#2563eb',
