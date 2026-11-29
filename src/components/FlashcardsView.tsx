@@ -4,7 +4,6 @@ import { useStore } from '../store/useStore';
 import { generateFlashcards, formatGeminiErrorMessage } from '../lib/gemini';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
-  BrainCircuit,
   ChevronRight,
   ChevronLeft,
   RefreshCw,
@@ -99,12 +98,10 @@ export function FlashcardsView() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-5">
       <PageHeader
-        eyebrow="Flashcards"
-        icon={<BrainCircuit className="w-4 h-4" />}
-        title="Active recall decks"
-        description="Convert your saved Madhyamik notes into flip cards and review them offline anytime."
+        title="Flashcards"
+        description="Review saved notes with flip cards."
       />
 
       {!activeSet && (
@@ -112,11 +109,11 @@ export function FlashcardsView() {
           <div className="flex flex-col md:flex-row gap-3 md:items-end">
             <div className="flex-1">
               <SelectField
-                label="Select a saved note"
+                label="Note"
                 value={selectedNoteId}
                 onChange={(e) => setSelectedNoteId(e.target.value)}
               >
-                <option value="">-- Choose a note --</option>
+                <option value="">Choose a note...</option>
                 {notes.map((note) => (
                   <option key={note.id} value={note.id}>
                     {note.title}
@@ -129,19 +126,17 @@ export function FlashcardsView() {
               onClick={handleGenerate}
               disabled={!selectedNoteId || !isOnline}
               loading={isGenerating}
-              loadingText="Generating..."
+              loadingText="Creating..."
               leftIcon={!isOnline ? <WifiOff className="w-4 h-4" /> : undefined}
               className="w-full md:w-auto"
             >
-              {!isOnline ? 'Offline' : 'Generate Cards'}
+              {!isOnline ? 'Offline' : 'Create Cards'}
             </PrimaryButton>
           </div>
           {!isOnline && (
             <p className="text-xs text-[#C2410C] flex items-center gap-1.5 font-medium">
               <WifiOff className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                Generating new flashcards requires a connection. Saved sets below work offline.
-              </span>
+              <span>Offline — saved decks still work.</span>
             </p>
           )}
         </Surface>
@@ -152,11 +147,11 @@ export function FlashcardsView() {
       {!activeSet && flashcardSets.length === 0 && (
         <EmptyState
           icon={<Layers className="w-6 h-6" />}
-          title="No flashcard decks yet"
+          title="No flashcards yet"
           description={
             notes.length > 0
-              ? 'Choose one of your saved notes above and tap Generate Cards to create a recall deck.'
-              : 'Save a note in New Summary or Study Mode first, then turn it into interactive flashcards here.'
+              ? 'Select a note above to create flashcards.'
+              : 'Save a note first to create flashcards.'
           }
         />
       )}
@@ -164,8 +159,8 @@ export function FlashcardsView() {
       {!activeSet && flashcardSets.length > 0 && (
         <section className="space-y-3.5">
           <SectionHeader
-            title="Your Flashcard Decks"
-            meta={`${flashcardSets.length} set${flashcardSets.length === 1 ? '' : 's'}`}
+            title="Decks"
+            meta={`${flashcardSets.length}`}
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {flashcardSets.map((set) => (
@@ -202,11 +197,11 @@ export function FlashcardsView() {
                 className="inline-flex items-center gap-1.5 min-h-[40px] px-2 text-sm font-medium text-[#64748B] hover:text-[#111827] rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 print:hidden"
               >
                 <ArrowLeft className="w-4 h-4" />
-                <span>Back to Sets</span>
+                <span>Back</span>
               </button>
 
               <span className="text-sm font-semibold text-[#111827] tabular-nums">
-                Card {currentCardIndex + 1} of {activeSet.cards.length}
+                {currentCardIndex + 1} / {activeSet.cards.length}
               </span>
 
               <IconButton
@@ -293,7 +288,7 @@ export function FlashcardsView() {
                     </h3>
                     <span className="absolute bottom-5 text-xs font-medium text-[#64748B] flex items-center gap-1.5">
                       <RefreshCw className="w-3.5 h-3.5" />
-                      Tap card to reveal answer
+                      Tap to flip
                     </span>
                   </div>
 
@@ -316,7 +311,7 @@ export function FlashcardsView() {
                     </p>
                     <span className="absolute bottom-5 text-xs font-medium text-[#DBEAFE] flex items-center gap-1.5">
                       <RefreshCw className="w-3.5 h-3.5" />
-                      Tap card to show question
+                      Tap to flip
                     </span>
                   </div>
                 </motion.div>

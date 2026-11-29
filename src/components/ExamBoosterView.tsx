@@ -96,12 +96,10 @@ export function ExamBoosterView() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-5">
       <PageHeader
-        eyebrow="Exam Booster"
-        icon={<GraduationCap className="w-4 h-4" />}
-        title="Note-to-MCQ exam quizzes"
-        description="Generate multiple-choice practice tests from any saved summary and review them offline."
+        title="Exam Quiz"
+        description="Take MCQ quizzes from your notes."
       />
 
       {!activeSet && (
@@ -109,11 +107,11 @@ export function ExamBoosterView() {
           <div className="flex flex-col md:flex-row gap-3 md:items-end">
             <div className="flex-1">
               <SelectField
-                label="Select a saved note"
+                label="Note"
                 value={selectedNoteId}
                 onChange={(e) => setSelectedNoteId(e.target.value)}
               >
-                <option value="">-- Choose a note --</option>
+                <option value="">Choose a note...</option>
                 {notes.map((note) => (
                   <option key={note.id} value={note.id}>
                     {note.title}
@@ -126,19 +124,17 @@ export function ExamBoosterView() {
               onClick={handleGenerate}
               disabled={!selectedNoteId || !isOnline}
               loading={isGenerating}
-              loadingText="Generating..."
+              loadingText="Creating..."
               leftIcon={!isOnline ? <WifiOff className="w-4 h-4" /> : undefined}
               className="w-full md:w-auto"
             >
-              {!isOnline ? 'Offline' : 'Generate Quiz'}
+              {!isOnline ? 'Offline' : 'Create Quiz'}
             </PrimaryButton>
           </div>
           {!isOnline && (
             <p className="text-xs text-[#C2410C] flex items-center gap-1.5 font-medium">
               <WifiOff className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                Generating new quizzes requires a connection. Saved quizzes below work offline.
-              </span>
+              <span>Offline — saved quizzes still work.</span>
             </p>
           )}
         </Surface>
@@ -149,11 +145,11 @@ export function ExamBoosterView() {
       {!activeSet && quizSets.length === 0 && (
         <EmptyState
           icon={<GraduationCap className="w-6 h-6" />}
-          title="No saved quizzes yet"
+          title="No quizzes yet"
           description={
             notes.length > 0
-              ? 'Select a saved note above and tap Generate Quiz to build an MCQ test.'
-              : 'Create and save a note first, then turn it into a timed-style MCQ quiz here.'
+              ? 'Select a note above to create a quiz.'
+              : 'Save a note first to create a quiz.'
           }
         />
       )}
@@ -161,8 +157,8 @@ export function ExamBoosterView() {
       {!activeSet && quizSets.length > 0 && (
         <section className="space-y-3.5">
           <SectionHeader
-            title="Your Practice Quizzes"
-            meta={`${quizSets.length} quiz${quizSets.length === 1 ? '' : 'zes'}`}
+            title="Quizzes"
+            meta={`${quizSets.length}`}
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {quizSets.map((set) => (

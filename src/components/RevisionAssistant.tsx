@@ -73,31 +73,29 @@ export function RevisionAssistant() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-4">
       <PageHeader
-        eyebrow="Quick Revision"
-        icon={<Zap className="w-4 h-4" />}
-        title="Fast Madhyamik exam recap"
-        description="Distill any chapter or photo into scan-friendly formulas, definitions, and high-yield exam takeaways."
+        title="Quick Revision"
+        description="Key formulas and points for fast review."
       />
 
       <SourceWorkspace
         inputType={inputType}
         onInputTypeChange={(next) => setInputType(next === 'image' ? 'image' : 'text')}
-        textLabel="Revision topic or notes"
+        textLabel="Topic"
         textValue={text}
         onTextChange={setText}
-        textPlaceholder="Enter a Madhyamik topic or paste chapter notes for fast revision..."
+        textPlaceholder="Enter a topic or paste notes..."
         imageUrl={imageUrl}
         onImageFile={handleImageUpload}
         onClearImage={() => setImageUrl('')}
-        imageContextPlaceholder="Highlight specific formulas or chapters to focus on (optional)..."
+        imageContextPlaceholder="Optional focus..."
         onSubmit={handleGenerateRevision}
         isProcessing={isProcessing}
         canSubmit={Boolean(text.trim() || imageUrl)}
         isOnline={isOnline}
-        offlineNotice="Internet connection required to generate revision notes."
-        submitLabel="Generate Revision"
+        offlineNotice="Offline — connect to generate."
+        submitLabel="Generate"
         loadingLabel="Generating..."
         submitIcon={<Zap className="w-4 h-4" />}
         errorMessage={errorMessage}
@@ -119,7 +117,7 @@ export function RevisionAssistant() {
                 onClick={downloadPDF}
                 className="print:hidden"
               >
-                Download PDF
+                PDF
               </SecondaryButton>
             }
           />

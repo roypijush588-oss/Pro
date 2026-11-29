@@ -16,15 +16,13 @@ interface PageHeaderProps {
 export function PageHeader({
   title,
   description,
-  eyebrow,
-  icon,
   backLabel = 'Back',
   onBack,
   actions,
   className,
 }: PageHeaderProps) {
   return (
-    <header className={cn('space-y-3', className)}>
+    <header className={cn('space-y-2', className)}>
       {onBack && (
         <button
           type="button"
@@ -35,19 +33,13 @@ export function PageHeader({
           <span>{backLabel}</span>
         </button>
       )}
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-        <div className="space-y-1.5 min-w-0">
-          {(eyebrow || icon) && (
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.06em] text-[#2563EB]">
-              {icon && <span className="shrink-0">{icon}</span>}
-              {eyebrow && <span>{eyebrow}</span>}
-            </div>
-          )}
-          <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[#111827] leading-tight">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#111827] leading-tight text-balance">
             {title}
           </h1>
           {description && (
-            <p className="text-sm sm:text-[15px] text-[#64748B] leading-relaxed max-w-2xl">
+            <p className="text-xs text-[#64748B] leading-snug">
               {description}
             </p>
           )}

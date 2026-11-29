@@ -16,6 +16,9 @@
     <meta property="og:title" content="PRO" />
     <meta property="og:description" content="Snap a picture of a textbook page or notes, and PRO will act as your personal AI tutor. It summarizes the topic, explains concepts, and generates flashcards, quizzes, and study guides." />
     <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = { darkMode: 'class' };
+    </script>
     <style>
       html,
       body {
@@ -95,6 +98,81 @@
             border-top: 2px solid #e5e7eb;
             color: #1f2937;
         }
+        html.dark {
+            color-scheme: dark;
+        }
+        html.dark body {
+            background-color: #0b1120;
+            color: #f1f5f9;
+        }
+        html.dark .bg-white {
+            background-color: #111827 !important;
+        }
+        html.dark .bg-gray-50,
+        html.dark .bg-gray-50\/50,
+        html.dark .bg-\[\#F8FAFC\],
+        html.dark .bg-\[\#F8FAFC\]\/70 {
+            background-color: #0f172a !important;
+        }
+        html.dark .bg-gray-100,
+        html.dark .bg-\[\#F1F5F9\] {
+            background-color: #1e293b !important;
+        }
+        html.dark .border-gray-200,
+        html.dark .border-gray-100,
+        html.dark .border-\[\#E5E7EB\],
+        html.dark .border-\[\#E2E8F0\],
+        html.dark .border-\[\#F1F5F9\] {
+            border-color: #1e293b !important;
+        }
+        html.dark .text-gray-900,
+        html.dark .text-gray-800,
+        html.dark .text-\[\#111827\] {
+            color: #f1f5f9 !important;
+        }
+        html.dark .text-gray-700,
+        html.dark .text-gray-600,
+        html.dark .text-\[\#475569\] {
+            color: #cbd5e1 !important;
+        }
+        html.dark .text-gray-500,
+        html.dark .text-\[\#64748B\] {
+            color: #94a3b8 !important;
+        }
+        html.dark .formula-box {
+            background-color: rgba(22, 163, 74, 0.14);
+            color: #dcfce7;
+        }
+        html.dark .key-concept {
+            background-color: rgba(37, 99, 235, 0.16);
+            color: #dbeafe;
+        }
+        html.dark .exam-tips {
+            background-color: rgba(249, 115, 22, 0.16);
+            color: #ffedd5;
+        }
+        html.dark .example {
+            background-color: #1e293b;
+            border-color: #334155;
+            color: #e2e8f0;
+        }
+        html.dark .practice-questions {
+            border-top-color: #334155;
+            color: #e2e8f0;
+        }
+        html.dark .prose {
+            color: #e2e8f0;
+        }
+        html.dark .prose h1,
+        html.dark .prose h2,
+        html.dark .prose h3,
+        html.dark .prose h4,
+        html.dark .prose strong {
+            color: #f8fafc;
+        }
+        html.dark .prose code {
+            color: #93c5fd;
+        }
     </style>
   <script type="importmap">
 {
@@ -110,7 +188,7 @@
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
 </head>
-  <body class="bg-white text-gray-900">
+  <body class="bg-white dark:bg-[#0B1120] text-gray-900 dark:text-slate-100">
     <div id="root"></div>
   <script type="module" src="/index.tsx"></script>
 </body>

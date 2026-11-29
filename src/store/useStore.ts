@@ -48,34 +48,76 @@ export interface PendingSummary {
   error?: string;
 }
 
+export type ThemeMode = 'light' | 'dark' | 'system';
+export type ToastTone = 'info' | 'success' | 'warning' | 'danger';
+
+export interface ToastItem {
+  id: string;
+  title: string;
+  description?: string;
+  tone?: ToastTone;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
 interface AppState {
   notes: Note[];
   flashcardSets: FlashcardSet[];
   quizSets: QuizSet[];
   pendingSummaries: PendingSummary[];
+  theme: ThemeMode;
+  toasts: ToastItem[];
+  setTheme: (theme: ThemeMode) => void;
   addNote: (note: Note) => void;
   updateNote: (id: string, summary: string) => void;
   deleteNote: (id: string) => void;
+  restoreNote: (note: Note, index?: number) => void;
+  clearLibrary: () => void;
   addFlashcardSet: (set: FlashcardSet) => void;
   addQuizSet: (set: QuizSet) => void;
   enqueueSummary: (item: Omit<PendingSummary, 'id' | 'status'>) => void;
   updateQueuedSummaryStatus: (id: string, status: PendingSummary['status'], error?: string) => void;
   removeQueuedSummary: (id: string) => void;
+  addToast: (toast: Omit<ToastItem, 'id'>, durationMs?: number) => string;
+  dismissToast: (id: string) => void;
 }
 
 export const useStore = create<AppState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       notes: [],
       flashcardSets: [],
       quizSets: [],
       pendingSummaries: [],
+      theme: 'light',
+      toasts: [],
+      setTheme: (theme) => set({ theme }),
       addNote: (note) => set((state) => ({ notes: [note, ...state.notes] })),
       updateNote: (id, summary) =>
         set((state) => ({
           notes: state.notes.map((n) => (n.id === id ? { ...n, summary } : n)),
         })),
       deleteNote: (id) => set((state) => ({ notes: state.notes.filter(n => n.id !== id) })),
+      restoreNote: (note, index) =>
+        set((state) => {
+          if (state.notes.some((n) => n.id === note.id)) {
+            return state;
+          }
+          const next = [...state.notes];
+          if (typeof index === 'number' && index >= 0 && index <= next.length) {
+            next.splice(index, 0, note);
+          } else {
+            next.unshift(note);
+          }
+          return { notes: next };
+        }),
+      clearLibrary: () =>
+        set({
+          notes: [],
+          flashcardSets: [],
+          quizSets: [],
+          pendingSummaries: [],
+        }),
       addFlashcardSet: (flashcardSet) => set((state) => ({ flashcardSets: [flashcardSet, ...state.flashcardSets] })),
       addQuizSet: (quizSet) => set((state) => ({ quizSets: [quizSet, ...state.quizSets] })),
       enqueueSummary: (item) =>
@@ -99,9 +141,32 @@ export const useStore = create<AppState>()(
         set((state) => ({
           pendingSummaries: state.pendingSummaries.filter((q) => q.id !== id),
         })),
+      addToast: (toast, durationMs = 5000) => {
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        set((state) => ({
+          toasts: [...state.toasts.slice(-2), { ...toast, id }],
+        }));
+        if (durationMs > 0 && typeof window !== 'undefined') {
+          window.setTimeout(() => {
+            get().dismissToast(id);
+          }, durationMs);
+        }
+        return id;
+      },
+      dismissToast: (id) =>
+        set((state) => ({
+          toasts: state.toasts.filter((t) => t.id !== id),
+        })),
     }),
     {
       name: 'ai-summary-storage',
+      partialize: (state) => ({
+        notes: state.notes,
+        flashcardSets: state.flashcardSets,
+        quizSets: state.quizSets,
+        pendingSummaries: state.pendingSummaries,
+        theme: state.theme,
+      }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<AppState>;
         const safeNotes: Note[] = Array.isArray(persisted.notes)
@@ -137,6 +202,10 @@ export const useStore = create<AppState>()(
                 questions: Array.isArray(q.questions) ? q.questions : [],
               }))
           : [];
+        const safeTheme: ThemeMode =
+          persisted.theme === 'dark' || persisted.theme === 'system' || persisted.theme === 'light'
+            ? persisted.theme
+            : 'light';
         return {
           ...currentState,
           ...persisted,
@@ -144,6 +213,8 @@ export const useStore = create<AppState>()(
           flashcardSets: safeFlashcardSets,
           quizSets: safeQuizSets,
           pendingSummaries: Array.isArray(persisted.pendingSummaries) ? persisted.pendingSummaries : [],
+          theme: safeTheme,
+          toasts: [],
         };
       },
     }

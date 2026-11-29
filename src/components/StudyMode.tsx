@@ -1,7 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { motion } from 'motion/react';
 import {
-  Lightbulb,
   Sparkles,
   Download,
   BookOpen,
@@ -109,12 +108,10 @@ export function StudyMode({ onStartPractice }: StudyModeProps) {
 
   if (!lesson) {
     return (
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-4">
         <PageHeader
-          eyebrow="Study Mode"
-          icon={<Lightbulb className="w-4 h-4" />}
-          title="Guided Madhyamik lessons"
-          description="Enter any syllabus topic or scan a page to build a structured explanation with key concepts, formulas, and examples."
+          title="Study Mode"
+          description="Step-by-step lessons on any topic."
         />
 
         <SourceWorkspace
@@ -123,18 +120,18 @@ export function StudyMode({ onStartPractice }: StudyModeProps) {
           textLabel="Topic"
           textValue={topic}
           onTextChange={setTopic}
-          textPlaceholder="What do you want to learn today? (e.g., 'Quadratic Equations', 'Photosynthesis in Plants', 'Revolt of 1857')..."
+          textPlaceholder="Enter a topic..."
           imageUrl={imageUrl}
           onImageFile={handleImageUpload}
           onClearImage={() => setImageUrl('')}
-          imageContextPlaceholder="Add additional context or specific questions about this image (optional)..."
+          imageContextPlaceholder="Optional instructions..."
           onSubmit={handleGenerate}
           isProcessing={isProcessing}
           canSubmit={Boolean(topic.trim() || imageUrl)}
           isOnline={isOnline}
-          offlineNotice="Internet connection required to start a new AI lesson."
-          submitLabel="Start Learning"
-          loadingLabel="Preparing Lesson..."
+          offlineNotice="Offline — connect to start."
+          submitLabel="Start"
+          loadingLabel="Loading..."
           submitIcon={<Sparkles className="w-4 h-4" />}
           errorMessage={errorMessage}
           layoutIdPrefix="study-mode"
@@ -144,12 +141,10 @@ export function StudyMode({ onStartPractice }: StudyModeProps) {
   }
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-5">
       <PageHeader
-        eyebrow="Study Lesson"
-        icon={<Lightbulb className="w-4 h-4" />}
-        title={topic.trim() || 'Guided Study Lesson'}
-        backLabel="New Topic"
+        title={topic.trim() || 'Study Lesson'}
+        backLabel="Back"
         onBack={() => setLesson(null)}
         actions={
           <>
@@ -157,13 +152,13 @@ export function StudyMode({ onStartPractice }: StudyModeProps) {
               leftIcon={<Download className="w-4 h-4" />}
               onClick={downloadPDF}
             >
-              Download PDF
+              PDF
             </SecondaryButton>
             <SecondaryButton
               leftIcon={<RotateCcw className="w-4 h-4" />}
               onClick={() => setLesson(null)}
             >
-              New Topic
+              New
             </SecondaryButton>
           </>
         }
@@ -186,7 +181,7 @@ export function StudyMode({ onStartPractice }: StudyModeProps) {
               tone={savedToLibrary ? 'success' : 'neutral'}
               leftIcon={savedToLibrary ? <Check className="w-4 h-4" /> : <BookOpen className="w-4 h-4" />}
             >
-              {savedToLibrary ? 'Saved to Library' : 'Save to Library'}
+              {savedToLibrary ? 'Saved' : 'Save'}
             </SecondaryButton>
             {onStartPractice && (
               <PrimaryButton
@@ -194,7 +189,7 @@ export function StudyMode({ onStartPractice }: StudyModeProps) {
                 onClick={onStartPractice}
                 rightIcon={<ChevronRight className="w-4 h-4" />}
               >
-                Test My Knowledge
+                Practice
               </PrimaryButton>
             )}
           </div>

@@ -33,12 +33,10 @@ export function NotesList({ onSelectNote, onCreateNew }: NotesListProps) {
   });
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-5">
       <PageHeader
-        eyebrow="Library"
-        icon={<Folder className="w-4 h-4" />}
         title="My Notes"
-        description="Search, read, edit, and export your saved Madhyamik summaries offline."
+        description="Read, edit, and export saved notes."
         actions={
           onCreateNew ? (
             <PrimaryButton
@@ -46,7 +44,7 @@ export function NotesList({ onSelectNote, onCreateNew }: NotesListProps) {
               leftIcon={<Plus className="w-4 h-4" />}
               onClick={onCreateNew}
             >
-              New Summary
+              New
             </PrimaryButton>
           ) : undefined
         }
@@ -97,11 +95,11 @@ export function NotesList({ onSelectNote, onCreateNew }: NotesListProps) {
       {filteredNotes.length === 0 ? (
         <EmptyState
           icon={<FileText className="w-6 h-6" />}
-          title={notes.length === 0 ? 'Your library is empty' : 'No matching notes'}
+          title={notes.length === 0 ? 'No notes yet' : 'No matches'}
           description={
             notes.length === 0
-              ? 'Create a summary or save a Study Mode lesson to access it anytime offline.'
-              : 'Try adjusting your search keywords or folder filter.'
+              ? 'Saved summaries appear here.'
+              : 'Try a different search or folder.'
           }
           action={
             notes.length === 0 && onCreateNew ? (
@@ -110,7 +108,7 @@ export function NotesList({ onSelectNote, onCreateNew }: NotesListProps) {
                 leftIcon={<Plus className="w-4 h-4" />}
                 onClick={onCreateNew}
               >
-                Create Summary
+                New Summary
               </PrimaryButton>
             ) : undefined
           }

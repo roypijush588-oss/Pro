@@ -20,16 +20,16 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
   const [clearedNotice, setClearedNotice] = useState(false);
 
   const navItems = [
-    { id: 'new', label: 'New Summary', icon: Plus },
+    { id: 'new', label: 'Summary', icon: Plus },
     { id: 'study', label: 'Study Mode', icon: Lightbulb },
     { id: 'notemaker', label: 'Create Notes', icon: FileText },
     { id: 'questions', label: 'Question Bank', icon: HelpCircle },
-    { id: 'practice', label: 'Practice Generator', icon: ListChecks },
-    { id: 'revision', label: 'Quick Revision', icon: Zap },
-    { id: 'homework', label: 'Homework Solver', icon: BookOpen },
+    { id: 'practice', label: 'Practice', icon: ListChecks },
+    { id: 'revision', label: 'Revision', icon: Zap },
+    { id: 'homework', label: 'Homework', icon: BookOpen },
     { id: 'notes', label: 'My Notes', icon: Folder },
     { id: 'flashcards', label: 'Flashcards', icon: BrainCircuit },
-    { id: 'exam', label: 'Exam Booster', icon: GraduationCap },
+    { id: 'exam', label: 'Exam Quiz', icon: GraduationCap },
   ];
 
   return (
@@ -104,12 +104,12 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
           {isOnline ? (
             <>
               <Wifi className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Online • AI Ready</span>
+              <span>Online</span>
             </>
           ) : (
             <>
               <WifiOff className="w-3.5 h-3.5 text-amber-600" />
-              <span>Offline • {notes.length} note{notes.length === 1 ? '' : 's'} cached</span>
+              <span>Offline · {notes.length} note{notes.length === 1 ? '' : 's'}</span>
             </>
           )}
         </div>

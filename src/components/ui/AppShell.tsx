@@ -11,20 +11,24 @@ import {
   LayoutGrid,
   Lightbulb,
   ListChecks,
+  Monitor,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Settings,
+  Sun,
   Trash2,
   Wifi,
   WifiOff,
   Zap,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { useStore } from '../../store/useStore';
+import { ThemeMode, useStore } from '../../store/useStore';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { PWAInstallButton } from '../PWAInstallButton';
 import { BottomSheet, ConfirmDialog } from './Modal';
+import { SegmentedControl } from './SegmentedControl';
 import { ToolShortcut } from './ToolShortcut';
 import { StatusPill } from './StatusIndicator';
 
@@ -151,7 +155,7 @@ const NAV_GROUPS: NavItemConfig['group'][] = [
 
 function getTabTitle(tab: string): string {
   if (tab === 'note-view') return 'Note Reader';
-  return NAV_ITEMS.find((item) => item.id === tab)?.label ?? 'Pro';
+  return NAV_ITEMS.find((item) => item.id === tab)?.label ?? 'PRO';
 }
 
 interface AppShellProps {
@@ -169,7 +173,7 @@ export function AppShell({
   topBanner,
   children,
 }: AppShellProps) {
-  const { notes, flashcardSets, quizSets, pendingSummaries } = useStore();
+  const { notes, flashcardSets, quizSets, pendingSummaries, theme, setTheme, clearLibrary, addToast } = useStore();
   const isOnline = useOnlineStatus();
   const [isRailCollapsed, setIsRailCollapsed] = useState(false);
   const [isToolsOpen, setIsToolsOpen] = useState(false);
@@ -189,18 +193,24 @@ export function AppShell({
   };
 
   const handleClearLibrary = () => {
-    useStore.setState({
-      notes: [],
-      flashcardSets: [],
-      quizSets: [],
-      pendingSummaries: [],
-    });
+    clearLibrary();
     setClearedNotice(true);
+    addToast({
+      title: 'Local library cleared',
+      description: 'Cached notes, flashcards, and quizzes were removed from this device.',
+      tone: 'success',
+    });
     setTimeout(() => setClearedNotice(false), 3000);
   };
 
   return (
-    <div className="flex h-screen bg-[#F8FAFC] text-[#111827] overflow-hidden print:h-auto print:overflow-visible print:bg-white">
+    <div className="flex h-screen bg-[#F8FAFC] dark:bg-[#0B1120] text-[#111827] dark:text-slate-100 overflow-hidden print:h-auto print:overflow-visible print:bg-white">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[#2563EB] focus:text-white focus:text-sm focus:font-semibold focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       {/* Desktop / Tablet Collapsible Navigation Rail */}
       <aside
         aria-label="Primary navigation"
@@ -226,7 +236,7 @@ export function AppShell({
               </div>
               <div className="leading-tight">
                 <span className="font-display text-base font-bold text-[#111827] block">
-                  Pro
+                  PRO
                 </span>
                 <span className="text-[11px] text-[#64748B] font-medium block">
                   Madhyamik Class 10
@@ -369,7 +379,7 @@ export function AppShell({
       {/* Main Workspace Column */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden print:overflow-visible">
         {/* Compact Mobile Top App Bar (<= 56px + safe-area) */}
-        <header className="md:hidden sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E5E7EB] pt-safe print:hidden">
+        <header className="md:hidden sticky top-0 z-30 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md border-b border-[#E5E7EB] pt-safe print:hidden">
           <div className="h-14 px-3.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
@@ -382,7 +392,7 @@ export function AppShell({
               </button>
               <div className="min-w-0">
                 <span className="font-display text-sm font-bold text-[#111827] block truncate">
-                  {activeTab === 'home' ? 'Pro' : activeTitle}
+                  {activeTab === 'home' ? 'PRO' : activeTitle}
                 </span>
                 <span className="text-[11px] text-[#64748B] block truncate">
                   {isOnline ? 'Madhyamik Study OS' : 'Offline · Local Library'}
@@ -416,14 +426,18 @@ export function AppShell({
         {topBanner && <div className="print:hidden">{topBanner}</div>}
 
         {/* Scrollable Content Canvas */}
-        <main className="flex-1 overflow-y-auto overflow-x-hidden pb-24 md:pb-8 print:overflow-visible print:pb-0">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 overflow-y-auto overflow-x-hidden pb-24 md:pb-8 focus:outline-none print:overflow-visible print:pb-0"
+        >
           {children}
         </main>
 
         {/* Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E5E7EB] pb-safe print:hidden"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md border-t border-[#E5E7EB] pb-safe print:hidden"
         >
           <div className="grid grid-cols-5 items-center h-16 px-1">
             <button
@@ -607,6 +621,25 @@ export function AppShell({
         maxWidthClass="sm:max-w-md"
       >
         <div className="space-y-4">
+          <div className="space-y-2 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB]">
+            <span className="text-xs font-semibold uppercase tracking-[0.04em] text-[#64748B] block">
+              Appearance
+            </span>
+            <SegmentedControl<ThemeMode>
+              ariaLabel="Theme preference"
+              layoutId="settings-theme-toggle"
+              size="sm"
+              fullWidth
+              value={theme}
+              onChange={setTheme}
+              options={[
+                { value: 'light', label: 'Light', icon: <Sun className="w-3.5 h-3.5" /> },
+                { value: 'dark', label: 'Dark', icon: <Moon className="w-3.5 h-3.5" /> },
+                { value: 'system', label: 'Auto', icon: <Monitor className="w-3.5 h-3.5" /> },
+              ]}
+            />
+          </div>
+
           <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB]">
             <span className="text-sm font-medium text-[#111827]">Connection Status</span>
             <StatusPill

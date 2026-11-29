@@ -165,12 +165,10 @@ export function PracticeGenerator() {
 
   if (questions.length === 0) {
     return (
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-4">
         <PageHeader
-          eyebrow="Practice Generator"
-          icon={<ListChecks className="w-4 h-4" />}
-          title="Interactive practice session"
-          description="Test yourself step-by-step with Madhyamik MCQs and short answers, instant feedback, and worked explanations."
+          title="Practice"
+          description="Answer questions with instant feedback."
         />
 
         <SourceWorkspace
@@ -179,17 +177,17 @@ export function PracticeGenerator() {
           textLabel="Topic"
           textValue={text}
           onTextChange={setText}
-          textPlaceholder="Enter a Madhyamik topic (e.g., 'Trigonometry Ratios', 'Mendel's Laws')..."
+          textPlaceholder="Enter a topic or paste notes..."
           imageUrl={imageUrl}
           onImageFile={handleImageUpload}
           onClearImage={() => setImageUrl('')}
-          imageContextPlaceholder="Specify focus area or chapter details (optional)..."
+          imageContextPlaceholder="Optional focus..."
           onSubmit={handleGenerate}
           isProcessing={isProcessing}
           canSubmit={Boolean(text.trim() || imageUrl)}
           isOnline={isOnline}
-          offlineNotice="Internet connection required to generate practice sessions."
-          submitLabel="Start Practice"
+          offlineNotice="Offline — connect to practice."
+          submitLabel="Start"
           loadingLabel="Generating..."
           submitIcon={<ListChecks className="w-4 h-4" />}
           errorMessage={errorMessage}
@@ -215,21 +213,17 @@ export function PracticeGenerator() {
             </div>
             <div className="space-y-1.5">
               <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#111827]">
-                Practice Complete!
+                Complete
               </h2>
-              <p className="text-sm text-[#64748B]">
-                You&apos;ve completed all questions in this session.
-              </p>
             </div>
 
             <div className="bg-[#F8FAFC] border border-[#E5E7EB] rounded-2xl p-6">
-              <div className="text-xs font-semibold uppercase tracking-[0.06em] text-[#64748B] mb-1">
-                Your MCQ Score
+              <div className="text-xs font-semibold text-[#64748B] mb-1">
+                MCQ Score
               </div>
               <div className="font-display text-4xl sm:text-5xl font-extrabold text-[#2563EB] tabular-nums">
                 {score} <span className="text-2xl text-[#94A3B8] font-semibold">/ {mcqTotal}</span>
               </div>
-              <p className="text-xs text-[#64748B] mt-2">Auto-scored on multiple-choice questions</p>
             </div>
 
             <PrimaryButton
@@ -242,7 +236,7 @@ export function PracticeGenerator() {
                 setImageUrl('');
               }}
             >
-              Start New Practice
+              New Practice
             </PrimaryButton>
           </Surface>
         </motion.div>
@@ -271,14 +265,9 @@ export function PracticeGenerator() {
             <X className="w-5 h-5" />
           </IconButton>
 
-          <div className="text-center">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#2563EB] block">
-              Practice Session
-            </span>
-            <span className="text-sm font-semibold text-[#111827] tabular-nums">
-              Question {currentIndex + 1} of {questions.length}
-            </span>
-          </div>
+          <span className="text-sm font-semibold text-[#111827] tabular-nums">
+            {currentIndex + 1} / {questions.length}
+          </span>
 
           <IconButton
             label="Download practice PDF"

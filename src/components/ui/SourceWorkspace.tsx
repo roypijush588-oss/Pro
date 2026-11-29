@@ -75,16 +75,17 @@ export function SourceWorkspace({
 
   const segmentOptions: SegmentedOption<SourceInputType>[] = [
     { value: 'text', label: textLabel === 'Topic' ? 'Topic' : 'Text', icon: <Type className="w-4 h-4" /> },
-    { value: 'image', label: 'Scan Image', icon: <ImageIcon className="w-4 h-4" /> },
+    { value: 'image', label: 'Image', icon: <ImageIcon className="w-4 h-4" /> },
     ...(allowUrl ? [{ value: 'url' as const, label: 'Link', icon: <LinkIcon className="w-4 h-4" /> }] : []),
   ];
 
   const isSubmitDisabled = isProcessing || !canSubmit || (!offlineAllowsQueue && !isOnline);
+  const showFooterLeft = Boolean(footerLeft) || !isOnline;
 
   return (
     <div className="space-y-4">
       <Surface variant="elevated" padding="none" className="overflow-hidden">
-        <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-[#E5E7EB] bg-[#F8FAFC]/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-[#E5E7EB] bg-[#F8FAFC]/60 flex items-center justify-between gap-3">
           <SegmentedControl
             options={segmentOptions}
             value={inputType}
@@ -92,20 +93,13 @@ export function SourceWorkspace({
             layoutId={`${layoutIdPrefix}-source-tabs`}
             ariaLabel="Input source type"
             fullWidth
-            className="sm:w-auto sm:min-w-[260px]"
+            className="sm:w-auto sm:min-w-[240px]"
           />
-          <span className="text-xs text-[#64748B] hidden sm:inline">
-            {inputType === 'text'
-              ? 'Paste Madhyamik chapter notes or enter a topic'
-              : inputType === 'image'
-                ? 'Upload a textbook page or handwritten notes'
-                : 'Paste a study article URL'}
-          </span>
         </div>
 
-        <div className="p-4 sm:p-6">
+        <div className="p-4 sm:p-5">
           {inputType === 'text' && (
-            <div className="space-y-2">
+            <div>
               <label htmlFor={textAreaId} className="sr-only">
                 {textLabel}
               </label>
@@ -114,13 +108,13 @@ export function SourceWorkspace({
                 value={textValue}
                 onChange={(e) => onTextChange(e.target.value)}
                 placeholder={textPlaceholder}
-                className="w-full min-h-[220px] sm:min-h-[250px] p-4 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[15px] sm:text-base leading-relaxed text-[#111827] placeholder:text-[#94A3B8] resize-y outline-none transition-all focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20"
+                className="w-full min-h-[160px] sm:min-h-[200px] p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[15px] sm:text-base leading-relaxed text-[#111827] placeholder:text-[#94A3B8] resize-y outline-none transition-all focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20"
               />
             </div>
           )}
 
           {inputType === 'image' && (
-            <div className="space-y-4">
+            <div className="space-y-3">
               <input
                 id={fileInputId}
                 type="file"
@@ -128,22 +122,22 @@ export function SourceWorkspace({
                 onChange={onImageFile}
                 accept="image/*"
                 className="sr-only"
-                aria-label="Upload textbook or note image"
+                aria-label="Upload image"
               />
               {!imageUrl ? (
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="w-full min-h-[220px] sm:min-h-[250px] flex flex-col items-center justify-center text-center px-6 py-8 rounded-2xl border-2 border-dashed border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#EFF6FF]/45 hover:border-[#93C5FD] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/40"
+                  className="w-full min-h-[160px] sm:min-h-[200px] flex flex-col items-center justify-center text-center px-6 py-6 rounded-2xl border-2 border-dashed border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#EFF6FF]/45 hover:border-[#93C5FD] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/40"
                 >
-                  <div className="w-14 h-14 rounded-2xl bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center mb-3.5 border border-[#DBEAFE]">
-                    <Upload className="w-6 h-6" />
+                  <div className="w-12 h-12 rounded-2xl bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center mb-3 border border-[#DBEAFE]">
+                    <Upload className="w-5 h-5" />
                   </div>
                   <span className="font-display text-sm sm:text-base font-semibold text-[#111827]">
-                    Tap to upload page or photo
+                    Upload photo
                   </span>
-                  <span className="text-xs sm:text-sm text-[#64748B] mt-1">
-                    Clear photos of textbook pages, diagrams, or handwritten notes (JPG, PNG)
+                  <span className="text-xs text-[#64748B] mt-1">
+                    JPG, PNG, or WebP
                   </span>
                 </button>
               ) : (
@@ -160,7 +154,7 @@ export function SourceWorkspace({
                       <img
                         src={imageUrl}
                         alt="Uploaded study page preview"
-                        className="w-full max-h-[280px] object-contain rounded-xl mx-auto"
+                        className="w-full max-h-[240px] object-contain rounded-xl mx-auto"
                       />
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-2">
@@ -170,7 +164,7 @@ export function SourceWorkspace({
                         className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#111827] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
-                        Replace Image
+                        Replace
                       </button>
                       <button
                         type="button"
@@ -186,16 +180,16 @@ export function SourceWorkspace({
               )}
 
               {imageUrl && (
-                <div className="space-y-1.5">
-                  <label htmlFor={imageContextId} className="block text-xs font-medium text-[#64748B]">
-                    Optional note or instruction
+                <div>
+                  <label htmlFor={imageContextId} className="sr-only">
+                    Optional instructions
                   </label>
                   <textarea
                     id={imageContextId}
                     value={textValue}
                     onChange={(e) => onTextChange(e.target.value)}
                     placeholder={imageContextPlaceholder}
-                    className="w-full h-24 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-sm text-[#111827] placeholder:text-[#94A3B8] resize-none outline-none transition-all focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20"
+                    className="w-full h-20 p-3 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-sm text-[#111827] placeholder:text-[#94A3B8] resize-none outline-none transition-all focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20"
                   />
                 </div>
               )}
@@ -203,9 +197,9 @@ export function SourceWorkspace({
           )}
 
           {inputType === 'url' && allowUrl && onUrlChange && (
-            <div className="py-6 sm:py-10 space-y-2">
-              <label htmlFor={urlInputId} className="block text-sm font-medium text-[#111827]">
-                Article or resource URL
+            <div className="py-4 sm:py-6 space-y-2">
+              <label htmlFor={urlInputId} className="sr-only">
+                Web link
               </label>
               <div className="relative">
                 <LinkIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B] w-4 h-4 pointer-events-none" />
@@ -214,38 +208,34 @@ export function SourceWorkspace({
                   type="url"
                   value={urlValue}
                   onChange={(e) => onUrlChange(e.target.value)}
-                  placeholder="https://example.com/madhyamik-notes"
+                  placeholder="https://example.com"
                   className="w-full min-h-[48px] pl-10 pr-4 py-3 bg-[#F8FAFC] border border-[#E5E7EB] rounded-xl outline-none focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20 transition-all text-[15px] text-[#111827] placeholder:text-[#94A3B8]"
                 />
               </div>
-              {urlError ? (
-                <p className="text-xs text-rose-600">{urlError}</p>
-              ) : (
-                <p className="text-xs text-[#64748B]">
-                  Enter a valid public https:// or http:// link.
-                </p>
-              )}
+              {urlError && <p className="text-xs text-rose-600">{urlError}</p>}
             </div>
           )}
         </div>
 
         {children}
 
-        <div className="px-4 sm:px-6 py-3.5 border-t border-[#E5E7EB] bg-[#F8FAFC]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            {footerLeft ? (
-              footerLeft
-            ) : !isOnline ? (
-              <span className="text-xs text-[#C2410C] flex items-center gap-1.5 font-medium">
-                <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                <span>{offlineNotice}</span>
-              </span>
-            ) : (
-              <span className="text-xs text-[#64748B]">
-                Powered by server-side AI · Saved notes stay in your library
-              </span>
-            )}
-          </div>
+        <div
+          className={`px-4 sm:px-5 py-3 border-t border-[#E5E7EB] bg-[#F8FAFC]/80 flex flex-col sm:flex-row sm:items-center gap-3 ${
+            showFooterLeft ? 'justify-between' : 'justify-end'
+          }`}
+        >
+          {showFooterLeft && (
+            <div className="flex items-center gap-2 min-w-0">
+              {footerLeft ? (
+                footerLeft
+              ) : (
+                <span className="text-xs text-[#C2410C] flex items-center gap-1.5 font-medium">
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                  <span>{offlineNotice}</span>
+                </span>
+              )}
+            </div>
+          )}
 
           <PrimaryButton
             onClick={onSubmit}
@@ -253,7 +243,7 @@ export function SourceWorkspace({
             loading={isProcessing}
             loadingText={loadingLabel}
             leftIcon={!isOnline && !offlineAllowsQueue ? <WifiOff className="w-4 h-4" /> : submitIcon}
-            className="w-full sm:w-auto sm:min-w-[180px]"
+            className="w-full sm:w-auto sm:min-w-[160px]"
           >
             {!isOnline && !offlineAllowsQueue ? 'Offline' : submitLabel}
           </PrimaryButton>

@@ -73,12 +73,10 @@ export function NoteMaker() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-4">
       <PageHeader
-        eyebrow="Create Notes"
-        icon={<FileText className="w-4 h-4" />}
-        title="Build clean study notes"
-        description="Convert dense textbook sections or scanned pages into clearly formatted Madhyamik notes ready for PDF export."
+        title="Create Notes"
+        description="Format study material into clean notes."
       />
 
       <SourceWorkspace
@@ -87,18 +85,18 @@ export function NoteMaker() {
         textLabel="Source text"
         textValue={text}
         onTextChange={setText}
-        textPlaceholder="Paste your chapter text or study material here..."
+        textPlaceholder="Paste text or notes..."
         imageUrl={imageUrl}
         onImageFile={handleImageUpload}
         onClearImage={() => setImageUrl('')}
-        imageContextPlaceholder="Add formatting focus or chapter instructions (optional)..."
+        imageContextPlaceholder="Optional instructions..."
         onSubmit={handleCreateNotes}
         isProcessing={isProcessing}
         canSubmit={Boolean(text.trim() || imageUrl)}
         isOnline={isOnline}
-        offlineNotice="Internet connection required to generate notes."
-        submitLabel="Generate Notes"
-        loadingLabel="Generating..."
+        offlineNotice="Offline — connect to create notes."
+        submitLabel="Create"
+        loadingLabel="Creating..."
         submitIcon={<FileText className="w-4 h-4" />}
         errorMessage={errorMessage}
         layoutIdPrefix="note-maker"
@@ -112,14 +110,14 @@ export function NoteMaker() {
           className="space-y-3"
         >
           <SectionHeader
-            title="Generated Notes"
+            title="Notes"
             action={
               <SecondaryButton
                 leftIcon={<Download className="w-4 h-4" />}
                 onClick={downloadPDF}
                 className="print:hidden"
               >
-                Download PDF
+                PDF
               </SecondaryButton>
             }
           />

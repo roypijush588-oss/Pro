@@ -87,19 +87,19 @@ export function StudyHub() {
         key={item.id}
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        className="bg-[#1e293b] border border-slate-700/50 rounded-xl overflow-hidden mb-3 shadow-sm"
+        className="bg-white dark:bg-[#1e293b] border border-[#E5E7EB] dark:border-slate-700/50 rounded-xl overflow-hidden mb-3 shadow-sm"
       >
         <div 
-          className="p-4 cursor-pointer hover:bg-slate-700/30 transition-colors"
+          className="p-4 cursor-pointer hover:bg-[#F8FAFC] dark:hover:bg-slate-700/30 transition-colors"
           onClick={() => toggleQuestion(item.id)}
         >
           <div className="flex justify-between items-start gap-4">
-            <h4 className="text-slate-200 font-medium leading-relaxed">
+            <h4 className="text-[#111827] dark:text-slate-200 font-medium leading-relaxed">
               {item.q}
             </h4>
             <button 
               onClick={(e) => toggleSave(item.id, e)}
-              className={`p-2 rounded-full transition-colors shrink-0 ${isSaved ? 'bg-indigo-500/20 text-indigo-400' : 'text-slate-500 hover:bg-slate-700 hover:text-slate-300'}`}
+              className={`p-2 rounded-full transition-colors shrink-0 ${isSaved ? 'bg-blue-50 dark:bg-indigo-500/20 text-[#2563EB] dark:text-indigo-400' : 'text-[#64748B] hover:bg-[#F1F5F9] dark:hover:bg-slate-700 dark:hover:text-slate-300'}`}
             >
               <Bookmark className="w-4 h-4" fill={isSaved ? "currentColor" : "none"} />
             </button>
@@ -110,7 +110,7 @@ export function StudyHub() {
               {item.options.map((opt: string, idx: number) => (
                 <div 
                   key={idx} 
-                  className={`p-3 rounded-lg border text-sm ${isExpanded && opt === item.a ? 'bg-indigo-500/10 border-indigo-500/50 text-indigo-300' : 'bg-slate-800/50 border-slate-700 text-slate-400'}`}
+                  className={`p-3 rounded-lg border text-sm ${isExpanded && opt === item.a ? 'bg-blue-50 dark:bg-indigo-500/10 border-blue-200 dark:border-indigo-500/50 text-[#1D4ED8] dark:text-indigo-300' : 'bg-[#F8FAFC] dark:bg-slate-800/50 border-[#E5E7EB] dark:border-slate-700 text-[#475569] dark:text-slate-400'}`}
                 >
                   {opt}
                 </div>
@@ -119,18 +119,18 @@ export function StudyHub() {
           )}
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            <button className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-colors">
+            <button className="flex items-center gap-1.5 px-3 py-1.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium rounded-lg transition-colors">
               {isExpanded ? 'Hide Answer' : 'View Answer'}
             </button>
             <button 
               onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-400 text-xs font-medium rounded-lg border border-slate-700 transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#F1F5F9] dark:hover:bg-slate-700 text-[#2563EB] dark:text-indigo-400 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-slate-700 transition-colors"
             >
               <Sparkles className="w-3.5 h-3.5" /> Explain
             </button>
             <button 
               onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-emerald-400 text-xs font-medium rounded-lg border border-slate-700 transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#F1F5F9] dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-slate-700 transition-colors"
             >
               <Play className="w-3.5 h-3.5" /> Practice
             </button>
@@ -145,22 +145,22 @@ export function StudyHub() {
               exit={{ height: 0, opacity: 0 }}
               className="overflow-hidden"
             >
-              <div className="p-4 pt-0 border-t border-slate-700/50 bg-slate-800/30">
-                <div className="mt-4 p-4 bg-slate-900/50 rounded-lg border border-slate-700/50">
-                  <h5 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Answer</h5>
-                  <p className="text-slate-300 text-sm whitespace-pre-wrap leading-relaxed">
+              <div className="p-4 pt-0 border-t border-[#E5E7EB] dark:border-slate-700/50 bg-[#F8FAFC] dark:bg-slate-800/30">
+                <div className="mt-4 p-4 bg-white dark:bg-slate-900/50 rounded-lg border border-[#E5E7EB] dark:border-slate-700/50">
+                  <h5 className="text-xs font-semibold text-[#64748B] uppercase tracking-wider mb-2">Answer</h5>
+                  <p className="text-[#111827] dark:text-slate-300 text-sm whitespace-pre-wrap leading-relaxed">
                     {item.a}
                   </p>
                   
                   {item.explanation && (
-                    <div className="mt-3 pt-3 border-t border-slate-700/50">
-                      <h5 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Explanation</h5>
-                      <p className="text-slate-400 text-sm">{item.explanation}</p>
+                    <div className="mt-3 pt-3 border-t border-[#E5E7EB] dark:border-slate-700/50">
+                      <h5 className="text-xs font-semibold text-[#64748B] uppercase tracking-wider mb-1">Explanation</h5>
+                      <p className="text-[#475569] dark:text-slate-400 text-sm">{item.explanation}</p>
                     </div>
                   )}
 
                   <div className="mt-4 flex justify-end">
-                    <button className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-400 hover:text-indigo-300 hover:bg-indigo-500/10 rounded-lg transition-colors">
+                    <button className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#2563EB] dark:text-indigo-400 hover:bg-blue-50 dark:hover:bg-indigo-500/10 rounded-lg transition-colors">
                       <BrainCircuit className="w-3.5 h-3.5" /> Explain in Simple Language
                     </button>
                   </div>
@@ -181,36 +181,36 @@ export function StudyHub() {
   ];
 
   return (
-    <div className="min-h-full bg-[#0f172a] text-slate-200 p-4 md:p-6 pb-24 font-sans">
+    <div className="min-h-full bg-[#F8FAFC] dark:bg-[#0f172a] text-[#111827] dark:text-slate-200 p-4 md:p-6 pb-24 font-sans">
       <div className="max-w-3xl mx-auto space-y-6">
         
         {/* Header & Search */}
         <div className="space-y-4">
           <div className="flex items-center justify-between">
-            <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-              <Zap className="w-6 h-6 text-indigo-500" /> PRO
+            <h1 className="text-2xl font-bold text-[#111827] dark:text-white tracking-tight flex items-center gap-2">
+              <Zap className="w-6 h-6 text-[#2563EB] dark:text-indigo-500" /> PRO
             </h1>
             <div className="flex gap-2">
-              <button className="p-2 bg-slate-800 hover:bg-slate-700 rounded-full text-slate-300 transition-colors">
+              <button className="p-2 bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 hover:bg-[#F1F5F9] dark:hover:bg-slate-700 rounded-full text-[#475569] dark:text-slate-300 transition-colors">
                 <BookOpen className="w-5 h-5" />
               </button>
             </div>
           </div>
 
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-500" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-[#64748B]" />
             <input 
               type="text" 
               placeholder="Search questions, topics..." 
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-[#1e293b] border border-slate-700 text-slate-200 rounded-2xl py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder:text-slate-500 transition-all shadow-sm"
+              className="w-full bg-white dark:bg-[#1e293b] border border-[#E5E7EB] dark:border-slate-700 text-[#111827] dark:text-slate-200 rounded-2xl py-3 pl-10 pr-4 focus:outline-none focus:ring-2 focus:ring-[#2563EB] focus:border-transparent placeholder:text-[#94A3B8] transition-all shadow-sm"
             />
           </div>
 
           {/* Filters */}
           <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-hide">
-            <div className="flex items-center justify-center p-2 bg-slate-800 rounded-lg text-slate-400 shrink-0">
+            <div className="flex items-center justify-center p-2 bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 rounded-lg text-[#64748B] shrink-0">
               <Filter className="w-4 h-4" />
             </div>
             {filters.map(filter => (
@@ -219,8 +219,8 @@ export function StudyHub() {
                 onClick={() => setActiveFilter(filter)}
                 className={`px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
                   activeFilter === filter 
-                    ? 'bg-indigo-600 text-white' 
-                    : 'bg-[#1e293b] text-slate-400 border border-slate-700 hover:bg-slate-800'
+                    ? 'bg-[#2563EB] text-white' 
+                    : 'bg-white dark:bg-[#1e293b] text-[#475569] dark:text-slate-400 border border-[#E5E7EB] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800'
                 }`}
               >
                 {filter}
@@ -231,13 +231,13 @@ export function StudyHub() {
 
         {/* Global AI Actions */}
         <div className="grid grid-cols-2 gap-3">
-          <button className="flex flex-col items-center justify-center gap-2 p-4 bg-gradient-to-br from-indigo-600 to-indigo-800 rounded-2xl shadow-lg shadow-indigo-900/20 hover:from-indigo-500 hover:to-indigo-700 transition-all border border-indigo-500/30">
-            <RefreshCw className="w-6 h-6 text-indigo-100" />
+          <button className="flex flex-col items-center justify-center gap-2 p-4 bg-[#2563EB] hover:bg-[#1D4ED8] rounded-2xl shadow-sm transition-all">
+            <RefreshCw className="w-6 h-6 text-white" />
             <span className="text-sm font-semibold text-white">Generate More</span>
           </button>
-          <button className="flex flex-col items-center justify-center gap-2 p-4 bg-[#1e293b] rounded-2xl border border-slate-700 hover:bg-slate-800 transition-all shadow-sm">
-            <Play className="w-6 h-6 text-emerald-400" />
-            <span className="text-sm font-semibold text-slate-200">Practice Mode</span>
+          <button className="flex flex-col items-center justify-center gap-2 p-4 bg-white dark:bg-[#1e293b] rounded-2xl border border-[#E5E7EB] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 transition-all shadow-sm">
+            <Play className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+            <span className="text-sm font-semibold text-[#111827] dark:text-slate-200">Practice Mode</span>
           </button>
         </div>
 
@@ -248,21 +248,21 @@ export function StudyHub() {
             const isExpanded = expandedSection === section.id;
 
             return (
-              <div key={section.id} className="bg-[#111827] border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+              <div key={section.id} className="bg-white dark:bg-[#111827] border border-[#E5E7EB] dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
                 <button 
                   onClick={() => toggleSection(section.id)}
-                  className="w-full flex items-center justify-between p-4 bg-[#1e293b] hover:bg-slate-800 transition-colors"
+                  className="w-full flex items-center justify-between p-4 bg-white dark:bg-[#1e293b] hover:bg-[#F8FAFC] dark:hover:bg-slate-800 transition-colors"
                 >
                   <div className="flex items-center gap-3">
-                    <div className={`p-2 rounded-lg ${isExpanded ? 'bg-indigo-500/20 text-indigo-400' : 'bg-slate-800 text-slate-400'}`}>
+                    <div className={`p-2 rounded-lg ${isExpanded ? 'bg-blue-50 dark:bg-indigo-500/20 text-[#2563EB] dark:text-indigo-400' : 'bg-[#F1F5F9] dark:bg-slate-800 text-[#64748B] dark:text-slate-400'}`}>
                       <Icon className="w-5 h-5" />
                     </div>
                     <div className="text-left">
-                      <h3 className="font-semibold text-slate-200">{section.title}</h3>
-                      <p className="text-xs text-slate-500">{section.data.length} Questions</p>
+                      <h3 className="font-semibold text-[#111827] dark:text-slate-200">{section.title}</h3>
+                      <p className="text-xs text-[#64748B]">{section.data.length} Questions</p>
                     </div>
                   </div>
-                  <ChevronDown className={`w-5 h-5 text-slate-500 transition-transform duration-300 ${isExpanded ? 'rotate-180' : ''}`} />
+                  <ChevronDown className={`w-5 h-5 text-[#64748B] transition-transform duration-300 ${isExpanded ? 'rotate-180' : ''}`} />
                 </button>
 
                 <AnimatePresence>
@@ -273,7 +273,7 @@ export function StudyHub() {
                       exit={{ height: 0, opacity: 0 }}
                       className="overflow-hidden"
                     >
-                      <div className="p-4 bg-[#0f172a]">
+                      <div className="p-4 bg-[#F8FAFC] dark:bg-[#0f172a]">
                         {section.data.map((item) => renderQuestionCard(item, section.isMCQ))}
                       </div>
                     </motion.div>

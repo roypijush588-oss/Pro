@@ -114,26 +114,24 @@ export function Summarizer({ onSummaryComplete }: SummarizerProps) {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-4">
       <PageHeader
-        eyebrow="New Summary"
-        icon={<Sparkles className="w-4 h-4" />}
-        title="Summarize chapters & notes"
-        description="Paste textbook material, scan a page, or provide a link to save structured Madhyamik notes to your library."
+        title="Summary"
+        description="Turn text, photos, or links into notes."
       />
 
       <SourceWorkspace
         inputType={inputType}
         onInputTypeChange={setInputType}
         allowUrl
-        textLabel="Chapter text or study material"
+        textLabel="Text"
         textValue={text}
         onTextChange={setText}
-        textPlaceholder="Paste your Madhyamik chapter text, passage, or notes here..."
+        textPlaceholder="Paste text or notes..."
         imageUrl={imageUrl}
         onImageFile={handleImageUpload}
         onClearImage={() => setImageUrl('')}
-        imageContextPlaceholder="Add extra instructions or focus points for this page (optional)..."
+        imageContextPlaceholder="Optional instructions..."
         urlValue={url}
         onUrlChange={setUrl}
         urlError={urlValidationError}
@@ -141,8 +139,8 @@ export function Summarizer({ onSummaryComplete }: SummarizerProps) {
         isProcessing={isProcessing}
         canSubmit={hasActiveInput}
         isOnline={isOnline}
-        offlineNotice="Generating a summary requires an internet connection."
-        submitLabel="Generate Summary"
+        offlineNotice="Offline — connect to summarize."
+        submitLabel="Summarize"
         loadingLabel="Summarizing..."
         submitIcon={<Sparkles className="w-4 h-4" />}
         errorMessage={errorMessage}
@@ -155,7 +153,7 @@ export function Summarizer({ onSummaryComplete }: SummarizerProps) {
             className="inline-flex items-center gap-2 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#111827] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
           >
             <Settings2 className="w-3.5 h-3.5 text-[#2563EB]" />
-            <span>Summary Settings</span>
+            <span>Options</span>
             <span className="text-[#64748B] font-normal hidden sm:inline">
               ({options.length} · {options.language})
             </span>

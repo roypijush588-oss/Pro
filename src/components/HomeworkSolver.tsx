@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { motion } from 'motion/react';
-import { BookOpen, Send, Download } from 'lucide-react';
+import { Send, Download } from 'lucide-react';
 import { solveHomework, formatGeminiErrorMessage } from '../lib/gemini';
 import { prepareImageDataUrl } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -74,31 +74,29 @@ export function HomeworkSolver() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-4">
       <PageHeader
-        eyebrow="Homework Solver"
-        icon={<BookOpen className="w-4 h-4" />}
-        title="Step-by-step problem solving"
-        description="Type a question or upload a clear photo of a Madhyamik problem to view worked steps, formulas, and final answers."
+        title="Homework"
+        description="Get step-by-step solutions to problems."
       />
 
       <SourceWorkspace
         inputType={inputType}
         onInputTypeChange={(next) => setInputType(next === 'image' ? 'image' : 'text')}
-        textLabel="Homework problem"
+        textLabel="Problem"
         textValue={text}
         onTextChange={setText}
-        textPlaceholder="Type your math, science, or Madhyamik homework question here..."
+        textPlaceholder="Type a question..."
         imageUrl={imageUrl}
         onImageFile={handleImageUpload}
         onClearImage={() => setImageUrl('')}
-        imageContextPlaceholder="Mention which sub-question to solve or specific method required (optional)..."
+        imageContextPlaceholder="Optional instructions..."
         onSubmit={handleSolve}
         isProcessing={isProcessing}
         canSubmit={Boolean(text.trim() || imageUrl)}
         isOnline={isOnline}
-        offlineNotice="Internet connection required to solve questions."
-        submitLabel="Solve Problem"
+        offlineNotice="Offline — connect to solve."
+        submitLabel="Solve"
         loadingLabel="Solving..."
         submitIcon={<Send className="w-4 h-4" />}
         errorMessage={null}
@@ -122,14 +120,14 @@ export function HomeworkSolver() {
           className="space-y-3"
         >
           <SectionHeader
-            title="Worked Solution"
+            title="Solution"
             action={
               <SecondaryButton
                 leftIcon={<Download className="w-4 h-4" />}
                 onClick={downloadPDF}
                 className="print:hidden"
               >
-                Download PDF
+                PDF
               </SecondaryButton>
             }
           />

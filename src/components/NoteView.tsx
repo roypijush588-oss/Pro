@@ -250,8 +250,8 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
         >
           {isComparing && (
             <Surface variant="inset" padding="lg" className="flex-1 overflow-y-auto">
-              <h3 className="text-xs font-semibold text-[#64748B] uppercase tracking-[0.06em] mb-3">
-                Original Source
+              <h3 className="text-xs font-semibold text-[#64748B] mb-3">
+                Source
               </h3>
               <div className="text-sm text-[#334155] leading-relaxed whitespace-pre-wrap">
                 {note.originalText}
@@ -267,11 +267,6 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
                 : 'bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-8 shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
             }`}
           >
-            {!isFlatView && (
-              <h3 className="text-xs font-semibold text-[#64748B] uppercase tracking-[0.06em] mb-4">
-                AI Summary
-              </h3>
-            )}
             {isEditing ? (
               <textarea
                 aria-label="Edit note summary"
@@ -297,15 +292,10 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
             className="w-full lg:w-96 flex flex-col overflow-hidden shrink-0 h-[520px] lg:h-[calc(100vh-220px)] print:hidden"
           >
             <div className="p-4 border-b border-[#E5E7EB] bg-[#F8FAFC] flex justify-between items-center">
-              <div>
-                <h3 className="font-display text-sm font-bold text-[#111827] flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-[#2563EB]" />
-                  <span>Ask About This Note</span>
-                </h3>
-                <p className="text-xs text-[#64748B] mt-0.5">
-                  Clarify formulas, definitions, or examples.
-                </p>
-              </div>
+              <h3 className="font-display text-sm font-bold text-[#111827] flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-[#2563EB]" />
+                <span>Ask</span>
+              </h3>
               <IconButton label="Close chat" size="sm" onClick={() => setIsChatOpen(false)}>
                 <X className="w-4 h-4" />
               </IconButton>
@@ -314,7 +304,7 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
             <div className="flex-1 p-4 overflow-y-auto space-y-3.5">
               {messages.length === 0 && (
                 <div className="text-center text-[#64748B] text-sm mt-10 px-4">
-                  Ask a question about this summary to get a focused explanation.
+                  Ask anything about this note.
                 </div>
               )}
               {messages.map((msg, idx) => (

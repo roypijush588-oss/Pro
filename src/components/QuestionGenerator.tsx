@@ -9,7 +9,6 @@ import {
   MessageCircle,
   PlayCircle,
   Sparkles,
-  BookOpen,
   List,
   AlignLeft,
   AlignJustify,
@@ -338,12 +337,10 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
 
   if (!data) {
     return (
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-4">
         <PageHeader
-          eyebrow="Question Bank"
-          icon={<BookOpen className="w-4 h-4" />}
-          title="Generate Madhyamik questions"
-          description="Create categorized MCQs, very short, short, and long answer exam questions with worked explanations."
+          title="Question Bank"
+          description="Create exam questions with answers."
         />
 
         <SourceWorkspace
@@ -352,17 +349,17 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
           textLabel="Topic"
           textValue={text}
           onTextChange={setText}
-          textPlaceholder="Enter a Madhyamik topic or paste chapter notes (e.g., 'Cell Division', 'Ohm's Law')..."
+          textPlaceholder="Enter a topic or paste notes..."
           imageUrl={imageUrl}
           onImageFile={handleImageUpload}
           onClearImage={() => setImageUrl('')}
-          imageContextPlaceholder="Add specific question types or chapter focus (optional)..."
+          imageContextPlaceholder="Optional focus..."
           onSubmit={handleGenerate}
           isProcessing={isProcessing}
           canSubmit={Boolean(text.trim() || imageUrl)}
           isOnline={isOnline}
-          offlineNotice="Internet connection required to generate questions."
-          submitLabel="Generate Questions"
+          offlineNotice="Offline — connect to generate."
+          submitLabel="Generate"
           loadingLabel="Generating..."
           submitIcon={<Sparkles className="w-4 h-4" />}
           errorMessage={errorMessage}
@@ -373,20 +370,18 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   }
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-5">
       <PageHeader
-        eyebrow="Question Bank"
-        icon={<BookOpen className="w-4 h-4" />}
-        title="Exam Question Bank"
-        backLabel="New Topic"
+        title="Questions"
+        backLabel="Back"
         onBack={() => setData(null)}
         actions={
           <>
             <SecondaryButton leftIcon={<Download className="w-4 h-4" />} onClick={downloadPDF}>
-              Download PDF
+              PDF
             </SecondaryButton>
             <SecondaryButton leftIcon={<RotateCcw className="w-4 h-4" />} onClick={() => setData(null)}>
-              New Topic
+              New
             </SecondaryButton>
           </>
         }
@@ -669,7 +664,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
               )
             }
           >
-            {isGeneratingMore ? 'Generating More...' : !isOnline ? 'Offline' : 'Generate More Questions'}
+            {isGeneratingMore ? 'Generating...' : !isOnline ? 'Offline' : 'More Questions'}
           </SecondaryButton>
           {onStartPractice && (
             <PrimaryButton
@@ -677,7 +672,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
               onClick={onStartPractice}
               leftIcon={<PlayCircle className="w-4 h-4" />}
             >
-              Start Practice Mode
+              Practice
             </PrimaryButton>
           )}
         </div>

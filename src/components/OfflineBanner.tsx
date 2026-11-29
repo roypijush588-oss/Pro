@@ -92,8 +92,7 @@ export const OfflineBanner: React.FC = () => {
         <div className="flex items-center gap-2">
           <WifiOff className="w-4 h-4 text-[#F97316] shrink-0" />
           <span>
-            <strong className="font-semibold">Offline Mode:</strong> Saved notes, flashcards, and
-            quizzes work from local cache. AI generation requires a connection.
+            <strong className="font-semibold">Offline:</strong> Saved items work locally.
           </span>
         </div>
         {pendingCount > 0 && (
