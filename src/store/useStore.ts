@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { SummaryOptions } from '../lib/gemini';
+import type { StudyChatAttachment, StudyRoadmap, SummaryOptions } from '../lib/gemini';
 
 export interface Note {
   id: string;
@@ -60,14 +60,29 @@ export interface ToastItem {
   onAction?: () => void;
 }
 
+export interface StudyChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  attachments?: StudyChatAttachment[];
+  createdAt: number;
+}
+
 interface AppState {
   notes: Note[];
   flashcardSets: FlashcardSet[];
   quizSets: QuizSet[];
   pendingSummaries: PendingSummary[];
+  studyChatMessages: StudyChatMessage[];
+  studyRoadmap: StudyRoadmap | null;
   theme: ThemeMode;
   toasts: ToastItem[];
   setTheme: (theme: ThemeMode) => void;
+  setStudyChatMessages: (
+    updater: StudyChatMessage[] | ((prev: StudyChatMessage[]) => StudyChatMessage[])
+  ) => void;
+  setStudyRoadmap: (roadmap: StudyRoadmap | null) => void;
+  clearStudyChatMessages: () => void;
   addNote: (note: Note) => void;
   updateNote: (id: string, summary: string) => void;
   deleteNote: (id: string) => void;
@@ -89,9 +104,18 @@ export const useStore = create<AppState>()(
       flashcardSets: [],
       quizSets: [],
       pendingSummaries: [],
+      studyChatMessages: [],
+      studyRoadmap: null,
       theme: 'light',
       toasts: [],
       setTheme: (theme) => set({ theme }),
+      setStudyChatMessages: (updater) =>
+        set((state) => ({
+          studyChatMessages:
+            typeof updater === 'function' ? updater(state.studyChatMessages) : updater,
+        })),
+      setStudyRoadmap: (roadmap) => set({ studyRoadmap: roadmap }),
+      clearStudyChatMessages: () => set({ studyChatMessages: [], studyRoadmap: null }),
       addNote: (note) => set((state) => ({ notes: [note, ...state.notes] })),
       updateNote: (id, summary) =>
         set((state) => ({
@@ -165,6 +189,15 @@ export const useStore = create<AppState>()(
         flashcardSets: state.flashcardSets,
         quizSets: state.quizSets,
         pendingSummaries: state.pendingSummaries,
+        studyChatMessages: state.studyChatMessages.slice(-40).map((msg) => ({
+          ...msg,
+          attachments: msg.attachments?.map((att) => ({
+            kind: att.kind,
+            name: att.name,
+            ...(att.textContent ? { textContent: att.textContent.slice(0, 4000) } : {}),
+          })),
+        })),
+        studyRoadmap: state.studyRoadmap,
         theme: state.theme,
       }),
       merge: (persistedState, currentState) => {
@@ -202,6 +235,56 @@ export const useStore = create<AppState>()(
                 questions: Array.isArray(q.questions) ? q.questions : [],
               }))
           : [];
+        const safeStudyChatMessages: StudyChatMessage[] = Array.isArray(persisted.studyChatMessages)
+          ? persisted.studyChatMessages
+              .filter((m): m is StudyChatMessage => Boolean(m && typeof m === 'object'))
+              .map((m, index) => ({
+                id: typeof m.id === 'string' && m.id ? m.id : `msg-${index}`,
+                role: m.role === 'model' ? 'model' : 'user',
+                text: typeof m.text === 'string' ? m.text : '',
+                attachments: Array.isArray(m.attachments)
+                  ? m.attachments
+                      .filter(
+                        (a): a is StudyChatAttachment =>
+                          Boolean(a && typeof a === 'object' && (a.kind === 'image' || a.kind === 'pdf' || a.kind === 'text'))
+                      )
+                      .map((a) => ({
+                        kind: a.kind,
+                        name: typeof a.name === 'string' ? a.name : undefined,
+                        textContent: typeof a.textContent === 'string' ? a.textContent : undefined,
+                      }))
+                  : undefined,
+                createdAt: typeof m.createdAt === 'number' ? m.createdAt : Date.now(),
+              }))
+          : [];
+        const rawRoadmap = persisted.studyRoadmap;
+        const safeStudyRoadmap: StudyRoadmap | null =
+          rawRoadmap &&
+          typeof rawRoadmap === 'object' &&
+          typeof rawRoadmap.topic === 'string' &&
+          Array.isArray(rawRoadmap.steps) &&
+          rawRoadmap.steps.length > 0
+            ? {
+                topic: rawRoadmap.topic,
+                steps: rawRoadmap.steps
+                  .filter((s) => Boolean(s && typeof s === 'object' && typeof s.title === 'string'))
+                  .map((s, idx) => ({
+                    id: typeof s.id === 'string' && s.id ? s.id : `step-${idx + 1}`,
+                    title: s.title,
+                    ...(typeof s.summary === 'string' && s.summary ? { summary: s.summary } : {}),
+                    status:
+                      s.status === 'completed' || s.status === 'in_progress' || s.status === 'pending'
+                        ? s.status
+                        : 'pending',
+                  })),
+                currentStepIndex:
+                  typeof rawRoadmap.currentStepIndex === 'number' &&
+                  Number.isInteger(rawRoadmap.currentStepIndex) &&
+                  rawRoadmap.currentStepIndex >= 0
+                    ? Math.min(rawRoadmap.currentStepIndex, rawRoadmap.steps.length - 1)
+                    : 0,
+              }
+            : null;
         const safeTheme: ThemeMode =
           persisted.theme === 'dark' || persisted.theme === 'system' || persisted.theme === 'light'
             ? persisted.theme
@@ -213,6 +296,8 @@ export const useStore = create<AppState>()(
           flashcardSets: safeFlashcardSets,
           quizSets: safeQuizSets,
           pendingSummaries: Array.isArray(persisted.pendingSummaries) ? persisted.pendingSummaries : [],
+          studyChatMessages: safeStudyChatMessages,
+          studyRoadmap: safeStudyRoadmap && safeStudyRoadmap.steps.length > 0 ? safeStudyRoadmap : null,
           theme: safeTheme,
           toasts: [],
         };

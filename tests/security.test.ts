@@ -29,7 +29,14 @@ import {
   sanitizePdfHtml,
   validatePdfHtmlPayload,
 } from '../server/pdfHandler.ts';
-import { QuotaExceededError, parseDataUrl } from '../server/gemini.ts';
+import {
+  QuotaExceededError,
+  parseAudioDataUrl,
+  parseDataUrl,
+  parsePdfDataUrl,
+  reconcileRoadmapSequence,
+} from '../server/gemini.ts';
+import { prepareTextForSpeech, splitTextIntoSpeechChunks } from '../src/lib/speechText.ts';
 
 function createMockReq(options: {
   method?: string;
@@ -446,4 +453,268 @@ test('CORS protection: rejects disallowed cross-origin requests with 403 and all
   const handled = handleCorsAndPreflight(sameOriginReq, sameOriginMock.res, 'json');
   assert.equal(handled, false);
   assert.equal(sameOriginMock.headers.get('access-control-allow-origin'), 'https://pro.example.com');
+});
+
+// --- 6. Human-Like Speech Endpoint & Text Formatting Tests ---
+
+test('speech endpoint: validates format and voiceName options and supports WAV requests', async () => {
+  const limiter = createRateLimiter({
+    env: {
+      NODE_ENV: 'production',
+      UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+      UPSTASH_REDIS_REST_TOKEN: 'test-token',
+    },
+    distributedBackend: createMemoryUpstashBackend(10),
+  });
+
+  const badFormatReq = createMockReq({
+    body: { text: 'Hello study notes', format: 'mp3' },
+  });
+  const badFormatMock = createMockRes();
+  await handleGeminiRequest(badFormatReq, badFormatMock.res, 'speech', { rateLimiter: limiter });
+  assert.equal(badFormatMock.res.statusCode, 400);
+
+  const badVoiceReq = createMockReq({
+    body: { text: 'Hello study notes', format: 'wav', voiceName: 'RobotVoice' },
+  });
+  const badVoiceMock = createMockRes();
+  await handleGeminiRequest(badVoiceReq, badVoiceMock.res, 'speech', { rateLimiter: limiter });
+  assert.equal(badVoiceMock.res.statusCode, 400);
+
+  const validSpeechReq = createMockReq({
+    body: { text: 'Photosynthesis produces glucose.', format: 'wav', voiceName: 'Kore' },
+  });
+  const validSpeechMock = createMockRes();
+  await handleGeminiRequest(validSpeechReq, validSpeechMock.res, 'speech', {
+    rateLimiter: limiter,
+    dispatcher: async (endpoint, body) => {
+      assert.equal(endpoint, 'speech');
+      assert.equal(body.format, 'wav');
+      assert.equal(body.voiceName, 'Kore');
+      return 'UklGRg==';
+    },
+  });
+  assert.equal(validSpeechMock.res.statusCode, 200);
+  assert.equal(validSpeechMock.getBodyJson<{ result: string }>().result, 'UklGRg==');
+});
+
+test('speech text preparation: strips markdown/latex symbols naturally and chunks long notes', () => {
+  const raw = '## Cell Division\n- **Mitosis**: produces $2$ identical cells with $\\frac{1}{2}$ cycle pause.\n- See [notes](https://example.com)';
+  const prepared = prepareTextForSpeech(raw);
+  assert.equal(prepared.includes('**'), false);
+  assert.equal(prepared.includes('##'), false);
+  assert.equal(prepared.includes('https://'), false);
+  assert.match(prepared, /Cell Division\./);
+  assert.match(prepared, /1 over 2/);
+  assert.match(prepared, /See notes\./);
+
+  const longProse = Array.from({ length: 80 }, () => 'Cells divide by mitosis during growth and repair.').join(' ');
+  const chunks = splitTextIntoSpeechChunks(longProse, 500);
+  assert.ok(chunks.length > 1);
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 500);
+  }
+});
+
+// --- 7. Study Chat & Audio Transcription Validation Tests ---
+
+test('study-chat endpoint: validates turns, attachments, and binary limits', async () => {
+  const limiter = createRateLimiter({
+    env: {
+      NODE_ENV: 'production',
+      UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+      UPSTASH_REDIS_REST_TOKEN: 'test-token',
+    },
+    distributedBackend: createMemoryUpstashBackend(20),
+  });
+
+  const emptyReq = createMockReq({ body: { messages: [] } });
+  const emptyMock = createMockRes();
+  await handleGeminiRequest(emptyReq, emptyMock.res, 'study-chat', { rateLimiter: limiter });
+  assert.equal(emptyMock.res.statusCode, 400);
+
+  const badKindReq = createMockReq({
+    body: {
+      messages: [
+        { role: 'user', text: 'Check this', attachments: [{ kind: 'exe', name: 'evil.exe' }] },
+      ],
+    },
+  });
+  const badKindMock = createMockRes();
+  await handleGeminiRequest(badKindReq, badKindMock.res, 'study-chat', { rateLimiter: limiter });
+  assert.equal(badKindMock.res.statusCode, 400);
+
+  const tooManyBinaryReq = createMockReq({
+    body: {
+      messages: [
+        {
+          role: 'user',
+          text: 'Check pages',
+          attachments: [
+            { kind: 'image', dataUrl: 'data:image/png;base64,AAAA' },
+            { kind: 'image', dataUrl: 'data:image/png;base64,AAAA' },
+            { kind: 'image', dataUrl: 'data:image/png;base64,AAAA' },
+          ],
+        },
+        {
+          role: 'user',
+          text: 'More pages',
+          attachments: [
+            { kind: 'image', dataUrl: 'data:image/png;base64,AAAA' },
+            { kind: 'image', dataUrl: 'data:image/png;base64,AAAA' },
+          ],
+        },
+      ],
+    },
+  });
+  const tooManyBinaryMock = createMockRes();
+  await handleGeminiRequest(tooManyBinaryReq, tooManyBinaryMock.res, 'study-chat', {
+    rateLimiter: limiter,
+  });
+  assert.equal(tooManyBinaryMock.res.statusCode, 413);
+
+  const badRoadmapReq = createMockReq({
+    body: {
+      messages: [{ role: 'user', text: 'Teach me this' }],
+      roadmap: {
+        topic: 'Algebra',
+        steps: [{ title: 'Basics', status: 'invalid-status' }],
+        currentStepIndex: 0,
+      },
+    },
+  });
+  const badRoadmapMock = createMockRes();
+  await handleGeminiRequest(badRoadmapReq, badRoadmapMock.res, 'study-chat', {
+    rateLimiter: limiter,
+  });
+  assert.equal(badRoadmapMock.res.statusCode, 400);
+
+  const validChatReq = createMockReq({
+    body: {
+      messages: [
+        {
+          role: 'user',
+          text: 'Teach me this',
+          attachments: [
+            { kind: 'image', name: 'diagram.png', dataUrl: 'data:image/png;base64,AAAA' },
+            { kind: 'text', name: 'notes.txt', textContent: 'Force equals mass times acceleration.' },
+          ],
+        },
+      ],
+      roadmap: {
+        topic: 'Newton Laws',
+        steps: [
+          { id: 'step-1', title: 'Inertia', status: 'completed' },
+          { id: 'step-2', title: 'F = ma', status: 'in_progress' },
+        ],
+        currentStepIndex: 1,
+      },
+    },
+  });
+  const validChatMock = createMockRes();
+  await handleGeminiRequest(validChatReq, validChatMock.res, 'study-chat', {
+    rateLimiter: limiter,
+    dispatcher: async (endpoint, body) => {
+      assert.equal(endpoint, 'study-chat');
+      assert.ok(Array.isArray(body.messages));
+      assert.ok(body.roadmap && typeof body.roadmap === 'object');
+      return {
+        reply: 'Newton second law states F = ma.',
+        roadmap: {
+          topic: 'Newton Laws',
+          steps: [
+            { id: 'step-1', title: 'Inertia', status: 'completed' },
+            { id: 'step-2', title: 'F = ma', status: 'in_progress' },
+          ],
+          currentStepIndex: 1,
+        },
+      };
+    },
+  });
+  assert.equal(validChatMock.res.statusCode, 200);
+  const chatRes = validChatMock.getBodyJson<{
+    result: { reply: string; roadmap: { topic: string; steps: Array<{ status: string }> } };
+  }>();
+  assert.equal(chatRes.result.reply, 'Newton second law states F = ma.');
+  assert.equal(chatRes.result.roadmap.topic, 'Newton Laws');
+  assert.equal(chatRes.result.roadmap.steps[0].status, 'completed');
+});
+
+test('transcribe-audio & attachment parsers: validate MIME formats and data URLs', async () => {
+  const parsedWebm = parseAudioDataUrl('data:audio/webm;codecs=opus;base64,AAAA');
+  assert.equal(parsedWebm.mimeType, 'audio/webm');
+  assert.equal(parsedWebm.data, 'AAAA');
+
+  assert.throws(() => parseAudioDataUrl('data:audio/flac;base64,AAAA'), /Unsupported audio format/);
+  assert.throws(() => parsePdfDataUrl('data:text/html;base64,AAAA'), /Unsupported file format/);
+
+  const parsedPdf = parsePdfDataUrl('data:application/pdf;base64,JVBERi0xLjQK');
+  assert.equal(parsedPdf.mimeType, 'application/pdf');
+
+  const limiter = createRateLimiter({
+    env: {
+      NODE_ENV: 'production',
+      UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+      UPSTASH_REDIS_REST_TOKEN: 'test-token',
+    },
+    distributedBackend: createMemoryUpstashBackend(10),
+  });
+
+  const missingAudioReq = createMockReq({ body: {} });
+  const missingAudioMock = createMockRes();
+  await handleGeminiRequest(missingAudioReq, missingAudioMock.res, 'transcribe-audio', {
+    rateLimiter: limiter,
+  });
+  assert.equal(missingAudioMock.res.statusCode, 400);
+});
+
+test('roadmap sequence enforcement: prevents skipping or altering milestones and advances strictly +1 per turn', () => {
+  const initial = {
+    topic: 'Derivatives',
+    currentStepIndex: 0,
+    steps: [
+      { id: 'step-1', title: 'Limits Intuition', status: 'in_progress' as const },
+      { id: 'step-2', title: 'Power Rule', status: 'pending' as const },
+      { id: 'step-3', title: 'Chain Rule', status: 'pending' as const },
+    ],
+  };
+
+  // Holding on Milestone 1 preserves original titles and keeps index 0 in_progress
+  const stayed = reconcileRoadmapSequence(initial, [
+    { title: 'Renamed Step', status: 'in_progress' },
+    { title: 'Power Rule', status: 'pending' },
+    { title: 'Chain Rule', status: 'pending' },
+  ]);
+  assert.equal(stayed.currentStepIndex, 0);
+  assert.equal(stayed.steps[0].title, 'Limits Intuition');
+  assert.equal(stayed.steps[0].status, 'in_progress');
+  assert.equal(stayed.steps[1].status, 'pending');
+
+  // Even if LLM attempts to jump from Milestone 1 straight to Milestone 3, sequence advances strictly by +1 to Milestone 2
+  const clampedAdvance = reconcileRoadmapSequence(initial, [
+    { title: 'Limits Intuition', status: 'completed' },
+    { title: 'Power Rule', status: 'completed' },
+    { title: 'Chain Rule', status: 'in_progress' },
+  ]);
+  assert.equal(clampedAdvance.currentStepIndex, 1);
+  assert.equal(clampedAdvance.steps[0].status, 'completed');
+  assert.equal(clampedAdvance.steps[1].status, 'in_progress');
+  assert.equal(clampedAdvance.steps[2].status, 'pending');
+
+  // Completing final milestone marks all steps completed
+  const atFinal = {
+    ...clampedAdvance,
+    currentStepIndex: 2,
+    steps: [
+      { id: 'step-1', title: 'Limits Intuition', status: 'completed' as const },
+      { id: 'step-2', title: 'Power Rule', status: 'completed' as const },
+      { id: 'step-3', title: 'Chain Rule', status: 'in_progress' as const },
+    ],
+  };
+  const finished = reconcileRoadmapSequence(atFinal, [
+    { title: 'Limits Intuition', status: 'completed' },
+    { title: 'Power Rule', status: 'completed' },
+    { title: 'Chain Rule', status: 'completed' },
+  ]);
+  assert.equal(finished.steps.every((s) => s.status === 'completed'), true);
 });

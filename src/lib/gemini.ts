@@ -5,7 +5,7 @@ export interface SummaryOptions {
   language: string;
 }
 
-const CLIENT_TIMEOUT_MS = 65_000;
+const CLIENT_TIMEOUT_MS = 70_000;
 const CLIENT_CACHE_TTL_MS = 15 * 60_000;
 const MAX_CLIENT_CACHE_ENTRIES = 40;
 
@@ -243,4 +243,66 @@ export async function generateStudyLesson(topic: string, imageUrl?: string) {
 
 export async function chatWithSummary(summary: string, question: string) {
   return postGemini<string>('chat-summary', { summary, question });
+}
+
+export type SpeechVoiceName = 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
+
+export async function generateSpeech(text: string, voiceName: SpeechVoiceName = 'Kore') {
+  return postGemini<string>('speech', { text, format: 'wav', voiceName });
+}
+
+export interface StudyChatAttachment {
+  name?: string;
+  kind: 'image' | 'pdf' | 'text';
+  dataUrl?: string;
+  textContent?: string;
+}
+
+export interface StudyChatTurn {
+  role: 'user' | 'model';
+  text?: string;
+  attachments?: StudyChatAttachment[];
+}
+
+export type RoadmapStepStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface StudyRoadmapStep {
+  id: string;
+  title: string;
+  summary?: string;
+  status: RoadmapStepStatus;
+}
+
+export interface StudyRoadmap {
+  topic: string;
+  steps: StudyRoadmapStep[];
+  currentStepIndex: number;
+}
+
+export interface StudyChatResult {
+  reply: string;
+  roadmap: StudyRoadmap | null;
+}
+
+export async function studyChat(
+  messages: StudyChatTurn[],
+  roadmap?: StudyRoadmap | null
+): Promise<StudyChatResult> {
+  const result = await postGemini<StudyChatResult | string>('study-chat', {
+    messages,
+    ...(roadmap ? { roadmap } : {}),
+  });
+
+  if (typeof result === 'string') {
+    return { reply: result, roadmap: roadmap ?? null };
+  }
+
+  return {
+    reply: typeof result?.reply === 'string' ? result.reply : '',
+    roadmap: result?.roadmap ?? null,
+  };
+}
+
+export async function transcribeAudio(audioDataUrl: string) {
+  return postGemini<string>('transcribe-audio', { audioDataUrl });
 }

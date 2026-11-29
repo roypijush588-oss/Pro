@@ -1,69 +1,628 @@
-import React, { useState, useRef } from 'react';
-import { motion } from 'motion/react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
-  Sparkles,
-  Download,
+  Paperclip,
+  ImagePlus,
+  Image as ImageIcon,
+  Mic,
+  Square,
+  Send,
+  Volume2,
+  VolumeX,
+  Loader2,
+  X,
+  FileText,
   BookOpen,
-  ChevronRight,
   Check,
   RotateCcw,
+  Copy,
+  ArrowRight,
+  Map as MapIcon,
 } from 'lucide-react';
-import { generateStudyLesson, formatGeminiErrorMessage } from '../lib/gemini';
-import { prepareImageDataUrl } from '../lib/imageUtils';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { useStore } from '../store/useStore';
 import Markdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import html2pdf from 'html2pdf.js';
-import { PageHeader } from './ui/Typography';
-import { SourceWorkspace, SourceInputType } from './ui/SourceWorkspace';
-import { Surface } from './ui/Surface';
-import { PrimaryButton, SecondaryButton } from './ui/Button';
+import 'katex/dist/katex.min.css';
+import {
+  studyChat,
+  transcribeAudio,
+  generateSpeech,
+  formatGeminiErrorMessage,
+  type StudyChatAttachment,
+  type StudyChatTurn,
+  type StudyRoadmap,
+} from '../lib/gemini';
+import { prepareImageDataUrl } from '../lib/imageUtils';
+import {
+  base64WavToObjectUrl,
+  prepareTextForSpeech,
+  splitTextIntoSpeechChunks,
+} from '../lib/speechText';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useStore, type StudyChatMessage } from '../store/useStore';
+import { RoadmapProgress } from './RoadmapProgress';
 
 interface StudyModeProps {
   onStartPractice?: () => void;
 }
 
-export function StudyMode({ onStartPractice }: StudyModeProps) {
-  const [inputType, setInputType] = useState<SourceInputType>('text');
-  const [topic, setTopic] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [lesson, setLesson] = useState<string | null>(null);
-  const [savedToLibrary, setSavedToLibrary] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const isOnline = useOnlineStatus();
-  const addNote = useStore((state) => state.addNote);
+const MAX_ATTACHMENTS_PER_MESSAGE = 4;
+const MAX_PDF_FILE_BYTES = 2_200_000;
+const MAX_TEXT_FILE_CHARS = 25_000;
+const MAX_CONTEXT_TURNS = 12;
+const MAX_INLINE_BINARY_IN_CONTEXT = 2;
 
-  const contentRef = useRef<HTMLDivElement>(null);
+const STARTER_PROMPTS = [
+  'Teach me Quadratic Equations step by step',
+  'Quiz me with 3 practice questions',
+  'Help me understand a photo of my notes',
+];
 
-  const downloadPDF = () => {
-    if (!contentRef.current) return;
-    const element = contentRef.current;
-    const opt = {
-      margin: 1,
-      filename: 'study_lesson.pdf',
-      image: { type: 'jpeg' as const, quality: 0.98 },
-      html2canvas: { scale: 2 },
-      jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not read the selected file.'));
+      }
     };
-    html2pdf().set(opt).from(element).save();
+    reader.onerror = () => reject(new Error('Failed to read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not process recorded audio.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function isTextLikeFile(file: File): boolean {
+  if (file.type.startsWith('text/')) return true;
+  if (file.type === 'application/json' || file.type === 'application/xml') return true;
+  return /\.(txt|md|markdown|csv|json|log|py|js|ts|tsx|jsx|html|css|xml)$/i.test(file.name);
+}
+
+function formatDuration(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+export function StudyMode(_props: StudyModeProps) {
+  const messages = useStore((state) => state.studyChatMessages);
+  const setMessages = useStore((state) => state.setStudyChatMessages);
+  const roadmap = useStore((state) => state.studyRoadmap);
+  const setRoadmap = useStore((state) => state.setStudyRoadmap);
+  const clearMessages = useStore((state) => state.clearStudyChatMessages);
+  const addNote = useStore((state) => state.addNote);
+  const isOnline = useOnlineStatus();
+
+  const [inputText, setInputText] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<StudyChatAttachment[]>([]);
+  const [isSending, setIsSending] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [canRetryLastTurn, setCanRetryLastTurn] = useState(false);
+  const [savedToLibrary, setSavedToLibrary] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [isRoadmapExpanded, setIsRoadmapExpanded] = useState(false);
+
+  // Voice recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
+  const discardRecordingRef = useRef(false);
+
+  // Voice playback (human-like Gemini TTS) state
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [generatingAudioId, setGeneratingAudioId] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioObjectUrlRef = useRef<string | null>(null);
+  const playbackSessionRef = useRef(0);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const autoSpeakRef = useRef(autoSpeak);
+
+  useEffect(() => {
+    autoSpeakRef.current = autoSpeak;
+  }, [autoSpeak]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, isSending]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = '40px';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 40), 112);
+    el.style.height = `${nextHeight}px`;
+  }, [inputText]);
+
+  const stopAudioPlayback = () => {
+    playbackSessionRef.current += 1;
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+      audioRef.current.src = '';
+      audioRef.current = null;
+    }
+    if (audioObjectUrlRef.current) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+      audioObjectUrlRef.current = null;
+    }
+    setGeneratingAudioId(null);
+    setSpeakingMessageId(null);
   };
 
-  const handleSaveToLibrary = () => {
-    if (!lesson || savedToLibrary) return;
-    const trimmedTopic = topic.trim();
-    const title = trimmedTopic
-      ? trimmedTopic.length > 40
-        ? `${trimmedTopic.slice(0, 40)}...`
-        : trimmedTopic
-      : 'Study Lesson';
+  const cleanupRecordingResources = () => {
+    if (recordingTimerRef.current !== null) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopAudioPlayback();
+      discardRecordingRef.current = true;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      cleanupRecordingResources();
+    };
+  }, []);
+
+  const playAudioChunk = async (
+    messageId: string,
+    chunks: string[],
+    index: number,
+    sessionId: number,
+    prefetchedPromise?: Promise<string>
+  ) => {
+    if (playbackSessionRef.current !== sessionId || index >= chunks.length) {
+      if (playbackSessionRef.current === sessionId) {
+        stopAudioPlayback();
+      }
+      return;
+    }
+
+    try {
+      setGeneratingAudioId(messageId);
+      const base64Wav = await (prefetchedPromise ?? generateSpeech(chunks[index], 'Kore'));
+      if (playbackSessionRef.current !== sessionId) return;
+      if (!base64Wav) {
+        throw new Error('Could not generate voice audio.');
+      }
+
+      const objectUrl = base64WavToObjectUrl(base64Wav);
+      if (playbackSessionRef.current !== sessionId) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+      }
+      audioObjectUrlRef.current = objectUrl;
+
+      const audio = new Audio(objectUrl);
+      audioRef.current = audio;
+
+      const nextPrefetch =
+        index + 1 < chunks.length ? generateSpeech(chunks[index + 1], 'Kore') : undefined;
+
+      audio.onended = () => {
+        if (playbackSessionRef.current !== sessionId) return;
+        if (index + 1 < chunks.length) {
+          void playAudioChunk(messageId, chunks, index + 1, sessionId, nextPrefetch);
+        } else {
+          stopAudioPlayback();
+        }
+      };
+
+      audio.onerror = () => {
+        if (playbackSessionRef.current !== sessionId) return;
+        stopAudioPlayback();
+        setErrorMessage('Unable to play the generated voice audio.');
+      };
+
+      setGeneratingAudioId(null);
+      setSpeakingMessageId(messageId);
+      await audio.play();
+    } catch (error: unknown) {
+      if (playbackSessionRef.current !== sessionId) return;
+      stopAudioPlayback();
+      setErrorMessage(formatGeminiErrorMessage(error, 'Could not play voice audio right now.'));
+    }
+  };
+
+  const speakMessage = (messageId: string, rawText: string) => {
+    setErrorMessage(null);
+    if (speakingMessageId === messageId || generatingAudioId === messageId) {
+      stopAudioPlayback();
+      return;
+    }
+    stopAudioPlayback();
+
+    if (!isOnline) {
+      setErrorMessage("You're offline. Voice playback requires an internet connection.");
+      return;
+    }
+
+    const clean = prepareTextForSpeech(rawText);
+    const chunks = splitTextIntoSpeechChunks(clean);
+    if (chunks.length === 0) return;
+
+    const sessionId = ++playbackSessionRef.current;
+    void playAudioChunk(messageId, chunks, 0, sessionId);
+  };
+
+  const processFiles = async (files: FileList | File[]) => {
+    const fileArray = Array.from(files);
+    if (fileArray.length === 0) return;
+
+    setErrorMessage(null);
+    const remainingSlots = MAX_ATTACHMENTS_PER_MESSAGE - pendingAttachments.length;
+    if (remainingSlots <= 0) {
+      setErrorMessage(`You can attach up to ${MAX_ATTACHMENTS_PER_MESSAGE} files per message.`);
+      return;
+    }
+
+    const nextItems: StudyChatAttachment[] = [];
+    for (const file of fileArray.slice(0, remainingSlots)) {
+      try {
+        if (file.type.startsWith('image/')) {
+          const dataUrl = await prepareImageDataUrl(file);
+          nextItems.push({ kind: 'image', name: file.name || 'photo.jpg', dataUrl });
+        } else if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+          if (file.size > MAX_PDF_FILE_BYTES) {
+            throw new Error(`"${file.name}" is too large. Please keep PDFs under 2.2 MB.`);
+          }
+          const dataUrl = await readFileAsDataUrl(file);
+          nextItems.push({ kind: 'pdf', name: file.name || 'document.pdf', dataUrl });
+        } else if (isTextLikeFile(file)) {
+          const rawText = await file.text();
+          if (!rawText.trim()) {
+            throw new Error(`"${file.name}" is empty.`);
+          }
+          const textContent = rawText.slice(0, MAX_TEXT_FILE_CHARS);
+          nextItems.push({ kind: 'text', name: file.name || 'notes.txt', textContent });
+        } else {
+          throw new Error(
+            `Unsupported file "${file.name}". Attach pictures (JPG, PNG, WebP, HEIC), PDFs, or text/Markdown files.`
+          );
+        }
+      } catch (err: unknown) {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to attach the selected file.');
+      }
+    }
+
+    if (nextItems.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...nextItems].slice(0, MAX_ATTACHMENTS_PER_MESSAGE));
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      await processFiles(files);
+    }
+    e.target.value = '';
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      await processFiles(imageFiles);
+    }
+  };
+
+  const buildContextPayload = (allMessages: StudyChatMessage[]): StudyChatTurn[] => {
+    const recent = allMessages.slice(-MAX_CONTEXT_TURNS);
+    let binaryIncluded = 0;
+
+    // Include binary attachments starting from the newest turns up to MAX_INLINE_BINARY_IN_CONTEXT
+    const reversedTurns: StudyChatTurn[] = [];
+    for (let i = recent.length - 1; i >= 0; i--) {
+      const msg = recent[i];
+      let mappedAttachments: StudyChatAttachment[] | undefined;
+
+      if (msg.role === 'user' && msg.attachments && msg.attachments.length > 0) {
+        mappedAttachments = msg.attachments.map((att) => {
+          if ((att.kind === 'image' || att.kind === 'pdf') && att.dataUrl) {
+            if (binaryIncluded < MAX_INLINE_BINARY_IN_CONTEXT) {
+              binaryIncluded += 1;
+              return att;
+            }
+            return { kind: att.kind, name: att.name };
+          }
+          return att;
+        });
+      }
+
+      reversedTurns.push({
+        role: msg.role,
+        text: msg.text,
+        attachments: mappedAttachments,
+      });
+    }
+
+    return reversedTurns.reverse();
+  };
+
+  const sendMessage = async (
+    overrideText?: string,
+    overrideAttachments?: StudyChatAttachment[],
+    clearComposer = true
+  ) => {
+    const textToSend = (overrideText ?? inputText).trim();
+    const attachmentsToSend = overrideAttachments ?? pendingAttachments;
+    if (!textToSend && attachmentsToSend.length === 0) return;
+    if (isSending) return;
+
+    if (!isOnline) {
+      setErrorMessage("You're offline. Connect to the internet to chat with your study tutor.");
+      return;
+    }
+
+    setErrorMessage(null);
+    setCanRetryLastTurn(false);
+    setSavedToLibrary(false);
+
+    const userMsg: StudyChatMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      text: textToSend,
+      attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+      createdAt: Date.now(),
+    };
+
+    const updatedHistory = [...messages, userMsg];
+    setMessages(updatedHistory);
+    if (clearComposer) {
+      setInputText('');
+      setPendingAttachments([]);
+    }
+
+    await runTutorTurn(updatedHistory);
+  };
+
+  const runTutorTurn = async (historyToSend: StudyChatMessage[]) => {
+    setIsSending(true);
+    setErrorMessage(null);
+    setCanRetryLastTurn(false);
+    try {
+      const chatResult = await studyChat(buildContextPayload(historyToSend), roadmap);
+      if (chatResult.roadmap !== undefined) {
+        setRoadmap(chatResult.roadmap);
+      }
+      const replyText = chatResult.reply;
+      const modelId = `m-${Date.now()}`;
+      const modelMsg: StudyChatMessage = {
+        id: modelId,
+        role: 'model',
+        text: replyText || 'I did not catch that—could you rephrase or share more detail?',
+        createdAt: Date.now(),
+      };
+      setMessages((prev) => [...prev, modelMsg]);
+
+      if (autoSpeakRef.current && modelMsg.text) {
+        speakMessage(modelId, modelMsg.text);
+      }
+    } catch (error: unknown) {
+      setErrorMessage(
+        formatGeminiErrorMessage(error, 'Failed to get a response. Please try again.')
+      );
+      setCanRetryLastTurn(true);
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const handleRetryLastTurn = () => {
+    if (isSending || messages.length === 0) return;
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== 'user') {
+      setCanRetryLastTurn(false);
+      return;
+    }
+    void runTutorTurn(messages);
+  };
+
+  const startVoiceRecording = async () => {
+    setErrorMessage(null);
+    if (!isOnline) {
+      setErrorMessage("You're offline. Voice chat requires an internet connection.");
+      return;
+    }
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setErrorMessage('Voice recording is not supported in this browser.');
+      return;
+    }
+
+    stopAudioPlayback();
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const candidateMimeTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const supportedMime = candidateMimeTypes.find((type) =>
+        MediaRecorder.isTypeSupported(type)
+      );
+
+      const recorder = supportedMime
+        ? new MediaRecorder(stream, { mimeType: supportedMime })
+        : new MediaRecorder(stream);
+
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      discardRecordingRef.current = false;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const shouldDiscard = discardRecordingRef.current;
+        const mimeType = recorder.mimeType || supportedMime || 'audio/webm';
+        const chunks = [...audioChunksRef.current];
+        cleanupRecordingResources();
+
+        if (shouldDiscard || chunks.length === 0) {
+          return;
+        }
+
+        const audioBlob = new Blob(chunks, { type: mimeType });
+        if (audioBlob.size < 400) {
+          setErrorMessage('Recording was too short. Hold or speak a bit longer.');
+          return;
+        }
+
+        setIsTranscribing(true);
+        try {
+          const audioDataUrl = await readBlobAsDataUrl(audioBlob);
+          const transcript = await transcribeAudio(audioDataUrl);
+          if (!transcript.trim()) {
+            setErrorMessage("Didn't catch any speech—try speaking a bit closer to your mic.");
+            return;
+          }
+          await sendMessage(transcript, pendingAttachments, true);
+        } catch (err: unknown) {
+          setErrorMessage(
+            formatGeminiErrorMessage(err, 'Could not transcribe your voice. Please try again.')
+          );
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+
+      recorder.start(250);
+      setIsRecording(true);
+      setRecordingSeconds(0);
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((prev) => {
+          if (prev >= 119) {
+            // Cap single voice message at 2 minutes so payload stays fast & bounded
+            recorder.stop();
+            return prev;
+          }
+          return prev + 1;
+        });
+      }, 1000);
+    } catch {
+      cleanupRecordingResources();
+      setErrorMessage('Microphone access was denied. Please allow mic permission in your browser.');
+    }
+  };
+
+  const stopAndSendRecording = () => {
+    discardRecordingRef.current = false;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const cancelRecording = () => {
+    discardRecordingRef.current = true;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupRecordingResources();
+    }
+  };
+
+  const handleSaveChatToLibrary = () => {
+    if (messages.length === 0 || savedToLibrary) return;
+    const firstUserMsg = messages.find((m) => m.role === 'user');
+    const rawTitle =
+      roadmap?.topic ||
+      firstUserMsg?.text?.trim() ||
+      firstUserMsg?.attachments?.[0]?.name ||
+      'Study Chat';
+    const title = rawTitle.length > 44 ? `${rawTitle.slice(0, 44)}...` : rawTitle;
+
+    const roadmapSection = roadmap
+      ? `### Roadmap: ${roadmap.topic}\n${roadmap.steps
+          .map(
+            (s, i) =>
+              `${i + 1}. [${s.status === 'completed' ? 'x' : s.status === 'in_progress' ? '>' : ' '}] ${s.title}`
+          )
+          .join('\n')}\n\n---\n\n`
+      : '';
+
+    const transcript =
+      roadmapSection +
+      messages
+        .map((m) => {
+          const speaker = m.role === 'user' ? '### You' : '### Tutor';
+          const filesNote = m.attachments?.length
+            ? `\n_Attached: ${m.attachments.map((a) => a.name || a.kind).join(', ')}_\n`
+            : '';
+          return `${speaker}${filesNote}\n${m.text}`;
+        })
+        .join('\n\n---\n\n');
+
     addNote({
       id: Date.now().toString(),
       title,
-      originalText: trimmedTopic || 'Scanned Image Study Lesson',
-      summary: lesson,
+      originalText: firstUserMsg?.text || 'Study Mode Chat Session',
+      summary: transcript,
       date: new Date().toISOString(),
       folder: 'Study Mode',
       syncSource: 'online',
@@ -71,130 +630,534 @@ export function StudyMode({ onStartPractice }: StudyModeProps) {
     setSavedToLibrary(true);
   };
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
+  const handleNewChat = () => {
+    stopAudioPlayback();
+    if (isRecording) cancelRecording();
+    clearMessages();
+    setInputText('');
+    setPendingAttachments([]);
     setErrorMessage(null);
-    try {
-      const prepared = await prepareImageDataUrl(file);
-      setImageUrl(prepared);
-    } catch (error: unknown) {
-      setErrorMessage(error instanceof Error ? error.message : 'Failed to load the selected image.');
-    }
-  };
-
-  const handleGenerate = async () => {
-    if (!topic && !imageUrl) return;
-    if (!isOnline) {
-      setErrorMessage('Study Mode requires an internet connection to generate a lesson.');
-      return;
-    }
-
-    setErrorMessage(null);
+    setCanRetryLastTurn(false);
     setSavedToLibrary(false);
-    setIsProcessing(true);
+    setIsRoadmapExpanded(false);
+  };
+
+  const handleSelectRoadmapStep = (step: StudyRoadmap['steps'][number], index: number) => {
+    if (isSending || isTranscribing) return;
+    setIsRoadmapExpanded(false);
+    const prompt =
+      step.status === 'completed'
+        ? `Let's review Step ${index + 1}: ${step.title}`
+        : `Let's work on Step ${index + 1}: ${step.title}`;
+    void sendMessage(prompt, [], false);
+  };
+
+  const handleCopy = async (id: string, text: string) => {
     try {
-      const result = await generateStudyLesson(topic, imageUrl);
-      setLesson(result || 'Could not generate a lesson.');
-    } catch (error: unknown) {
-      console.error('Lesson generation failed:', error);
-      setErrorMessage(formatGeminiErrorMessage(error, 'Failed to generate lesson. Please try again.'));
-    } finally {
-      setIsProcessing(false);
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+    } catch {
+      // ignore clipboard restrictions
     }
   };
 
-  if (!lesson) {
-    return (
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-4">
-        <PageHeader
-          title="Study Mode"
-          description="Step-by-step lessons on any topic."
-        />
+  const lastModelMsgId = [...messages].reverse().find((m) => m.role === 'model')?.id;
 
-        <SourceWorkspace
-          inputType={inputType}
-          onInputTypeChange={(next) => setInputType(next === 'image' ? 'image' : 'text')}
-          textLabel="Topic"
-          textValue={topic}
-          onTextChange={setTopic}
-          textPlaceholder="Enter a topic..."
-          imageUrl={imageUrl}
-          onImageFile={handleImageUpload}
-          onClearImage={() => setImageUrl('')}
-          imageContextPlaceholder="Optional instructions..."
-          onSubmit={handleGenerate}
-          isProcessing={isProcessing}
-          canSubmit={Boolean(topic.trim() || imageUrl)}
-          isOnline={isOnline}
-          offlineNotice="Offline — connect to start."
-          submitLabel="Start"
-          loadingLabel="Loading..."
-          submitIcon={<Sparkles className="w-4 h-4" />}
-          errorMessage={errorMessage}
-          layoutIdPrefix="study-mode"
-        />
-      </div>
-    );
-  }
+  const totalSteps = roadmap?.steps.length ?? 0;
+  const completedSteps = roadmap?.steps.filter((s) => s.status === 'completed').length ?? 0;
+  const isRoadmapFinished = totalSteps > 0 && completedSteps === totalSteps;
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-5">
-      <PageHeader
-        title={topic.trim() || 'Study Lesson'}
-        backLabel="Back"
-        onBack={() => setLesson(null)}
-        actions={
-          <>
-            <SecondaryButton
-              leftIcon={<Download className="w-4 h-4" />}
-              onClick={downloadPDF}
-            >
-              PDF
-            </SecondaryButton>
-            <SecondaryButton
-              leftIcon={<RotateCcw className="w-4 h-4" />}
-              onClick={() => setLesson(null)}
-            >
-              New
-            </SecondaryButton>
-          </>
-        }
-      />
+    <div className="h-full flex flex-col max-w-4xl mx-auto px-3 sm:px-6 md:px-8 pt-2 sm:pt-4 pb-2.5 gap-2.5">
+      {/* Visual Learning Roadmap Progress Indicator */}
+      {roadmap && totalSteps > 0 && (
+        <RoadmapProgress
+          roadmap={roadmap}
+          isExpanded={isRoadmapExpanded}
+          disabled={isSending || isTranscribing}
+          onToggleExpand={() => setIsRoadmapExpanded((prev) => !prev)}
+          onSelectStep={handleSelectRoadmapStep}
+          onClose={() => {
+            setRoadmap(null);
+            setIsRoadmapExpanded(false);
+          }}
+        />
+      )}
 
-      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.24 }}>
-        <Surface variant="elevated" padding="none" className="overflow-hidden">
-          <div className="p-5 sm:p-8" ref={contentRef}>
-            <div className="prose prose-blue prose-base sm:prose-lg max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827] prose-headings:font-bold prose-h2:text-xl sm:prose-h2:text-2xl prose-h3:text-lg sm:prose-h3:text-xl prose-hr:border-[#E5E7EB] prose-hr:my-7 prose-table:border-collapse prose-th:border-b-2 prose-th:border-[#E5E7EB] prose-td:border-b prose-td:border-[#F1F5F9] prose-th:text-left prose-th:py-3 prose-td:py-3 prose-li:my-1">
-              <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                {lesson}
-              </Markdown>
+      {/* Scrollable Chat Thread */}
+      <div className="flex-1 min-h-0 overflow-y-auto space-y-3.5 pr-0.5">
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
+            <div className="max-w-md w-full space-y-5">
+              <div className="space-y-1.5">
+                <h2 className="font-display text-lg font-semibold text-[#111827]">
+                  What are we studying today?
+                </h2>
+                <p className="text-sm text-[#64748B]">
+                  Send a photo of your textbook, notes, or PDF, type a question, or tap the mic to talk.
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                {STARTER_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => {
+                      if (prompt.includes('photo')) {
+                        imageInputRef.current?.click();
+                      } else {
+                        setInputText(prompt);
+                        textareaRef.current?.focus();
+                      }
+                    }}
+                    className="w-full text-left px-4 py-3 rounded-xl bg-white border border-[#E5E7EB] text-sm text-[#1F2937] hover:border-[#2563EB]/50 hover:bg-[#F8FAFC] transition-colors"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
+        ) : (
+          messages.map((msg) => {
+            const isUser = msg.role === 'user';
+            const isThisGenerating = generatingAudioId === msg.id;
+            const isThisSpeaking = speakingMessageId === msg.id;
 
-          <div className="px-5 sm:px-8 py-4 bg-[#F8FAFC] border-t border-[#E5E7EB] flex flex-col sm:flex-row gap-3 justify-end print:hidden">
-            <SecondaryButton
-              onClick={handleSaveToLibrary}
-              disabled={savedToLibrary}
-              tone={savedToLibrary ? 'success' : 'neutral'}
-              leftIcon={savedToLibrary ? <Check className="w-4 h-4" /> : <BookOpen className="w-4 h-4" />}
-            >
-              {savedToLibrary ? 'Saved' : 'Save'}
-            </SecondaryButton>
-            {onStartPractice && (
-              <PrimaryButton
-                variant="brand"
-                onClick={onStartPractice}
-                rightIcon={<ChevronRight className="w-4 h-4" />}
+            return (
+              <div
+                key={msg.id}
+                className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
               >
-                Practice
-              </PrimaryButton>
+                <div
+                  className={
+                    isUser
+                      ? 'max-w-[88%] sm:max-w-[78%] space-y-2'
+                      : 'max-w-[95%] sm:max-w-[85%] w-full sm:w-auto'
+                  }
+                >
+                  {isUser ? (
+                    <div className="bg-[#2563EB] text-white rounded-2xl rounded-tr-sm px-4 py-3 shadow-xs space-y-2.5">
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {msg.attachments.map((att, idx) =>
+                            att.kind === 'image' && att.dataUrl ? (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => setPreviewImageUrl(att.dataUrl!)}
+                                className="block rounded-lg overflow-hidden border border-white/25 hover:opacity-90 transition-opacity"
+                                aria-label={`View ${att.name || 'attached image'}`}
+                              >
+                                <img
+                                  src={att.dataUrl}
+                                  alt={att.name || 'Study attachment'}
+                                  className="w-24 h-24 object-cover"
+                                />
+                              </button>
+                            ) : (
+                              <div
+                                key={idx}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/15 text-xs text-white"
+                              >
+                                {att.kind === 'image' ? (
+                                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span className="truncate max-w-[160px]">
+                                  {att.name ||
+                                    (att.kind === 'image'
+                                      ? 'Textbook image'
+                                      : att.kind === 'pdf'
+                                      ? 'PDF file'
+                                      : 'Text file')}
+                                </span>
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+                      {msg.text && (
+                        <p className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words">
+                          {msg.text}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="bg-white border border-[#E5E7EB] rounded-2xl rounded-tl-sm px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-2 overflow-hidden">
+                      <div className="prose prose-blue prose-sm sm:prose-base max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827] prose-p:my-1.5 prose-li:my-0.5 prose-pre:bg-[#F8FAFC] prose-pre:text-[#1E293B] [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1 break-words">
+                        <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                          {msg.text}
+                        </Markdown>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 pt-1.5 border-t border-[#F1F5F9]">
+                        <button
+                          type="button"
+                          onClick={() => speakMessage(msg.id, msg.text)}
+                          className={`inline-flex items-center gap-1.5 text-xs font-medium py-1 px-1.5 rounded-md transition-colors ${
+                            isThisSpeaking || isThisGenerating
+                              ? 'text-[#2563EB] bg-[#EFF6FF]'
+                              : 'text-[#64748B] hover:text-[#111827] hover:bg-[#F8FAFC]'
+                          }`}
+                          aria-label={
+                            isThisGenerating
+                              ? 'Cancel loading voice'
+                              : isThisSpeaking
+                              ? 'Stop reading aloud'
+                              : 'Listen in human voice'
+                          }
+                        >
+                          {isThisGenerating ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Preparing...</span>
+                            </>
+                          ) : isThisSpeaking ? (
+                            <>
+                              <VolumeX className="w-3.5 h-3.5" />
+                              <span>Stop</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="w-3.5 h-3.5" />
+                              <span>Listen</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(msg.id, msg.text)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#111827] py-1 px-1.5 rounded-md hover:bg-[#F8FAFC] transition-colors"
+                          aria-label="Copy message"
+                        >
+                          {copiedId === msg.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <span className="text-emerald-700">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+
+                        {msg.id === lastModelMsgId && (
+                          <>
+                            {roadmap && !isRoadmapFinished && (
+                              <button
+                                type="button"
+                                disabled={isSending || isTranscribing}
+                                onClick={() =>
+                                  void sendMessage('Got it, continue to the next step.', [], false)
+                                }
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] py-1 px-2 rounded-md transition-colors disabled:opacity-50"
+                              >
+                                <span>Next step</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = !autoSpeak;
+                                setAutoSpeak(next);
+                                if (!next) stopAudioPlayback();
+                              }}
+                              className={`inline-flex items-center gap-1 text-xs font-medium py-1 px-1.5 rounded-md transition-colors ${
+                                autoSpeak
+                                  ? 'text-[#2563EB] bg-[#EFF6FF]'
+                                  : 'text-[#64748B] hover:text-[#111827] hover:bg-[#F8FAFC]'
+                              }`}
+                              aria-pressed={autoSpeak}
+                            >
+                              <span>{autoSpeak ? 'Auto-voice On' : 'Auto-voice'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={handleSaveChatToLibrary}
+                              disabled={savedToLibrary}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] hover:text-[#111827] disabled:text-emerald-700 py-1 px-1.5 rounded-md hover:bg-[#F8FAFC] transition-colors"
+                            >
+                              {savedToLibrary ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  <span>Saved</span>
+                                </>
+                              ) : (
+                                <>
+                                  <BookOpen className="w-3.5 h-3.5" />
+                                  <span>Save</span>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={handleNewChat}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] hover:text-[#111827] py-1 px-1.5 rounded-md hover:bg-[#F8FAFC] transition-colors ml-auto"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>New</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+
+        {isSending && (
+          <div className="flex justify-start">
+            <div className="bg-white border border-[#E5E7EB] rounded-2xl rounded-tl-sm px-4 py-3 text-sm text-[#64748B] inline-flex items-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" />
+              <span>Thinking...</span>
+            </div>
+          </div>
+        )}
+        <div ref={messagesEndRef} />
+      </div>
+
+      {/* Inline Error Banner */}
+      {errorMessage && (
+        <div
+          role="alert"
+          className="shrink-0 flex items-center justify-between gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs sm:text-sm text-red-700"
+        >
+          <span className="flex-1 min-w-0">{errorMessage}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canRetryLastTurn && (
+              <button
+                type="button"
+                onClick={handleRetryLastTurn}
+                disabled={isSending}
+                className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 transition-colors"
+              >
+                Retry
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMessage(null);
+                setCanRetryLastTurn(false);
+              }}
+              aria-label="Dismiss error"
+              className="text-red-500 hover:text-red-700 p-1 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Composer */}
+      <div className="shrink-0 bg-white border border-[#E5E7EB] rounded-2xl px-2 py-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.05)] space-y-1.5">
+        {/* Pending Attachments Preview */}
+        {pendingAttachments.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 px-1 pt-1">
+            {pendingAttachments.map((att, idx) => (
+              <div
+                key={idx}
+                className="relative group inline-flex items-center gap-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-1.5 pr-7"
+              >
+                {att.kind === 'image' && att.dataUrl ? (
+                  <img
+                    src={att.dataUrl}
+                    alt={att.name || 'Attached image'}
+                    className="w-10 h-10 rounded-lg object-cover"
+                  />
+                ) : (
+                  <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                )}
+                <span className="text-xs font-medium text-[#334155] max-w-[120px] truncate">
+                  {att.name || att.kind}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPendingAttachments((prev) => prev.filter((_, itemIdx) => itemIdx !== idx))
+                  }
+                  aria-label={`Remove ${att.name || 'attachment'}`}
+                  className="absolute top-1 right-1 p-1 text-[#64748B] hover:text-[#111827] rounded-md"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+            {!inputText.trim() && (
+              <button
+                type="button"
+                disabled={isSending || isTranscribing}
+                onClick={() => void sendMessage('Teach me this', pendingAttachments, true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EFF6FF] text-[#2563EB] hover:bg-[#DBEAFE] text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                <MapIcon className="w-3.5 h-3.5" />
+                <span>Teach me this</span>
+              </button>
             )}
           </div>
-        </Surface>
-      </motion.div>
+        )}
+
+        <input
+          ref={imageInputRef}
+          type="file"
+          multiple
+          accept="image/*"
+          onChange={handleFileChange}
+          className="hidden"
+          aria-label="Upload textbook or note image"
+        />
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="image/*,application/pdf,.txt,.md,.markdown,.csv,.json"
+          onChange={handleFileChange}
+          className="hidden"
+          aria-label="Attach pictures or files"
+        />
+
+        {isRecording ? (
+          <div className="flex items-center justify-between gap-3 px-2 py-0.5 min-h-[40px]">
+            <div className="flex items-center gap-2 text-sm font-medium text-red-600">
+              <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" />
+              <span>Listening... {formatDuration(recordingSeconds)}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={cancelRecording}
+                className="h-9 px-3 rounded-xl text-xs font-medium text-[#64748B] hover:bg-[#F1F5F9] transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={stopAndSendRecording}
+                aria-label="Stop and send voice message"
+                className="h-9 px-3.5 rounded-xl bg-[#2563EB] text-white text-xs font-semibold hover:bg-[#1D4ED8] inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>Send</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-end gap-1">
+            <button
+              type="button"
+              onClick={() => imageInputRef.current?.click()}
+              disabled={isSending || isTranscribing || pendingAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE}
+              aria-label="Upload textbook photo"
+              title="Upload textbook or note image"
+              className="w-9 h-10 inline-flex items-center justify-center rounded-xl text-[#475569] hover:text-[#2563EB] hover:bg-[#EFF6FF] disabled:opacity-45 transition-colors shrink-0"
+            >
+              <ImagePlus className="w-[19px] h-[19px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isSending || isTranscribing || pendingAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE}
+              aria-label="Attach file"
+              title="Attach PDF or text file"
+              className="w-9 h-10 inline-flex items-center justify-center rounded-xl text-[#475569] hover:text-[#111827] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors shrink-0"
+            >
+              <Paperclip className="w-[19px] h-[19px]" />
+            </button>
+
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void sendMessage();
+                }
+              }}
+              disabled={isTranscribing}
+              placeholder={isTranscribing ? 'Transcribing voice...' : 'Ask anything...'}
+              aria-label="Message your study tutor"
+              className="flex-1 min-w-0 h-10 max-h-28 py-2 px-1.5 text-[15px] text-[#111827] placeholder:text-[#94A3B8] bg-transparent outline-none resize-none leading-6"
+            />
+
+            <button
+              type="button"
+              onClick={() => void startVoiceRecording()}
+              disabled={isSending || isTranscribing}
+              aria-label="Talk to tutor"
+              title="Talk with your voice"
+              className="w-9 h-10 inline-flex items-center justify-center rounded-xl text-[#475569] hover:text-[#2563EB] hover:bg-[#EFF6FF] disabled:opacity-45 transition-colors shrink-0"
+            >
+              {isTranscribing ? (
+                <Loader2 className="w-[19px] h-[19px] animate-spin text-[#2563EB]" />
+              ) : (
+                <Mic className="w-[19px] h-[19px]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void sendMessage()}
+              disabled={
+                isSending ||
+                isTranscribing ||
+                (!inputText.trim() && pendingAttachments.length === 0)
+              }
+              aria-label="Send message"
+              className="w-10 h-10 inline-flex items-center justify-center rounded-xl bg-[#2563EB] text-white hover:bg-[#1D4ED8] disabled:opacity-40 transition-colors shrink-0"
+            >
+              {isSending ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Send className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Image Preview Modal */}
+      {previewImageUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setPreviewImageUrl(null)}
+        >
+          <div className="relative max-w-3xl max-h-[88vh]" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setPreviewImageUrl(null)}
+              aria-label="Close image preview"
+              className="absolute -top-3 -right-3 w-9 h-9 rounded-full bg-white text-[#111827] shadow-lg flex items-center justify-center hover:bg-gray-100"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={previewImageUrl}
+              alt="Study attachment preview"
+              className="max-w-full max-h-[85vh] rounded-xl object-contain bg-white"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

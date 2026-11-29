@@ -5,6 +5,8 @@ import type { StudyMode, EducationalContent, DeepDiveContent } from "../types.ts
 const PRIMARY_TEXT_MODEL = "gemini-4-hydrogen";
 const FALLBACK_TEXT_MODEL = "gemini-3.1-flash-lite";
 const TTS_MODEL = "gemini-3.8-flash-lite-tts";
+const FALLBACK_TTS_MODEL = "gemini-3.8-flash-tts";
+const TRANSCRIBE_MODEL = "gemini-3.5-transcribe";
 
 // Track per-model quota cooldowns so an exhausted model is skipped immediately
 // without burning additional latency or failed requests.
@@ -24,14 +26,16 @@ export class QuotaExceededError extends Error {
   }
 }
 
-function getAI(): GoogleGenAI {
+function getAI(apiVersion?: string): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured on the server.");
   }
   return new GoogleGenAI({
     apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
+      ...(apiVersion ? { apiVersion } : {}),
       headers: {
         "User-Agent": "aistudio-build",
       },
@@ -108,17 +112,38 @@ function isNonFallbackAuthError(message: string): boolean {
 }
 
 function isTransientError(message: string): boolean {
+  const lower = message.toLowerCase();
   return (
     message.includes("503") ||
     message.includes("UNAVAILABLE") ||
     message.includes("500") ||
     message.includes("ECONNRESET") ||
-    message.includes("fetch failed") ||
-    message.includes("ETIMEDOUT")
+    lower.includes("fetch failed") ||
+    message.includes("ETIMEDOUT") ||
+    lower.includes("aborted") ||
+    lower.includes("abort")
   );
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
+function isRetryableWithinAttempt(message: string): boolean {
+  const lower = message.toLowerCase();
+  if (message.includes("ETIMEDOUT") || lower.includes("aborted") || lower.includes("abort")) {
+    return false;
+  }
+  return (
+    message.includes("503") ||
+    message.includes("UNAVAILABLE") ||
+    message.includes("500") ||
+    message.includes("ECONNRESET") ||
+    lower.includes("fetch failed")
+  );
+}
+
+async function withRetry<T>(
+  fn: () => Promise<T>,
+  maxRetries = 1,
+  deadlineAt?: number
+): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
@@ -129,10 +154,11 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
       if (isQuotaErrorMessage(msg) || isNonFallbackAuthError(msg)) {
         throw error;
       }
-      if (!isTransientError(msg) || attempt === maxRetries) {
+      const hasTimeForRetry = !deadlineAt || Date.now() + 8_000 < deadlineAt;
+      if (!isRetryableWithinAttempt(msg) || attempt === maxRetries || !hasTimeForRetry) {
         throw error;
       }
-      const delayMs = 600 * Math.pow(2, attempt);
+      const delayMs = 350 * Math.pow(2, attempt);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
@@ -141,7 +167,8 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
 
 function buildModelConfig(
   model: string,
-  baseConfig?: GenerateContentConfig
+  baseConfig?: GenerateContentConfig,
+  options?: { omitResponseSchemaOnLite?: boolean; maxOutputTokensOnLite?: number }
 ): GenerateContentConfig | undefined {
   if (model === PRIMARY_TEXT_MODEL) {
     return {
@@ -150,23 +177,40 @@ function buildModelConfig(
     };
   }
   // gemini-3.1-flash-lite defaults to ThinkingLevel.MINIMAL (lowest latency/token usage).
-  if (!baseConfig) return undefined;
-  const { thinkingConfig: _ignored, ...rest } = baseConfig;
-  return Object.keys(rest).length > 0 ? rest : undefined;
+  if (!baseConfig && !options?.maxOutputTokensOnLite) return undefined;
+  const { thinkingConfig: _ignored, responseSchema, ...rest } = baseConfig ?? {};
+  const nextConfig: GenerateContentConfig = { ...rest };
+  if (!options?.omitResponseSchemaOnLite && responseSchema !== undefined) {
+    nextConfig.responseSchema = responseSchema;
+  }
+  if (options?.maxOutputTokensOnLite && !nextConfig.maxOutputTokens) {
+    nextConfig.maxOutputTokens = options.maxOutputTokensOnLite;
+  }
+  return Object.keys(nextConfig).length > 0 ? nextConfig : undefined;
 }
 
-function withAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+function runWithAbortTimeout<T>(
+  timeoutMs: number,
+  fn: (abortSignal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
+      controller.abort();
       reject(new Error("ETIMEDOUT: Model attempt timed out."));
     }, timeoutMs);
-    promise.then(
+
+    fn(controller.signal).then(
       (value) => {
         clearTimeout(timer);
         resolve(value);
       },
       (err) => {
         clearTimeout(timer);
+        if (controller.signal.aborted) {
+          reject(new Error("ETIMEDOUT: Model attempt timed out."));
+          return;
+        }
         reject(err);
       }
     );
@@ -178,6 +222,8 @@ async function generateContentWithFallback(
     contents: GenerateContentParameters["contents"];
     config?: GenerateContentConfig;
     preferLite?: boolean;
+    omitResponseSchemaOnLite?: boolean;
+    maxOutputTokensOnLite?: number;
   }
 ) {
   const ai = getAI();
@@ -186,6 +232,7 @@ async function generateContentWithFallback(
     : [PRIMARY_TEXT_MODEL, FALLBACK_TEXT_MODEL];
 
   const now = Date.now();
+  const deadlineAt = now + 54_000;
   const activeCandidates = candidates.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
 
   if (activeCandidates.length === 0) {
@@ -206,19 +253,44 @@ async function generateContentWithFallback(
   for (let idx = 0; idx < activeCandidates.length; idx++) {
     const model = activeCandidates[idx];
     const hasFallback = idx < activeCandidates.length - 1;
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs < 4_000) {
+      break;
+    }
+
+    const attemptTimeoutMs = hasFallback
+      ? Math.min(28_000, Math.max(10_000, remainingMs - 20_000))
+      : remainingMs;
+
     try {
-      const config = buildModelConfig(model, params.config);
-      const executeAttempt = () =>
-        withRetry(() =>
-          ai.models.generateContent({
-            model,
-            contents: params.contents,
-            ...(config ? { config } : {}),
-          })
-        );
-      return await (hasFallback
-        ? withAttemptTimeout(executeAttempt(), 22_000)
-        : executeAttempt());
+      const baseConfig = buildModelConfig(model, params.config, {
+        omitResponseSchemaOnLite: params.omitResponseSchemaOnLite,
+        maxOutputTokensOnLite: params.maxOutputTokensOnLite,
+      });
+      return await withRetry(
+        () => {
+          const perTryRemaining = deadlineAt - Date.now();
+          const perTryTimeoutMs = hasFallback
+            ? attemptTimeoutMs
+            : Math.max(4_000, perTryRemaining);
+          return runWithAbortTimeout(perTryTimeoutMs, (abortSignal) =>
+            ai.models.generateContent({
+              model,
+              contents: params.contents,
+              config: {
+                ...baseConfig,
+                abortSignal,
+                httpOptions: {
+                  ...baseConfig?.httpOptions,
+                  timeout: perTryTimeoutMs,
+                },
+              },
+            })
+          );
+        },
+        hasFallback ? 0 : 1,
+        deadlineAt
+      );
     } catch (error) {
       lastError = error;
       const msg = error instanceof Error ? error.message : String(error);
@@ -234,8 +306,9 @@ async function generateContentWithFallback(
       }
 
       if (isTransientError(msg)) {
-        if (hasFallback) {
-          modelCooldownUntil.set(model, Date.now() + 60_000);
+        const isTimeout = msg.includes("ETIMEDOUT") || msg.toLowerCase().includes("abort");
+        if (hasFallback && !isTimeout) {
+          modelCooldownUntil.set(model, Date.now() + 15_000);
         }
         continue;
       }
@@ -251,7 +324,7 @@ async function generateContentWithFallback(
     );
   }
 
-  throw lastError;
+  throw lastError ?? new Error("ETIMEDOUT: Model attempt timed out.");
 }
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -303,6 +376,65 @@ export function parseDataUrl(imageUrl: string): { data: string; mimeType: string
   const mimeType = normalizeAllowedImageMimeType(mimeMatch[1]);
   const data = validateBase64ImageData(rawData);
   return { data, mimeType };
+}
+
+const MAX_PDF_BASE64_LENGTH = 3_200_000;
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  "audio/webm",
+  "audio/mp4",
+  "audio/m4a",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/wav",
+  "audio/ogg",
+  "audio/aac",
+]);
+const MAX_AUDIO_BASE64_LENGTH = 3_600_000;
+
+export function parsePdfDataUrl(pdfUrl: string): { data: string; mimeType: "application/pdf" } {
+  if (pdfUrl.length > MAX_PDF_BASE64_LENGTH + 128) {
+    throw new Error("File size is invalid or exceeds the allowed upload limit.");
+  }
+  const commaIdx = pdfUrl.indexOf(",");
+  if (commaIdx === -1) {
+    throw new Error("Invalid file data URL.");
+  }
+  const header = pdfUrl.slice(0, commaIdx);
+  const rawData = pdfUrl.slice(commaIdx + 1);
+  if (!/^data:application\/pdf;base64$/i.test(header)) {
+    throw new Error("Unsupported file format. Please upload a PDF, image, or text file.");
+  }
+  const cleaned = rawData.replace(/\s+/g, "");
+  if (!cleaned || cleaned.length > MAX_PDF_BASE64_LENGTH || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+    throw new Error("File size is invalid or exceeds the allowed upload limit.");
+  }
+  return { data: cleaned, mimeType: "application/pdf" };
+}
+
+export function parseAudioDataUrl(audioUrl: string): { data: string; mimeType: string } {
+  if (audioUrl.length > MAX_AUDIO_BASE64_LENGTH + 128) {
+    throw new Error("Audio size is invalid or exceeds the allowed upload limit.");
+  }
+  const commaIdx = audioUrl.indexOf(",");
+  if (commaIdx === -1) {
+    throw new Error("Invalid audio data URL.");
+  }
+  const header = audioUrl.slice(0, commaIdx);
+  const rawData = audioUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/^data:([^;,]+)(?:;[^;,]+)*;base64$/i);
+  if (!mimeMatch) {
+    throw new Error("Invalid audio data URL.");
+  }
+  let mimeType = mimeMatch[1].trim().toLowerCase();
+  if (mimeType === "audio/x-wav") mimeType = "audio/wav";
+  if (!ALLOWED_AUDIO_MIME_TYPES.has(mimeType)) {
+    throw new Error("Unsupported audio format.");
+  }
+  const cleaned = rawData.replace(/\s+/g, "");
+  if (!cleaned || cleaned.length > MAX_AUDIO_BASE64_LENGTH || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+    throw new Error("Audio size is invalid or exceeds the allowed upload limit.");
+  }
+  return { data: cleaned, mimeType };
 }
 
 function cleanJsonResponse(raw: string): string {
@@ -939,18 +1071,33 @@ export async function chatWithSummary(summary: string, question: string): Promis
   let lastQuotaRetrySeconds: number | undefined;
   let lastQuotaRawMessage = "";
 
-  for (const model of activeCandidates) {
+  const deadlineAt = now + 54_000;
+  for (let idx = 0; idx < activeCandidates.length; idx++) {
+    const model = activeCandidates[idx];
+    const hasFallback = idx < activeCandidates.length - 1;
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs < 4_000) break;
+    const timeoutMs = hasFallback ? Math.min(22_000, Math.max(10_000, remainingMs - 20_000)) : remainingMs;
     try {
-      const chat = ai.chats.create({
-        model,
-        config: {
-          ...(model === PRIMARY_TEXT_MODEL
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-            : {}),
-          systemInstruction: `You are a helpful study assistant. Answer the user's questions based primarily on the following summary context. If the answer is not in the context, use your general knowledge but mention that it's not explicitly in the summary.\n\nContext Summary:\n${summary}`,
-        },
-      });
-      const response = await withRetry(() => chat.sendMessage({ message: question }));
+      const response = await withRetry(
+        () =>
+          runWithAbortTimeout(timeoutMs, (abortSignal) => {
+            const chat = ai.chats.create({
+              model,
+              config: {
+                ...(model === PRIMARY_TEXT_MODEL
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : {}),
+                abortSignal,
+                httpOptions: { timeout: timeoutMs },
+                systemInstruction: `You are a helpful study assistant. Answer the user's questions based primarily on the following summary context. If the answer is not in the context, use your general knowledge but mention that it's not explicitly in the summary.\n\nContext Summary:\n${summary}`,
+              },
+            });
+            return chat.sendMessage({ message: question });
+          }),
+        hasFallback ? 0 : 1,
+        deadlineAt
+      );
       return response.text ?? "";
     } catch (error) {
       lastError = error;
@@ -964,6 +1111,10 @@ export async function chatWithSummary(summary: string, question: string): Promis
         continue;
       }
       if (isTransientError(msg)) {
+        const isTimeout = msg.includes("ETIMEDOUT") || msg.toLowerCase().includes("abort");
+        if (hasFallback && !isTimeout) {
+          modelCooldownUntil.set(model, Date.now() + 15_000);
+        }
         continue;
       }
       throw error;
@@ -977,7 +1128,7 @@ export async function chatWithSummary(summary: string, question: string): Promis
     );
   }
 
-  throw lastError;
+  throw lastError ?? new Error("ETIMEDOUT: Model attempt timed out.");
 }
 
 const educationalContentSchema = {
@@ -1188,12 +1339,63 @@ export async function generateDeepDiveContentFromText(text: string): Promise<Dee
   return JSON.parse(jsonText);
 }
 
-export async function generateSpeech(text: string): Promise<string> {
-  const ai = getAI();
+export type SpeechVoiceName = "Kore" | "Zephyr" | "Puck" | "Charon" | "Fenrir";
+
+export interface GenerateSpeechOptions {
+  format?: "wav" | "pcm";
+  voiceName?: SpeechVoiceName;
+  style?: string;
+}
+
+const DEFAULT_SPEECH_STYLE =
+  "Warm, natural, expressive human tutor speaking clearly at a conversational pace with natural phrasing and gentle pauses.";
+
+function wrapPcmAsWav(pcmBuffer: Buffer, sampleRate = 24_000, numChannels = 1, bitsPerSample = 16): Buffer {
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const header = Buffer.alloc(44);
+
+  header.write("RIFF", 0, 4, "ascii");
+  header.writeUInt32LE(36 + pcmBuffer.length, 4);
+  header.write("WAVE", 8, 4, "ascii");
+  header.write("fmt ", 12, 4, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM format
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36, 4, "ascii");
+  header.writeUInt32LE(pcmBuffer.length, 40);
+
+  return Buffer.concat([header, pcmBuffer]);
+}
+
+function isUnknownSpeechFieldError(message: string, field?: string): boolean {
+  const isBadField =
+    message.includes("INVALID_ARGUMENT") ||
+    message.includes("Invalid JSON payload received") ||
+    message.includes("Unknown name");
+  if (!isBadField) return false;
+  return field ? message.includes(`"${field}"`) || message.includes(field) : true;
+}
+
+export async function generateSpeech(
+  text: string,
+  options: GenerateSpeechOptions = {}
+): Promise<string> {
+  // @google/genai >= 3.x defaults to 'v1', whereas speechConfig and speechMetadata require 'v1beta'.
+  const ai = getAI("v1beta");
   const now = Date.now();
-  const cooldownUntil = modelCooldownUntil.get(TTS_MODEL) ?? 0;
-  if (cooldownUntil > now) {
-    const waitSeconds = Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
+  const candidates = [TTS_MODEL, FALLBACK_TTS_MODEL];
+  const activeCandidates = candidates.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
+
+  if (activeCandidates.length === 0) {
+    const earliestExpiry = Math.min(
+      ...candidates.map((m) => modelCooldownUntil.get(m) ?? now + 30_000)
+    );
+    const waitSeconds = Math.max(1, Math.ceil((earliestExpiry - now) / 1000));
     throw new QuotaExceededError(
       formatQuotaExceededMessage("", waitSeconds),
       waitSeconds,
@@ -1201,45 +1403,131 @@ export async function generateSpeech(text: string): Promise<string> {
     );
   }
 
-  let response;
-  try {
-    response = await withRetry(() =>
+  const format = options.format ?? "pcm";
+  const voiceName = options.voiceName ?? "Kore";
+  const style = options.style?.trim() || DEFAULT_SPEECH_STYLE;
+  const deadlineAt = now + 52_000;
+
+  const callTtsForModel = (
+    model: string,
+    timeoutMs: number,
+    includeMetadata: boolean,
+    includeSpeechConfig: boolean
+  ) =>
+    runWithAbortTimeout(timeoutMs, (abortSignal) =>
       ai.models.generateContent({
-        model: TTS_MODEL,
+        model,
         contents: [
           {
             role: "user",
-            parts: [{ text }],
+            parts: [
+              includeMetadata
+                ? {
+                    text,
+                    speechMetadata: { style },
+                  }
+                : { text },
+            ],
           },
         ],
         config: {
           responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: "Kore" },
-            },
-          },
+          abortSignal,
+          httpOptions: { timeout: timeoutMs },
+          ...(includeSpeechConfig
+            ? {
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName },
+                  },
+                },
+              }
+            : {}),
         },
       })
     );
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (isQuotaErrorMessage(msg)) {
-      const waitSeconds = recordModelCooldown(TTS_MODEL, msg);
+
+  let response;
+  let lastError: unknown;
+  let lastQuotaRetrySeconds: number | undefined;
+  let lastQuotaRawMessage = "";
+
+  for (let idx = 0; idx < activeCandidates.length; idx++) {
+    const model = activeCandidates[idx];
+    const hasFallback = idx < activeCandidates.length - 1;
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs < 4_000) break;
+
+    const attemptTimeoutMs = hasFallback
+      ? Math.min(24_000, Math.max(10_000, remainingMs - 18_000))
+      : remainingMs;
+
+    const runSingleModel = async () => {
+      try {
+        return await callTtsForModel(model, attemptTimeoutMs, true, true);
+      } catch (firstErr) {
+        const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        if (isUnknownSpeechFieldError(firstMsg, "speechMetadata")) {
+          try {
+            return await callTtsForModel(model, attemptTimeoutMs, false, true);
+          } catch (secondErr) {
+            const secondMsg = secondErr instanceof Error ? secondErr.message : String(secondErr);
+            if (isUnknownSpeechFieldError(secondMsg, "speechConfig")) {
+              return await callTtsForModel(model, attemptTimeoutMs, false, false);
+            }
+            throw secondErr;
+          }
+        }
+        if (isUnknownSpeechFieldError(firstMsg, "speechConfig")) {
+          return await callTtsForModel(model, attemptTimeoutMs, false, false);
+        }
+        throw firstErr;
+      }
+    };
+
+    try {
+      response = await withRetry(runSingleModel, hasFallback ? 0 : 1, deadlineAt);
+      break;
+    } catch (error) {
+      lastError = error;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (isNonFallbackAuthError(msg)) {
+        throw error;
+      }
+      if (isQuotaErrorMessage(msg)) {
+        lastQuotaRawMessage = msg;
+        lastQuotaRetrySeconds = recordModelCooldown(model, msg);
+        continue;
+      }
+      if (isTransientError(msg)) {
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  if (!response) {
+    if (lastQuotaRawMessage) {
       throw new QuotaExceededError(
-        formatQuotaExceededMessage(msg, waitSeconds),
-        waitSeconds,
-        TTS_MODEL
+        formatQuotaExceededMessage(lastQuotaRawMessage, lastQuotaRetrySeconds),
+        lastQuotaRetrySeconds
       );
     }
-    throw error;
+    throw lastError ?? new Error("ETIMEDOUT: Model attempt timed out.");
   }
 
   const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data || "";
   if (!base64Audio) return "";
 
   const audioBuf = Buffer.from(base64Audio, "base64");
-  if (audioBuf.length > 44 && audioBuf.subarray(0, 4).toString("ascii") === "RIFF") {
+  const hasRiffHeader =
+    audioBuf.length > 44 && audioBuf.subarray(0, 4).toString("ascii") === "RIFF";
+
+  if (format === "wav") {
+    return hasRiffHeader ? base64Audio : wrapPcmAsWav(audioBuf).toString("base64");
+  }
+
+  if (hasRiffHeader) {
     return audioBuf.subarray(44).toString("base64");
   }
   return base64Audio;
@@ -1250,6 +1538,482 @@ export async function translateText(text: string, targetLanguage: string): Promi
     contents: `Translate the following text into ${targetLanguage}. Return ONLY the translated text without any extra commentary:\n\n${text}`,
     preferLite: true,
   });
+
+  return response.text?.trim() || "";
+}
+
+export interface StudyChatAttachmentInput {
+  name?: string;
+  kind: "image" | "pdf" | "text";
+  dataUrl?: string;
+  textContent?: string;
+}
+
+export interface StudyChatTurnInput {
+  role: "user" | "model";
+  text?: string;
+  attachments?: StudyChatAttachmentInput[];
+}
+
+export type RoadmapStepStatus = "pending" | "in_progress" | "completed";
+
+export interface StudyRoadmapStep {
+  id: string;
+  title: string;
+  summary?: string;
+  status: RoadmapStepStatus;
+}
+
+export interface StudyRoadmap {
+  topic: string;
+  steps: StudyRoadmapStep[];
+  currentStepIndex: number;
+}
+
+export interface StudyChatResult {
+  reply: string;
+  roadmap: StudyRoadmap | null;
+}
+
+const STUDY_CHAT_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    reply: {
+      type: Type.STRING,
+      description:
+        "The tutor's conversational Markdown response to the student. Include LaTeX ($...$ or $$...$$) for math/science when useful.",
+    },
+    roadmapMode: {
+      type: Type.STRING,
+      description:
+        "Must be one of: 'none' (general Q&A with no active roadmap), 'create' (generate an ordered sequence of learning milestones and start teaching Milestone 1 only), 'continue' (strictly follow and update the active milestone sequence), or 'clear' (student explicitly asked to stop/exit the roadmap).",
+    },
+    topic: {
+      type: Type.STRING,
+      description: "Concise 2-6 word title of the topic for the learning milestone roadmap.",
+    },
+    steps: {
+      type: Type.ARRAY,
+      description:
+        "Ordered sequence of 4 to 7 progressive learning milestones when roadmapMode is 'create' or 'continue'.",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          title: {
+            type: Type.STRING,
+            description: "Short 3-8 word milestone title.",
+          },
+          summary: {
+            type: Type.STRING,
+            description: "One short sentence stating the learning objective for this milestone.",
+          },
+          status: {
+            type: Type.STRING,
+            description: "Milestone status: 'completed', 'in_progress', or 'pending'.",
+          },
+        },
+        required: ["title", "status"],
+      },
+    },
+  },
+  required: ["reply", "roadmapMode"],
+};
+
+const STUDY_CHAT_SYSTEM_INSTRUCTION = `You are PRO Study Tutor, a warm, encouraging, structured human-like teacher.
+
+Core teaching style:
+- Speak clearly and naturally like a real tutor—avoid robotic filler.
+- When the student uploads pictures of notes, textbooks, homework, PDFs, or files, inspect them carefully and teach directly from their contents.
+- Format explanations cleanly for mobile reading with short Markdown sections, bullet points, or compact tables, and use LaTeX ($...$ or $$...$$) for math and scientific formulas.
+
+STRICT LEARNING MILESTONE & ROADMAP PROTOCOL (MANDATORY):
+1. First Generate a Structured Sequence of Learning Milestones ("Teach me this"):
+   - Whenever the student asks to learn a topic, shared photo, PDF, or file (e.g., "Teach me this", "Teach me [topic]", "Start teaching me", "Explain this from scratch", "Walk me through this"), you MUST set roadmapMode = "create".
+   - If the student literally writes "Teach me this" with NO prior topic, question, image, or file anywhere in the conversation, set roadmapMode = "none" and warmly ask what topic, photo, or file they want to learn.
+   - When creating the roadmap:
+     * Design an ordered sequence of 4 to 7 progressive learning milestones moving logically from foundational concepts -> core mechanics -> worked examples -> mastery check.
+     * Set Milestone 1 to status "in_progress" and Milestones 2..N to status "pending".
+     * In your "reply":
+       1) FIRST present the numbered Learning Roadmap (Milestones 1 to N) concisely so the student knows the full journey upfront.
+       2) IMMEDIATELY begin teaching **Milestone 1 ONLY**. Do NOT teach Milestones 2..N yet.
+       3) Finish Milestone 1 with a brief check-for-understanding question (or invite them to confirm when ready for Milestone 2).
+
+2. Strictly Adhere to the Milestone Sequence During the Conversation:
+   - Once an active roadmap exists, you are BOUND to that exact sequence of milestones.
+   - NEVER reorder, skip, merge, delete, or rewrite existing milestone titles during an active session.
+   - ONLY teach the single active milestone currently marked "in_progress". Do NOT jump ahead to future "pending" milestones before the current milestone is completed.
+   - If the student asks an off-track question about a later milestone before finishing the current one (unless they explicitly selected a milestone from the roadmap drawer), briefly acknowledge their curiosity, explain why the current milestone comes first, and bring them back to completing the current milestone.
+   - Advancing step-by-step:
+     * Only when the student answers your check question correctly or confirms understanding ("next", "continue", "got it", "understood", "move on"), set roadmapMode = "continue", mark the finished milestone "completed", mark the IMMEDIATELY NEXT milestone ("K + 1") as "in_progress", and leave all later milestones "pending". Teach ONLY that newly unlocked milestone and end with a check question.
+     * Do NOT skip ahead more than one milestone at a time in normal progression.
+     * If the student struggles, answers incorrectly, or asks a clarifying question on the active milestone, set roadmapMode = "continue", keep the SAME milestone "in_progress", patiently re-explain with a simpler analogy or example, and wait for mastery before unlocking the next milestone.
+   - Completing the final milestone:
+     * Once the final milestone is mastered, set roadmapMode = "continue", mark ALL milestones "completed", celebrate briefly, and offer a quick recap quiz or next topic.
+   - Only set roadmapMode = "clear" if the student explicitly asks to exit, cancel, or abandon the roadmap.
+   - For standalone questions when no roadmap is active, set roadmapMode = "none".`;
+
+function normalizeNewRoadmapSteps(
+  rawSteps: Array<{ title?: unknown; summary?: unknown; status?: unknown }>
+): StudyRoadmapStep[] {
+  const cleaned = rawSteps
+    .slice(0, 8)
+    .map((step, idx) => {
+      const title =
+        typeof step?.title === "string" && step.title.trim()
+          ? step.title.trim().slice(0, 140)
+          : `Milestone ${idx + 1}`;
+      const summary =
+        typeof step?.summary === "string" && step.summary.trim()
+          ? step.summary.trim().slice(0, 260)
+          : undefined;
+      return {
+        id: `step-${idx + 1}`,
+        title,
+        ...(summary ? { summary } : {}),
+        status: (idx === 0 ? "in_progress" : "pending") as RoadmapStepStatus,
+      };
+    });
+
+  return cleaned;
+}
+
+export function reconcileRoadmapSequence(
+  currentRoadmap: StudyRoadmap,
+  modelSteps: Array<{ title?: unknown; summary?: unknown; status?: unknown }>,
+  latestUserText = ""
+): StudyRoadmap {
+  const originalSteps = currentRoadmap.steps;
+  const total = originalSteps.length;
+  if (total === 0) return currentRoadmap;
+
+  const prevIdx = Math.min(Math.max(currentRoadmap.currentStepIndex, 0), total - 1);
+
+  // Allow explicit UI milestone selection ("Let's work on Step 3: ..." / "Let's review Step 1: ...")
+  const explicitStepMatch = latestUserText.match(/Let's (?:work on|review) Step (\d+):/i);
+  if (explicitStepMatch) {
+    const targetIdx = Number(explicitStepMatch[1]) - 1;
+    if (Number.isInteger(targetIdx) && targetIdx >= 0 && targetIdx < total) {
+      const steps = originalSteps.map((orig, idx): StudyRoadmapStep => {
+        if (idx === targetIdx) return { ...orig, status: "in_progress" };
+        if (orig.status === "completed") return { ...orig, status: "completed" };
+        if (idx < targetIdx && idx <= prevIdx) return { ...orig, status: "completed" };
+        return { ...orig, status: "pending" };
+      });
+      return {
+        topic: currentRoadmap.topic,
+        steps,
+        currentStepIndex: targetIdx,
+      };
+    }
+  }
+
+  // Determine whether the model decided the active milestone was completed/advanced or kept in_progress.
+  const modelInProgressIdx = modelSteps.findIndex(
+    (s) => typeof s?.status === "string" && s.status.trim().toLowerCase() === "in_progress"
+  );
+  const allModelCompleted =
+    modelSteps.length > 0 &&
+    modelSteps.every(
+      (s) => typeof s?.status === "string" && s.status.trim().toLowerCase() === "completed"
+    );
+  const prevStepMarkedCompletedByModel =
+    typeof modelSteps[prevIdx]?.status === "string" &&
+    modelSteps[prevIdx].status!.toString().trim().toLowerCase() === "completed";
+
+  const wantsAdvance =
+    allModelCompleted ||
+    prevStepMarkedCompletedByModel ||
+    (modelInProgressIdx !== -1 && modelInProgressIdx > prevIdx);
+
+  if (!wantsAdvance) {
+    // Stay strictly locked on prevIdx; preserve exact milestone titles and sequence.
+    const steps = originalSteps.map((orig, idx): StudyRoadmapStep => {
+      if (idx < prevIdx) return { ...orig, status: "completed" };
+      if (idx === prevIdx) return { ...orig, status: "in_progress" };
+      return { ...orig, status: "pending" };
+    });
+    return {
+      topic: currentRoadmap.topic,
+      steps,
+      currentStepIndex: prevIdx,
+    };
+  }
+
+  // Final milestone completed -> mark entire roadmap completed cleanly.
+  if (prevIdx === total - 1) {
+    const steps = originalSteps.map((orig): StudyRoadmapStep => ({
+      ...orig,
+      status: "completed",
+    }));
+    return {
+      topic: currentRoadmap.topic,
+      steps,
+      currentStepIndex: total - 1,
+    };
+  }
+
+  // Enforce sequential advancement by strictly +1 milestone so steps are never skipped.
+  const nextIdx = prevIdx + 1;
+  const steps = originalSteps.map((orig, idx): StudyRoadmapStep => {
+    if (idx < nextIdx) return { ...orig, status: "completed" };
+    if (idx === nextIdx) return { ...orig, status: "in_progress" };
+    return { ...orig, status: "pending" };
+  });
+
+  return {
+    topic: currentRoadmap.topic,
+    steps,
+    currentStepIndex: nextIdx,
+  };
+}
+
+function computeCurrentStepIndex(steps: StudyRoadmapStep[]): number {
+  if (steps.length === 0) return 0;
+  const inProgressIdx = steps.findIndex((s) => s.status === "in_progress");
+  if (inProgressIdx !== -1) return inProgressIdx;
+  const firstPendingIdx = steps.findIndex((s) => s.status === "pending");
+  if (firstPendingIdx !== -1) return firstPendingIdx;
+  return steps.length - 1;
+}
+
+export async function studyChat(
+  messages: StudyChatTurnInput[],
+  currentRoadmap?: StudyRoadmap | null
+): Promise<StudyChatResult> {
+  const contents = messages
+    .map((msg) => {
+      const parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] = [];
+
+      if (msg.role === "user" && Array.isArray(msg.attachments)) {
+        for (const att of msg.attachments) {
+          if (att.kind === "image" && att.dataUrl) {
+            const { data, mimeType } = parseDataUrl(att.dataUrl);
+            parts.push({ inlineData: { data, mimeType } });
+          } else if (att.kind === "pdf" && att.dataUrl) {
+            const { data, mimeType } = parsePdfDataUrl(att.dataUrl);
+            parts.push({ inlineData: { data, mimeType } });
+          } else if (att.kind === "text" && att.textContent) {
+            const label = att.name ? `[Attached file: ${att.name}]` : "[Attached file]";
+            parts.push({ text: `${label}\n${att.textContent}` });
+          } else if (att.name) {
+            parts.push({ text: `[Previously shared ${att.kind}: ${att.name}]` });
+          }
+        }
+      }
+
+      if (msg.text && msg.text.trim()) {
+        parts.push({ text: msg.text.trim() });
+      }
+
+      if (parts.length === 0) {
+        return null;
+      }
+
+      return {
+        role: msg.role,
+        parts,
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  if (contents.length === 0) {
+    throw new Error("Please enter a message or attach a picture or file.");
+  }
+
+  const latestUserText =
+    [...messages].reverse().find((m) => m.role === "user")?.text?.trim() ?? "";
+
+  let roadmapContext = "";
+  if (currentRoadmap && currentRoadmap.steps.length > 0) {
+    const activeIdx = Math.min(
+      Math.max(currentRoadmap.currentStepIndex, 0),
+      currentRoadmap.steps.length - 1
+    );
+    const activeMilestone = currentRoadmap.steps[activeIdx];
+    const nextMilestone = currentRoadmap.steps[activeIdx + 1];
+    const allCompleted = currentRoadmap.steps.every((s) => s.status === "completed");
+
+    roadmapContext = `\n\nACTIVE LEARNING ROADMAP (STRICT SEQUENCE ENFORCED):
+Topic: ${currentRoadmap.topic}
+Milestones:
+${currentRoadmap.steps
+  .map((s, idx) => {
+    const tag =
+      s.status === "completed"
+        ? "COMPLETED"
+        : idx === activeIdx
+        ? "IN_PROGRESS — TEACH THIS NOW"
+        : "PENDING — DO NOT TEACH YET";
+    return `${idx + 1}. [${tag}] ${s.title}${s.summary ? ` — ${s.summary}` : ""}`;
+  })
+  .join("\n")}
+
+Sequence Constraints:
+- ${
+      allCompleted
+        ? "All milestones are completed. Recap or suggest practice/quiz unless the student starts a new topic."
+        : `You are currently locked on Milestone ${activeIdx + 1} of ${currentRoadmap.steps.length}: "${activeMilestone.title}".`
+    }
+- Keep all milestone titles and ordering identical to the list above.
+- ${
+      nextMilestone
+        ? `Only unlock Milestone ${activeIdx + 2} ("${nextMilestone.title}") if the student demonstrated understanding or asked to advance.`
+        : "Only mark the final milestone completed once the student demonstrates understanding or confirms completion."
+    }`;
+  }
+
+  const jsonFormatContract = `\n\nOUTPUT JSON CONTRACT:
+Return ONLY valid JSON with keys:
+- "reply": string (tutor's Markdown/LaTeX reply)
+- "roadmapMode": "none" | "create" | "continue" | "clear"
+- "topic": string (required when roadmapMode is "create" or "continue")
+- "steps": array of { "title": string, "summary": string, "status": "completed" | "in_progress" | "pending" } (required when roadmapMode is "create" or "continue")`;
+
+  const response = await generateContentWithFallback({
+    contents,
+    omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 3072,
+    config: {
+      systemInstruction: `${STUDY_CHAT_SYSTEM_INSTRUCTION}${roadmapContext}${jsonFormatContract}`,
+      responseMimeType: "application/json",
+      responseSchema: STUDY_CHAT_RESPONSE_SCHEMA,
+    },
+  });
+
+  const rawText = response.text?.trim() || "";
+  if (!rawText) {
+    return { reply: "", roadmap: currentRoadmap ?? null };
+  }
+
+  try {
+    const parsed = JSON.parse(cleanJsonResponse(rawText)) as {
+      reply?: unknown;
+      roadmapMode?: unknown;
+      topic?: unknown;
+      steps?: Array<{ title?: unknown; summary?: unknown; status?: unknown }>;
+    };
+
+    const reply =
+      typeof parsed.reply === "string" && parsed.reply.trim()
+        ? parsed.reply.trim()
+        : rawText;
+    const mode =
+      typeof parsed.roadmapMode === "string" ? parsed.roadmapMode.trim().toLowerCase() : "none";
+
+    if (mode === "clear") {
+      return { reply, roadmap: null };
+    }
+
+    if (mode === "create") {
+      const normalizedSteps = Array.isArray(parsed.steps)
+        ? normalizeNewRoadmapSteps(parsed.steps)
+        : [];
+      if (normalizedSteps.length > 0) {
+        const topic =
+          typeof parsed.topic === "string" && parsed.topic.trim()
+            ? parsed.topic.trim().slice(0, 120)
+            : "Study Roadmap";
+        return {
+          reply,
+          roadmap: {
+            topic,
+            steps: normalizedSteps,
+            currentStepIndex: computeCurrentStepIndex(normalizedSteps),
+          },
+        };
+      }
+      return { reply, roadmap: currentRoadmap ?? null };
+    }
+
+    if (mode === "continue") {
+      if (currentRoadmap && currentRoadmap.steps.length > 0) {
+        const modelSteps = Array.isArray(parsed.steps) ? parsed.steps : [];
+        return {
+          reply,
+          roadmap: reconcileRoadmapSequence(currentRoadmap, modelSteps, latestUserText),
+        };
+      }
+
+      const normalizedSteps = Array.isArray(parsed.steps)
+        ? normalizeNewRoadmapSteps(parsed.steps)
+        : [];
+      if (normalizedSteps.length > 0) {
+        const topic =
+          typeof parsed.topic === "string" && parsed.topic.trim()
+            ? parsed.topic.trim().slice(0, 120)
+            : "Study Roadmap";
+        return {
+          reply,
+          roadmap: {
+            topic,
+            steps: normalizedSteps,
+            currentStepIndex: computeCurrentStepIndex(normalizedSteps),
+          },
+        };
+      }
+      return { reply, roadmap: currentRoadmap ?? null };
+    }
+
+    return { reply, roadmap: currentRoadmap ?? null };
+  } catch {
+    return { reply: rawText, roadmap: currentRoadmap ?? null };
+  }
+}
+
+export async function transcribeAudio(audioDataUrl: string): Promise<string> {
+  const { data, mimeType } = parseAudioDataUrl(audioDataUrl);
+  const ai = getAI("v1beta");
+  const now = Date.now();
+  const cooldownUntil = modelCooldownUntil.get(TRANSCRIBE_MODEL) ?? 0;
+  if (cooldownUntil > now) {
+    const waitSeconds = Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
+    throw new QuotaExceededError(
+      formatQuotaExceededMessage("", waitSeconds),
+      waitSeconds,
+      TRANSCRIBE_MODEL
+    );
+  }
+
+  const deadlineAt = now + 52_000;
+  let response;
+  try {
+    response = await withRetry(
+      () => {
+        const remainingMs = Math.max(5_000, deadlineAt - Date.now());
+        const timeoutMs = Math.min(28_000, remainingMs);
+        return runWithAbortTimeout(timeoutMs, (abortSignal) =>
+          ai.models.generateContent({
+            model: TRANSCRIBE_MODEL,
+            contents: {
+              parts: [
+                { inlineData: { mimeType, data } },
+                {
+                  text: "Transcribe the spoken speech accurately into clean text with natural punctuation. If there is no clear speech, return an empty string. Return ONLY the transcript text.",
+                },
+              ],
+            },
+            config: {
+              abortSignal,
+              httpOptions: { timeout: timeoutMs },
+            },
+          })
+        );
+      },
+      1,
+      deadlineAt
+    );
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (isQuotaErrorMessage(msg)) {
+      const waitSeconds = recordModelCooldown(TRANSCRIBE_MODEL, msg);
+      throw new QuotaExceededError(
+        formatQuotaExceededMessage(msg, waitSeconds),
+        waitSeconds,
+        TRANSCRIBE_MODEL
+      );
+    }
+    throw error;
+  }
 
   return response.text?.trim() || "";
 }

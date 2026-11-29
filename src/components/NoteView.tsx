@@ -5,6 +5,7 @@ import {
   MessageSquare,
   Volume2,
   VolumeX,
+  Loader2,
   Edit3,
   Save,
   MoreVertical,
@@ -17,7 +18,12 @@ import Markdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
-import { chatWithSummary, formatGeminiErrorMessage } from '../lib/gemini';
+import { chatWithSummary, formatGeminiErrorMessage, generateSpeech } from '../lib/gemini';
+import {
+  base64WavToObjectUrl,
+  prepareTextForSpeech,
+  splitTextIntoSpeechChunks,
+} from '../lib/speechText';
 import html2pdf from 'html2pdf.js';
 import { Surface } from './ui/Surface';
 import { IconButton } from './ui/Button';
@@ -46,7 +52,29 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   // TTS state
+  const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioObjectUrlRef = useRef<string | null>(null);
+  const playbackSessionRef = useRef(0);
+
+  const stopAudioPlayback = () => {
+    playbackSessionRef.current += 1;
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+      audioRef.current.src = '';
+      audioRef.current = null;
+    }
+    if (audioObjectUrlRef.current) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+      audioObjectUrlRef.current = null;
+    }
+    setIsGeneratingAudio(false);
+    setIsPlaying(false);
+  };
 
   useEffect(() => {
     if (note) {
@@ -62,9 +90,7 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
 
   useEffect(() => {
     return () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopAudioPlayback();
     };
   }, [noteId]);
 
@@ -92,17 +118,92 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
     setIsEditing(!isEditing);
   };
 
-  const handleTTS = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (isPlaying) {
-      window.speechSynthesis.cancel();
-      setIsPlaying(false);
-    } else {
-      const utterance = new SpeechSynthesisUtterance((note.summary ?? '').replace(/[*#]/g, ''));
-      utterance.onend = () => setIsPlaying(false);
-      window.speechSynthesis.speak(utterance);
-      setIsPlaying(true);
+  const playAudioChunk = async (
+    chunks: string[],
+    index: number,
+    sessionId: number,
+    prefetchedPromise?: Promise<string>
+  ) => {
+    if (playbackSessionRef.current !== sessionId || index >= chunks.length) {
+      if (playbackSessionRef.current === sessionId) {
+        stopAudioPlayback();
+      }
+      return;
     }
+
+    try {
+      setIsGeneratingAudio(true);
+      const base64Wav = await (prefetchedPromise ?? generateSpeech(chunks[index], 'Kore'));
+      if (playbackSessionRef.current !== sessionId) return;
+      if (!base64Wav) {
+        throw new Error('Could not generate voice audio for this note.');
+      }
+
+      const objectUrl = base64WavToObjectUrl(base64Wav);
+      if (playbackSessionRef.current !== sessionId) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+      }
+      audioObjectUrlRef.current = objectUrl;
+
+      const audio = new Audio(objectUrl);
+      audioRef.current = audio;
+
+      // Pre-fetch the next chunk in the background if the note is long
+      const nextPrefetch =
+        index + 1 < chunks.length ? generateSpeech(chunks[index + 1], 'Kore') : undefined;
+
+      audio.onended = () => {
+        if (playbackSessionRef.current !== sessionId) return;
+        if (index + 1 < chunks.length) {
+          void playAudioChunk(chunks, index + 1, sessionId, nextPrefetch);
+        } else {
+          stopAudioPlayback();
+        }
+      };
+
+      audio.onerror = () => {
+        if (playbackSessionRef.current !== sessionId) return;
+        stopAudioPlayback();
+        setAudioError('Unable to play the generated audio.');
+      };
+
+      setIsGeneratingAudio(false);
+      setIsPlaying(true);
+      await audio.play();
+    } catch (error: unknown) {
+      if (playbackSessionRef.current !== sessionId) return;
+      stopAudioPlayback();
+      setAudioError(formatGeminiErrorMessage(error, 'Could not play voice audio right now.'));
+    }
+  };
+
+  const handleTTS = () => {
+    setAudioError(null);
+
+    if (isPlaying || isGeneratingAudio) {
+      stopAudioPlayback();
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setAudioError("You're offline. Natural voice playback requires an internet connection.");
+      return;
+    }
+
+    const spokenText = prepareTextForSpeech(editedSummary || note.summary || '');
+    const chunks = splitTextIntoSpeechChunks(spokenText);
+    if (chunks.length === 0) {
+      setAudioError('This note has no text to read aloud.');
+      return;
+    }
+
+    const sessionId = ++playbackSessionRef.current;
+    void playAudioChunk(chunks, 0, sessionId);
   };
 
   const handleChatSubmit = async (e: React.FormEvent) => {
@@ -190,11 +291,23 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
             <Download className="w-4 h-4" />
           </IconButton>
           <IconButton
-            label={isPlaying ? 'Stop reading aloud' : 'Read aloud'}
-            active={isPlaying}
+            label={
+              isGeneratingAudio
+                ? 'Preparing voice (click to cancel)'
+                : isPlaying
+                ? 'Stop reading aloud'
+                : 'Read aloud'
+            }
+            active={isPlaying || isGeneratingAudio}
             onClick={handleTTS}
           >
-            {isPlaying ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            {isGeneratingAudio ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : isPlaying ? (
+              <VolumeX className="w-4 h-4" />
+            ) : (
+              <Volume2 className="w-4 h-4" />
+            )}
           </IconButton>
           <IconButton
             label="Compare with original text"
@@ -242,6 +355,23 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
           </div>
         </div>
       </header>
+
+      {audioError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700 print:hidden"
+        >
+          <span>{audioError}</span>
+          <button
+            type="button"
+            onClick={() => setAudioError(null)}
+            aria-label="Dismiss audio error"
+            className="text-red-500 hover:text-red-700 p-1"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Content Area */}
       <div className="flex-1 flex flex-col lg:flex-row gap-5 min-h-0">

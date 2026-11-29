@@ -23,8 +23,15 @@ import {
   parseDataUrl,
   parseRetryAfterSeconds,
   solveHomework,
+  studyChat,
+  transcribeAudio,
   translateText,
   validateBase64ImageData,
+  type SpeechVoiceName,
+  type StudyChatAttachmentInput,
+  type StudyChatTurnInput,
+  type StudyRoadmap,
+  type StudyRoadmapStep,
   type SummaryOptions,
 } from './gemini.ts';
 import type { StudyMode } from '../types.ts';
@@ -40,7 +47,7 @@ import {
 } from './httpUtils.ts';
 import { enforceRateLimit, type RateLimitTier } from './rateLimiter.ts';
 
-const GEMINI_REQUEST_TIMEOUT_MS = 55_000;
+const GEMINI_REQUEST_TIMEOUT_MS = 58_000;
 const RESPONSE_CACHE_TTL_MS = 30 * 60_000;
 const MAX_CACHE_ENTRIES = 150;
 const MAX_CACHEABLE_SERIALIZED_LENGTH = 512_000;
@@ -53,6 +60,12 @@ export const MAX_SPEECH_INPUT_LENGTH = 5_000;
 export const MAX_IMAGES_COUNT = 5;
 export const MAX_PREVIOUS_TOPICS = 20;
 export const MAX_PREVIOUS_TOPIC_LENGTH = 200;
+
+export const MAX_STUDY_CHAT_TURNS = 24;
+export const MAX_STUDY_CHAT_ATTACHMENTS_PER_TURN = 4;
+export const MAX_STUDY_CHAT_INLINE_ATTACHMENTS_TOTAL = 4;
+export const MAX_STUDY_FILE_TEXT_LENGTH = 25_000;
+export const MAX_ROADMAP_STEPS = 10;
 
 export const ALLOWED_GEMINI_ENDPOINTS = new Set([
   'summary',
@@ -67,11 +80,13 @@ export const ALLOWED_GEMINI_ENDPOINTS = new Set([
   'structured-practice',
   'structured-questions',
   'study-lesson',
+  'study-chat',
   'chat-summary',
   'educational-text',
   'educational-image',
   'deep-dive',
   'speech',
+  'transcribe-audio',
   'translate',
 ]);
 
@@ -96,6 +111,8 @@ const ALLOWED_SUMMARY_MODES = new Set([
 ]);
 const ALLOWED_STUDY_MODES = new Set(['Student', 'KnowledgeBuilder', 'DeepDive', 'Summary']);
 const ALLOWED_DIFFICULTIES = new Set(['Easy', 'Medium', 'Hard']);
+const ALLOWED_SPEECH_FORMATS = new Set(['wav', 'pcm']);
+const ALLOWED_SPEECH_VOICES = new Set<SpeechVoiceName>(['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir']);
 
 interface CacheEntry {
   value: unknown;
@@ -325,7 +342,13 @@ export function sendGeminiError(res: ApiResponse, error: unknown): void {
   if (
     internalMessage.includes('Invalid image data URL') ||
     internalMessage.includes('Unsupported image format') ||
-    internalMessage.includes('Image size is invalid')
+    internalMessage.includes('Image size is invalid') ||
+    internalMessage.includes('Invalid file data URL') ||
+    internalMessage.includes('Unsupported file format') ||
+    internalMessage.includes('File size is invalid') ||
+    internalMessage.includes('Invalid audio data URL') ||
+    internalMessage.includes('Unsupported audio format') ||
+    internalMessage.includes('Audio size is invalid')
   ) {
     sendJson(res, 400, { error: internalMessage, code: 400 });
     return;
@@ -477,6 +500,164 @@ export async function dispatchGeminiEndpoint(
       return generateStudyLesson(topic, imageUrl);
     }
 
+    case 'study-chat': {
+      if (!Array.isArray(body.messages) || body.messages.length === 0) {
+        throw new HttpError(400, 'At least one chat message is required.');
+      }
+      if (body.messages.length > MAX_STUDY_CHAT_TURNS) {
+        throw new HttpError(400, `Conversation context cannot exceed ${MAX_STUDY_CHAT_TURNS} messages.`);
+      }
+
+      let inlineAttachmentCount = 0;
+      const sanitizedMessages: StudyChatTurnInput[] = body.messages.map((rawTurn) => {
+        if (!rawTurn || typeof rawTurn !== 'object' || Array.isArray(rawTurn)) {
+          throw new HttpError(400, 'Each chat message must be an object.');
+        }
+        const turn = rawTurn as {
+          role?: unknown;
+          text?: unknown;
+          attachments?: unknown;
+        };
+        if (turn.role !== 'user' && turn.role !== 'model') {
+          throw new HttpError(400, 'Each chat message must have role "user" or "model".');
+        }
+        const text = requireBoundedString(turn.text, 'Message text', MAX_QUESTION_INPUT_LENGTH * 2);
+
+        let attachments: StudyChatAttachmentInput[] | undefined;
+        if (turn.attachments !== undefined) {
+          if (!Array.isArray(turn.attachments)) {
+            throw new HttpError(400, 'Attachments must be an array.');
+          }
+          if (turn.attachments.length > MAX_STUDY_CHAT_ATTACHMENTS_PER_TURN) {
+            throw new HttpError(
+              400,
+              `At most ${MAX_STUDY_CHAT_ATTACHMENTS_PER_TURN} attachments are allowed per message.`
+            );
+          }
+
+          attachments = turn.attachments.map((rawAtt) => {
+            if (!rawAtt || typeof rawAtt !== 'object' || Array.isArray(rawAtt)) {
+              throw new HttpError(400, 'Invalid attachment entry.');
+            }
+            const att = rawAtt as {
+              name?: unknown;
+              kind?: unknown;
+              dataUrl?: unknown;
+              textContent?: unknown;
+            };
+            if (att.kind !== 'image' && att.kind !== 'pdf' && att.kind !== 'text') {
+              throw new HttpError(400, 'Unsupported attachment type.');
+            }
+            const name =
+              typeof att.name === 'string' ? att.name.trim().slice(0, 120) : undefined;
+
+            if (att.kind === 'text') {
+              const textContent = requireBoundedString(
+                att.textContent,
+                'Attached file content',
+                MAX_STUDY_FILE_TEXT_LENGTH
+              );
+              return { name, kind: 'text', textContent: textContent || undefined };
+            }
+
+            if (att.dataUrl !== undefined && att.dataUrl !== '') {
+              if (typeof att.dataUrl !== 'string') {
+                throw new HttpError(400, 'Attachment dataUrl must be a string.');
+              }
+              inlineAttachmentCount += 1;
+              if (inlineAttachmentCount > MAX_STUDY_CHAT_INLINE_ATTACHMENTS_TOTAL) {
+                throw new HttpError(
+                  413,
+                  `At most ${MAX_STUDY_CHAT_INLINE_ATTACHMENTS_TOTAL} binary attachments can be sent per request.`
+                );
+              }
+              return { name, kind: att.kind, dataUrl: att.dataUrl };
+            }
+
+            return { name, kind: att.kind };
+          });
+        }
+
+        const hasContent =
+          Boolean(text.trim()) ||
+          Boolean(attachments && attachments.some((a) => a.dataUrl || a.textContent || a.name));
+        if (!hasContent) {
+          throw new HttpError(400, 'Chat messages cannot be empty.');
+        }
+
+        return { role: turn.role, text, attachments };
+      });
+
+      const lastTurn = sanitizedMessages[sanitizedMessages.length - 1];
+      if (!lastTurn || lastTurn.role !== 'user') {
+        throw new HttpError(400, 'The latest chat turn must be from the user.');
+      }
+
+      let sanitizedRoadmap: StudyRoadmap | null = null;
+      if (body.roadmap !== undefined && body.roadmap !== null) {
+        if (typeof body.roadmap !== 'object' || Array.isArray(body.roadmap)) {
+          throw new HttpError(400, 'Invalid roadmap object.');
+        }
+        const rawRoadmap = body.roadmap as {
+          topic?: unknown;
+          steps?: unknown;
+          currentStepIndex?: unknown;
+        };
+        const topic = requireBoundedString(rawRoadmap.topic, 'Roadmap topic', 200, true).trim();
+        if (!Array.isArray(rawRoadmap.steps) || rawRoadmap.steps.length === 0) {
+          throw new HttpError(400, 'Roadmap must include at least one step.');
+        }
+        if (rawRoadmap.steps.length > MAX_ROADMAP_STEPS) {
+          throw new HttpError(400, `Roadmap cannot exceed ${MAX_ROADMAP_STEPS} steps.`);
+        }
+        const steps: StudyRoadmapStep[] = rawRoadmap.steps.map((rawStep, idx) => {
+          if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) {
+            throw new HttpError(400, 'Invalid roadmap step entry.');
+          }
+          const step = rawStep as {
+            id?: unknown;
+            title?: unknown;
+            summary?: unknown;
+            status?: unknown;
+          };
+          const title = requireBoundedString(step.title, 'Roadmap step title', 200, true).trim();
+          const summary = requireBoundedString(step.summary, 'Roadmap step summary', 320).trim();
+          if (
+            step.status !== 'pending' &&
+            step.status !== 'in_progress' &&
+            step.status !== 'completed'
+          ) {
+            throw new HttpError(400, 'Invalid roadmap step status.');
+          }
+          const id =
+            typeof step.id === 'string' && step.id.trim()
+              ? step.id.trim().slice(0, 64)
+              : `step-${idx + 1}`;
+          return {
+            id,
+            title,
+            ...(summary ? { summary } : {}),
+            status: step.status,
+          };
+        });
+
+        const rawIdx =
+          typeof rawRoadmap.currentStepIndex === 'number' &&
+          Number.isInteger(rawRoadmap.currentStepIndex) &&
+          rawRoadmap.currentStepIndex >= 0
+            ? Math.min(rawRoadmap.currentStepIndex, steps.length - 1)
+            : 0;
+
+        sanitizedRoadmap = {
+          topic,
+          steps,
+          currentStepIndex: rawIdx,
+        };
+      }
+
+      return studyChat(sanitizedMessages, sanitizedRoadmap);
+    }
+
     case 'chat-summary': {
       const summary = requireBoundedString(body.summary, 'Summary context', MAX_TEXT_INPUT_LENGTH);
       const question = requireBoundedString(body.question, 'Question', MAX_QUESTION_INPUT_LENGTH, true);
@@ -539,7 +720,31 @@ export async function dispatchGeminiEndpoint(
 
     case 'speech': {
       const text = requireBoundedString(body.text, 'Speech text', MAX_SPEECH_INPUT_LENGTH, true);
-      return generateSpeech(text);
+      let format: 'wav' | 'pcm' = 'pcm';
+      if (body.format !== undefined) {
+        if (typeof body.format !== 'string' || !ALLOWED_SPEECH_FORMATS.has(body.format)) {
+          throw new HttpError(400, 'Unsupported audio format.');
+        }
+        format = body.format as 'wav' | 'pcm';
+      }
+      let voiceName: SpeechVoiceName = 'Kore';
+      if (body.voiceName !== undefined) {
+        if (
+          typeof body.voiceName !== 'string' ||
+          !ALLOWED_SPEECH_VOICES.has(body.voiceName as SpeechVoiceName)
+        ) {
+          throw new HttpError(400, 'Unsupported voice selection.');
+        }
+        voiceName = body.voiceName as SpeechVoiceName;
+      }
+      return generateSpeech(text, { format, voiceName });
+    }
+
+    case 'transcribe-audio': {
+      if (typeof body.audioDataUrl !== 'string' || !body.audioDataUrl.trim()) {
+        throw new HttpError(400, 'Audio recording is required for transcription.');
+      }
+      return transcribeAudio(body.audioDataUrl);
     }
 
     case 'translate': {
@@ -573,7 +778,9 @@ export async function handleGeminiRequest(
   }
 
   const tier: RateLimitTier =
-    endpoint === 'educational-image' || endpoint === 'speech' ? 'gemini-heavy' : 'gemini';
+    endpoint === 'educational-image' || endpoint === 'speech' || endpoint === 'transcribe-audio'
+      ? 'gemini-heavy'
+      : 'gemini';
 
   const allowed = await enforceRateLimit(req, res, tier, 'json', options?.rateLimiter);
   if (!allowed) return;
