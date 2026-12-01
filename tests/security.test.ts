@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { ThinkingLevel } from '@google/genai';
 import {
   HttpError,
   handleCorsAndPreflight,
@@ -754,9 +755,10 @@ test('model failover: 504 DEADLINE_EXCEEDED on primary falls back to lite model 
   try {
     const fakeAi = {
       models: {
-        async generateContent(req: { model: string }) {
+        async generateContent(req: { model: string; config?: { thinkingConfig?: { thinkingLevel?: string } } }) {
           calledModels.push(req.model);
           if (req.model === 'gemini-4-hydrogen') {
+            assert.equal(req.config?.thinkingConfig?.thinkingLevel, ThinkingLevel.LOW);
             throw new Error(
               '{"error":{"code":504,"message":"Deadline expired before operation could complete.","status":"DEADLINE_EXCEEDED"}}'
             );

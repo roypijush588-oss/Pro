@@ -213,7 +213,7 @@ function buildModelConfig(
   if (model === PRIMARY_TEXT_MODEL) {
     return {
       ...baseConfig,
-      thinkingConfig: baseConfig?.thinkingConfig ?? { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: baseConfig?.thinkingConfig ?? { thinkingLevel: ThinkingLevel.LOW },
     };
   }
   // gemini-3.1-flash-lite defaults to ThinkingLevel.MINIMAL (lowest latency/token usage).
@@ -535,7 +535,7 @@ ${rawText.slice(0, 14_000)}`;
         systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\nYou are repairing malformed or inconsistent JSON output for PRO. Preserve verified facts and fix schema/answer-key errors.`,
         responseMimeType: "application/json",
         ...(params.config?.responseSchema ? { responseSchema: params.config.responseSchema } : {}),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
       preferLite: true,
       omitResponseSchemaOnLite: params.omitResponseSchemaOnLite,
@@ -664,7 +664,7 @@ export async function generateFlashcards(text: string) {
     maxOutputTokensOnLite: 3072,
     config: {
       systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — FLASHCARDS\n- Test ONE clear idea per card.\n- Write precise retrieval prompts (avoid vague prompts like "Explain this").\n- Keep answers concise, accurate, and sufficient to recall.\n- Avoid duplicate cards. Use $...$ for inline LaTeX math.`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.ARRAY,
@@ -697,7 +697,7 @@ export async function generateQuiz(text: string) {
     maxOutputTokensOnLite: 3072,
     config: {
       systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EXAM BOOSTER QUIZ\n- Return ONLY a JSON array of ${count} objects: [{ "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }].\n- Cover distinct concepts.\n- Each MCQ MUST have 4 distinct, plausible, parallel options of similar length.\n- "correctAnswer" MUST match the exact text of ONE of the 4 options.\n- Never reveal the answer inside the question text.\n- Never invent official board marks distributions, exam predictions, or "previously asked" claims.\n- Explain clearly in "explanation" why the correct option is right (and why key distractors are wrong when helpful).\n- Format math formulas cleanly with $...$.`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.ARRAY,
@@ -734,7 +734,7 @@ export async function generateInteractiveStudy(topic: string) {
     maxOutputTokensOnLite: 3072,
     config: {
       systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — INTERACTIVE STUDY\nReturn valid JSON with:\n- "keyPoints": 5 clear, non-overlapping key points.\n- "flashcards": 4–6 single-concept retrieval cards with "front" and "back".\n- "quiz": 5 non-duplicate MCQs each with 4 plausible options, valid integer "correctIndex" (0–3), and a clear "explanation".`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
@@ -1051,7 +1051,7 @@ Rules:
     maxOutputTokensOnLite: 4096,
     config: {
       systemInstruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
     },
   });
@@ -1124,7 +1124,7 @@ Rules:
     maxOutputTokensOnLite: 4096,
     config: {
       systemInstruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
     },
   });
@@ -1235,7 +1235,7 @@ ${summary}
               model,
               config: {
                 ...(model === PRIMARY_TEXT_MODEL
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                   : {}),
                 abortSignal,
                 httpOptions: { timeout: serverTimeoutMs },
