@@ -31,6 +31,8 @@ import {
 } from '../server/pdfHandler.ts';
 import {
   QuotaExceededError,
+  clearModelCooldownsForTesting,
+  generateContentWithFallback,
   isTimeoutErrorMessage,
   parseAudioDataUrl,
   parseDataUrl,
@@ -743,4 +745,46 @@ test('roadmap sequence enforcement: prevents skipping or altering milestones and
     { title: 'Chain Rule', status: 'completed' },
   ]);
   assert.equal(finished.steps.every((s) => s.status === 'completed'), true);
+});
+
+test('model failover: 504 DEADLINE_EXCEEDED on primary falls back to lite model and applies cooldown', async () => {
+  clearModelCooldownsForTesting();
+  const calledModels: string[] = [];
+
+  try {
+    const fakeAi = {
+      models: {
+        async generateContent(req: { model: string }) {
+          calledModels.push(req.model);
+          if (req.model === 'gemini-4-hydrogen') {
+            throw new Error(
+              '{"error":{"code":504,"message":"Deadline expired before operation could complete.","status":"DEADLINE_EXCEEDED"}}'
+            );
+          }
+          return { text: 'Fallback answer succeeded' } as never;
+        },
+      },
+    } as never;
+
+    const firstRes = await generateContentWithFallback({
+      contents: 'Explain Newton first law',
+      aiClient: fakeAi,
+    });
+    assert.equal(firstRes.text, 'Fallback answer succeeded');
+    assert.deepEqual(calledModels, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+
+    // Subsequent request during cooldown goes straight to the fast fallback model
+    const secondRes = await generateContentWithFallback({
+      contents: 'Explain Newton second law',
+      aiClient: fakeAi,
+    });
+    assert.equal(secondRes.text, 'Fallback answer succeeded');
+    assert.deepEqual(calledModels, [
+      'gemini-4-hydrogen',
+      'gemini-3.1-flash-lite',
+      'gemini-3.1-flash-lite',
+    ]);
+  } finally {
+    clearModelCooldownsForTesting();
+  }
 });

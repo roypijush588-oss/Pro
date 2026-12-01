@@ -1,4 +1,4 @@
-export const CLIENT_TIMEOUT_MS = 65_000;
+export const CLIENT_TIMEOUT_MS = 70_000;
 
 export class GeminiRequestError extends Error {
   status: number;

@@ -182,7 +182,7 @@ async function withRetry<T>(
       if (isQuotaErrorMessage(msg) || isNonFallbackAuthError(msg)) {
         throw error;
       }
-      const hasTimeForRetry = !deadlineAt || Date.now() + 8_000 < deadlineAt;
+      const hasTimeForRetry = !deadlineAt || Date.now() + 14_000 < deadlineAt;
       if (!isRetryableWithinAttempt(msg) || attempt === maxRetries || !hasTimeForRetry) {
         throw error;
       }
@@ -193,6 +193,18 @@ async function withRetry<T>(
   throw lastError;
 }
 
+function recordTimeoutCooldown(model: string, durationMs = 60_000): void {
+  const until = Date.now() + durationMs;
+  const existing = modelCooldownUntil.get(model) ?? 0;
+  if (until > existing) {
+    modelCooldownUntil.set(model, until);
+  }
+}
+
+export function clearModelCooldownsForTesting(): void {
+  modelCooldownUntil.clear();
+}
+
 function buildModelConfig(
   model: string,
   baseConfig?: GenerateContentConfig,
@@ -201,7 +213,7 @@ function buildModelConfig(
   if (model === PRIMARY_TEXT_MODEL) {
     return {
       ...baseConfig,
-      thinkingConfig: baseConfig?.thinkingConfig ?? { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: baseConfig?.thinkingConfig ?? { thinkingLevel: ThinkingLevel.MINIMAL },
     };
   }
   // gemini-3.1-flash-lite defaults to ThinkingLevel.MINIMAL (lowest latency/token usage).
@@ -245,7 +257,7 @@ function runWithAbortTimeout<T>(
   });
 }
 
-async function generateContentWithFallback(
+export async function generateContentWithFallback(
   params: {
     contents: GenerateContentParameters["contents"];
     config?: GenerateContentConfig;
@@ -253,15 +265,16 @@ async function generateContentWithFallback(
     omitResponseSchemaOnLite?: boolean;
     maxOutputTokensOnLite?: number;
     budgetMs?: number;
+    aiClient?: Pick<GoogleGenAI, "models">;
   }
 ) {
-  const ai = getAI();
+  const ai = params.aiClient ?? getAI();
   const candidates = params.preferLite
     ? [FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL]
     : [PRIMARY_TEXT_MODEL, FALLBACK_TEXT_MODEL];
 
   const now = Date.now();
-  const deadlineAt = now + Math.max(8_000, params.budgetMs ?? 52_000);
+  const deadlineAt = now + Math.max(10_000, params.budgetMs ?? 54_000);
   const activeCandidates = candidates.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
 
   if (activeCandidates.length === 0) {
@@ -287,8 +300,9 @@ async function generateContentWithFallback(
       break;
     }
 
+    // Reserve at least ~26-36s for the fast fallback model if the primary stalls.
     const attemptTimeoutMs = hasFallback
-      ? Math.min(24_000, Math.max(10_000, remainingMs - 22_000))
+      ? Math.min(16_000, Math.max(8_000, remainingMs - 26_000))
       : remainingMs;
 
     try {
@@ -302,6 +316,9 @@ async function generateContentWithFallback(
           const perTryTimeoutMs = hasFallback
             ? attemptTimeoutMs
             : Math.max(4_000, perTryRemaining);
+          // Give X-Server-Timeout slightly more headroom than the local AbortController so
+          // a stalled primary fails over locally instead of tripping an upstream 504.
+          const serverTimeoutMs = Math.min(58_000, perTryTimeoutMs + 4_000);
           return runWithAbortTimeout(perTryTimeoutMs, (abortSignal) =>
             ai.models.generateContent({
               model,
@@ -311,7 +328,7 @@ async function generateContentWithFallback(
                 abortSignal,
                 httpOptions: {
                   ...baseConfig?.httpOptions,
-                  timeout: perTryTimeoutMs,
+                  timeout: serverTimeoutMs,
                 },
               },
             })
@@ -335,9 +352,9 @@ async function generateContentWithFallback(
       }
 
       if (isTransientError(msg)) {
-        const isTimeout = isTimeoutErrorMessage(msg);
-        if (hasFallback && !isTimeout) {
-          modelCooldownUntil.set(model, Date.now() + 15_000);
+        if (hasFallback) {
+          const isTimeout = isTimeoutErrorMessage(msg);
+          recordTimeoutCooldown(model, isTimeout ? 60_000 : 15_000);
         }
         continue;
       }
@@ -486,7 +503,7 @@ async function generateValidatedJson<T>(params: {
     preferLite: params.preferLite,
     omitResponseSchemaOnLite: params.omitResponseSchemaOnLite,
     maxOutputTokensOnLite: params.maxOutputTokensOnLite,
-    budgetMs: 42_000,
+    budgetMs: 48_000,
   });
 
   const rawText = cleanJsonResponse(response.text || "");
@@ -495,8 +512,8 @@ async function generateValidatedJson<T>(params: {
     return initial.data;
   }
 
-  const remainingBudgetMs = 52_000 - (Date.now() - startedAt);
-  if (remainingBudgetMs < 10_000 && initial.data !== null) {
+  const remainingBudgetMs = 55_000 - (Date.now() - startedAt);
+  if (remainingBudgetMs < 9_000 && initial.data !== null) {
     return initial.data;
   }
 
@@ -518,7 +535,7 @@ ${rawText.slice(0, 14_000)}`;
         systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\nYou are repairing malformed or inconsistent JSON output for PRO. Preserve verified facts and fix schema/answer-key errors.`,
         responseMimeType: "application/json",
         ...(params.config?.responseSchema ? { responseSchema: params.config.responseSchema } : {}),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       },
       preferLite: true,
       omitResponseSchemaOnLite: params.omitResponseSchemaOnLite,
@@ -643,9 +660,11 @@ export async function generateFlashcards(text: string) {
     contents: `<source_content>\n${text}\n</source_content>\n\n${countInstruction} covering distinct key ideas, definitions, formulas (separating formula vs symbol meanings/conditions where useful), or cause-effect facts from the content above. Return ONLY a JSON array of {"question", "answer"} objects.`,
     schemaDescription: 'Array of { "question": string, "answer": string }',
     validator: validateFlashcardsOutput,
+    omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 3072,
     config: {
       systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — FLASHCARDS\n- Test ONE clear idea per card.\n- Write precise retrieval prompts (avoid vague prompts like "Explain this").\n- Keep answers concise, accurate, and sufficient to recall.\n- Avoid duplicate cards. Use $...$ for inline LaTeX math.`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.ARRAY,
@@ -670,13 +689,15 @@ export async function generateQuiz(text: string) {
   const count = classification.exactCount ? Math.min(classification.exactCount, 15) : 5;
 
   return generateValidatedJson({
-    contents: `<source_content>\n${text}\n</source_content>\n\nGenerate a ${count}-question multiple choice quiz strictly aligned with the content above.`,
+    contents: `<source_content>\n${text}\n</source_content>\n\nGenerate a ${count}-question multiple choice quiz strictly aligned with the content above. Return ONLY a JSON array of objects with keys "question", "options" (4 strings), "correctAnswer", and "explanation".`,
     schemaDescription:
       'Array of { "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }',
     validator: validateQuizOutput,
+    omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 3072,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EXAM BOOSTER QUIZ\n- Provide ${count} varied MCQs covering distinct concepts.\n- Each MCQ MUST have 4 distinct, plausible, parallel options of similar length.\n- "correctAnswer" MUST match the exact text of ONE of the 4 options.\n- Never reveal the answer inside the question text.\n- Never invent official board marks distributions, exam predictions, or "previously asked" claims.\n- Explain clearly in "explanation" why the correct option is right (and why key distractors are wrong when helpful).\n- Format math formulas cleanly with $...$.`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EXAM BOOSTER QUIZ\n- Return ONLY a JSON array of ${count} objects: [{ "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }].\n- Cover distinct concepts.\n- Each MCQ MUST have 4 distinct, plausible, parallel options of similar length.\n- "correctAnswer" MUST match the exact text of ONE of the 4 options.\n- Never reveal the answer inside the question text.\n- Never invent official board marks distributions, exam predictions, or "previously asked" claims.\n- Explain clearly in "explanation" why the correct option is right (and why key distractors are wrong when helpful).\n- Format math formulas cleanly with $...$.`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.ARRAY,
@@ -710,9 +731,10 @@ export async function generateInteractiveStudy(topic: string) {
       '{ "keyPoints": string[], "flashcards": [{ "front": string, "back": string }], "quiz": [{ "question": string, "options": string[4], "correctIndex": 0..3, "explanation": string }] }',
     validator: validateInteractiveStudyOutput,
     omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 3072,
     config: {
       systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — INTERACTIVE STUDY\nReturn valid JSON with:\n- "keyPoints": 5 clear, non-overlapping key points.\n- "flashcards": 4–6 single-concept retrieval cards with "front" and "back".\n- "quiz": 5 non-duplicate MCQs each with 4 plausible options, valid integer "correctIndex" (0–3), and a clear "explanation".`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
@@ -1025,9 +1047,11 @@ Rules:
       validateStructuredQuestionSet(raw, "practice", {
         exactCount: classification.exactCount,
       }),
+    omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 4096,
     config: {
       systemInstruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       responseMimeType: "application/json",
     },
   });
@@ -1096,9 +1120,11 @@ Rules:
       validateStructuredQuestionSet(raw, "questions", {
         exactCount: classification.exactCount,
       }),
+    omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 4096,
     config: {
       systemInstruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       responseMimeType: "application/json",
     },
   });
@@ -1193,13 +1219,14 @@ ${summary}
   let lastQuotaRetrySeconds: number | undefined;
   let lastQuotaRawMessage = "";
 
-  const deadlineAt = now + 50_000;
+  const deadlineAt = now + 54_000;
   for (let idx = 0; idx < activeCandidates.length; idx++) {
     const model = activeCandidates[idx];
     const hasFallback = idx < activeCandidates.length - 1;
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs < 4_000) break;
-    const timeoutMs = hasFallback ? Math.min(20_000, Math.max(10_000, remainingMs - 20_000)) : remainingMs;
+    const timeoutMs = hasFallback ? Math.min(16_000, Math.max(8_000, remainingMs - 24_000)) : remainingMs;
+    const serverTimeoutMs = Math.min(58_000, timeoutMs + 4_000);
     try {
       const response = await withRetry(
         () =>
@@ -1208,10 +1235,10 @@ ${summary}
               model,
               config: {
                 ...(model === PRIMARY_TEXT_MODEL
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                   : {}),
                 abortSignal,
-                httpOptions: { timeout: timeoutMs },
+                httpOptions: { timeout: serverTimeoutMs },
                 systemInstruction,
               },
             });
@@ -1233,9 +1260,9 @@ ${summary}
         continue;
       }
       if (isTransientError(msg)) {
-        const isTimeout = isTimeoutErrorMessage(msg);
-        if (hasFallback && !isTimeout) {
-          modelCooldownUntil.set(model, Date.now() + 15_000);
+        if (hasFallback) {
+          const isTimeout = isTimeoutErrorMessage(msg);
+          recordTimeoutCooldown(model, isTimeout ? 60_000 : 15_000);
         }
         continue;
       }
@@ -1387,8 +1414,9 @@ export async function generateEducationalContentFromText(
       'EducationalContent JSON with topicSummary, optional revisionNotes, formulaExplanations, flashcards, VSA/SA/LA questions, and multipleChoiceQuestions',
     validator: validateEducationalContentOutput,
     omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 4096,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EDUCATIONAL CONTENT JSON\nEnsure topicSummary is comprehensive yet concise, formulas are accurate, and every MCQ has a canonical correctAnswer matching an option.`,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EDUCATIONAL CONTENT JSON\nReturn ONLY a JSON object with keys: topicSummary (string), revisionNotes (string), formulaExplanations ([{formula, explanation}]), flashcards ([{question, answer}]), veryShortAnswerQuestions ([{question, answer}]), shortAnswerQuestions ([{question, answer}]), longAnswerQuestions ([{question, answer}]), multipleChoiceQuestions ([{question, options, correctAnswer, explanation}]). Ensure topicSummary is comprehensive yet concise, formulas are accurate, and every MCQ has a canonical correctAnswer matching an option.`,
       responseMimeType: "application/json",
       responseSchema: educationalContentSchema,
     },
@@ -1433,8 +1461,9 @@ export async function generateEducationalContentFromImage(
       'EducationalContent JSON with topicSummary, optional revisionNotes, formulaExplanations, flashcards, VSA/SA/LA questions, and multipleChoiceQuestions',
     validator: validateEducationalContentOutput,
     omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 4096,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — IMAGE EDUCATIONAL CONTENT JSON\nGround every fact, question, and formula in the uploaded images. Never fabricate unreadable labels or symbols.`,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — IMAGE EDUCATIONAL CONTENT JSON\nReturn ONLY a JSON object with keys: topicSummary, revisionNotes, formulaExplanations ([{formula, explanation}]), flashcards ([{question, answer}]), veryShortAnswerQuestions ([{question, answer}]), shortAnswerQuestions ([{question, answer}]), longAnswerQuestions ([{question, answer}]), multipleChoiceQuestions ([{question, options, correctAnswer, explanation}]). Ground every fact, question, and formula in the uploaded images. Never fabricate unreadable labels or symbols.`,
       responseMimeType: "application/json",
       responseSchema: educationalContentSchema,
     },
@@ -1459,8 +1488,10 @@ export async function generateDeepDiveContentFromText(text: string): Promise<Dee
       'DeepDiveContent JSON with topic, theory, optional formulas, diagrams (valid mermaidCode + description), examples, history, and currentApplications',
     validator: validateDeepDiveOutput,
     omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 4096,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — DEEP DIVE JSON\nInclude valid Mermaid syntax only (flowchart, graph, sequenceDiagram, timeline, mindmap, etc.) when visual structure genuinely helps; omit decorative or invalid diagrams.`,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — DEEP DIVE JSON\nReturn ONLY a JSON object with keys: topic (string), theory (string), formulas ([{formula, explanation}]), diagrams ([{description, mermaidCode}]), examples ([{title, explanation}]), history (string), currentApplications (string). Include valid Mermaid syntax only (flowchart, graph, sequenceDiagram, timeline, mindmap, etc.) when visual structure genuinely helps; omit decorative or invalid diagrams.`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: deepDiveContentSchema,
     },
@@ -1534,7 +1565,7 @@ export async function generateSpeech(
   const format = options.format ?? "pcm";
   const voiceName = options.voiceName ?? "Kore";
   const style = options.style?.trim() || DEFAULT_SPEECH_STYLE;
-  const deadlineAt = now + 52_000;
+  const deadlineAt = now + 54_000;
 
   const callTtsForModel = (
     model: string,
@@ -1561,7 +1592,7 @@ export async function generateSpeech(
         config: {
           responseModalities: ["AUDIO"],
           abortSignal,
-          httpOptions: { timeout: timeoutMs },
+          httpOptions: { timeout: Math.min(58_000, timeoutMs + 4_000) },
           ...(includeSpeechConfig
             ? {
                 speechConfig: {
@@ -1587,7 +1618,7 @@ export async function generateSpeech(
     if (remainingMs < 4_000) break;
 
     const attemptTimeoutMs = hasFallback
-      ? Math.min(24_000, Math.max(10_000, remainingMs - 18_000))
+      ? Math.min(18_000, Math.max(8_000, remainingMs - 24_000))
       : remainingMs;
 
     const runSingleModel = async () => {
@@ -1628,6 +1659,9 @@ export async function generateSpeech(
         continue;
       }
       if (isTransientError(msg)) {
+        if (hasFallback) {
+          recordTimeoutCooldown(model, isTimeoutErrorMessage(msg) ? 60_000 : 15_000);
+        }
         continue;
       }
       throw error;
@@ -2139,11 +2173,15 @@ Return ONLY valid JSON with keys:
 
 export async function transcribeAudio(audioDataUrl: string): Promise<string> {
   const { data, mimeType } = parseAudioDataUrl(audioDataUrl);
-  const ai = getAI("v1beta");
   const now = Date.now();
-  const cooldownUntil = modelCooldownUntil.get(TRANSCRIBE_MODEL) ?? 0;
-  if (cooldownUntil > now) {
-    const waitSeconds = Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
+  const candidates = [TRANSCRIBE_MODEL, FALLBACK_TEXT_MODEL];
+  const activeCandidates = candidates.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
+
+  if (activeCandidates.length === 0) {
+    const earliestExpiry = Math.min(
+      ...candidates.map((m) => modelCooldownUntil.get(m) ?? now + 30_000)
+    );
+    const waitSeconds = Math.max(1, Math.ceil((earliestExpiry - now) / 1000));
     throw new QuotaExceededError(
       formatQuotaExceededMessage("", waitSeconds),
       waitSeconds,
@@ -2151,46 +2189,76 @@ export async function transcribeAudio(audioDataUrl: string): Promise<string> {
     );
   }
 
-  const deadlineAt = now + 52_000;
-  let response;
-  try {
-    response = await withRetry(
-      () => {
-        const remainingMs = Math.max(5_000, deadlineAt - Date.now());
-        const timeoutMs = Math.min(28_000, remainingMs);
-        return runWithAbortTimeout(timeoutMs, (abortSignal) =>
-          ai.models.generateContent({
-            model: TRANSCRIBE_MODEL,
-            contents: {
-              parts: [
-                { inlineData: { mimeType, data } },
-                {
-                  text: "Transcribe the spoken speech accurately into clean text with natural punctuation. If there is no clear speech, return an empty string. Return ONLY the transcript text.",
-                },
-              ],
-            },
-            config: {
-              abortSignal,
-              httpOptions: { timeout: timeoutMs },
-            },
-          })
-        );
-      },
-      1,
-      deadlineAt
-    );
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (isQuotaErrorMessage(msg)) {
-      const waitSeconds = recordModelCooldown(TRANSCRIBE_MODEL, msg);
-      throw new QuotaExceededError(
-        formatQuotaExceededMessage(msg, waitSeconds),
-        waitSeconds,
-        TRANSCRIBE_MODEL
+  const deadlineAt = now + 54_000;
+  let lastError: unknown;
+  let lastQuotaRetrySeconds: number | undefined;
+  let lastQuotaRawMessage = "";
+
+  for (let idx = 0; idx < activeCandidates.length; idx++) {
+    const model = activeCandidates[idx];
+    const hasFallback = idx < activeCandidates.length - 1;
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs < 4_000) break;
+
+    const attemptTimeoutMs = hasFallback
+      ? Math.min(18_000, Math.max(8_000, remainingMs - 24_000))
+      : remainingMs;
+    const ai = getAI(model === TRANSCRIBE_MODEL ? "v1beta" : undefined);
+
+    try {
+      const response = await withRetry(
+        () => {
+          const perTryRemaining = deadlineAt - Date.now();
+          const timeoutMs = hasFallback ? attemptTimeoutMs : Math.max(4_000, perTryRemaining);
+          return runWithAbortTimeout(timeoutMs, (abortSignal) =>
+            ai.models.generateContent({
+              model,
+              contents: {
+                parts: [
+                  { inlineData: { mimeType, data } },
+                  {
+                    text: "Transcribe the spoken speech accurately into clean text with natural punctuation. If there is no clear speech, return an empty string. Return ONLY the transcript text.",
+                  },
+                ],
+              },
+              config: {
+                abortSignal,
+                httpOptions: { timeout: Math.min(58_000, timeoutMs + 4_000) },
+              },
+            })
+          );
+        },
+        hasFallback ? 0 : 1,
+        deadlineAt
       );
+      return response.text?.trim() || "";
+    } catch (error) {
+      lastError = error;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (isNonFallbackAuthError(msg)) {
+        throw error;
+      }
+      if (isQuotaErrorMessage(msg)) {
+        lastQuotaRawMessage = msg;
+        lastQuotaRetrySeconds = recordModelCooldown(model, msg);
+        continue;
+      }
+      if (isTransientError(msg)) {
+        if (hasFallback) {
+          recordTimeoutCooldown(model, isTimeoutErrorMessage(msg) ? 60_000 : 15_000);
+        }
+        continue;
+      }
+      throw error;
     }
-    throw error;
   }
 
-  return response.text?.trim() || "";
+  if (lastQuotaRawMessage) {
+    throw new QuotaExceededError(
+      formatQuotaExceededMessage(lastQuotaRawMessage, lastQuotaRetrySeconds),
+      lastQuotaRetrySeconds
+    );
+  }
+
+  throw lastError ?? new Error("ETIMEDOUT: Model attempt timed out.");
 }

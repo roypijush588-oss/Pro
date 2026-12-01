@@ -309,9 +309,9 @@ function validatePreviousTopics(value: unknown): string[] {
 
 export function sendGeminiError(res: ApiResponse, error: unknown): void {
   const internalMessage = error instanceof Error ? error.message : 'Unknown error';
-  console.error('Gemini API Error:', internalMessage);
 
   if (error instanceof QuotaExceededError) {
+    console.warn(`Gemini rate limit (429): ${error.message}`);
     if (error.retryAfterSeconds) {
       res.setHeader('Retry-After', String(error.retryAfterSeconds));
     }
@@ -324,6 +324,9 @@ export function sendGeminiError(res: ApiResponse, error: unknown): void {
   }
 
   if (error instanceof HttpError) {
+    if (error.statusCode >= 500) {
+      console.error(`Gemini HTTP ${error.statusCode}:`, internalMessage);
+    }
     sendJson(res, error.statusCode, { error: error.message, code: error.statusCode });
     return;
   }
@@ -334,6 +337,7 @@ export function sendGeminiError(res: ApiResponse, error: unknown): void {
     internalMessage.includes('API key not valid') ||
     internalMessage.includes('PERMISSION_DENIED')
   ) {
+    console.error('Gemini configuration/auth error (503):', internalMessage);
     sendJson(res, 503, {
       error: 'AI service is temporarily unavailable. Please try again later.',
       code: 503,
@@ -369,12 +373,14 @@ export function sendGeminiError(res: ApiResponse, error: unknown): void {
     internalMessage.toLowerCase().includes('deadline expired') ||
     internalMessage.includes('ABORT_ERR')
   ) {
+    console.warn('Gemini request timed out (504).');
     sendJson(res, 504, { error: 'The AI request timed out. Please try again.', code: 504 });
     return;
   }
 
   if (isQuotaErrorMessage(internalMessage)) {
     const retryAfterSeconds = parseRetryAfterSeconds(internalMessage);
+    console.warn(`Gemini rate limit (429): retryAfter=${retryAfterSeconds ?? 'unknown'}`);
     if (retryAfterSeconds) {
       res.setHeader('Retry-After', String(retryAfterSeconds));
     }
@@ -387,6 +393,7 @@ export function sendGeminiError(res: ApiResponse, error: unknown): void {
   }
 
   // Never leak raw internal server errors, SDK internals, or stack messages to public clients.
+  console.error('Gemini API Error:', internalMessage);
   sendJson(res, 500, {
     error: 'Unable to process your request right now. Please try again later.',
     code: 500,
