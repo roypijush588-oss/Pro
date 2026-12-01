@@ -22,6 +22,7 @@ import {
   normalizeAllowedImageMimeType,
   parseDataUrl,
   parseRetryAfterSeconds,
+  retrieveEducationalImages,
   solveHomework,
   studyChat,
   transcribeAudio,
@@ -83,6 +84,7 @@ export const ALLOWED_GEMINI_ENDPOINTS = new Set([
   'structured-questions',
   'study-lesson',
   'study-chat',
+  'image-search',
   'chat-summary',
   'educational-text',
   'educational-image',
@@ -96,6 +98,7 @@ const TEXT_ONLY_ENDPOINTS = new Set([
   'flashcards',
   'quiz',
   'interactive-study',
+  'image-search',
   'chat-summary',
   'educational-text',
   'deep-dive',
@@ -676,6 +679,19 @@ export async function dispatchGeminiEndpoint(
       }
 
       return studyChat(sanitizedMessages, sanitizedRoadmap, selectedTool);
+    }
+
+    case 'image-search': {
+      const query = requireBoundedString(body.query, 'Image search query', 200, true).trim();
+      const rawLimit = body.limit;
+      let limit = 2;
+      if (rawLimit !== undefined && rawLimit !== null) {
+        if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 3) {
+          throw new HttpError(400, 'Image search limit must be an integer between 1 and 3.');
+        }
+        limit = rawLimit;
+      }
+      return retrieveEducationalImages(query, { limit });
     }
 
     case 'chat-summary': {

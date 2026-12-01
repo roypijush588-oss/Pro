@@ -29,6 +29,7 @@ import {
   transcribeAudio,
   generateSpeech,
   formatGeminiErrorMessage,
+  type RetrievedImage,
   type StudyChatAttachment,
   type StudyChatTurn,
   type StudyRoadmap,
@@ -156,6 +157,235 @@ function formatDuration(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+interface PreviewImageModalState {
+  url: string;
+  alt?: string;
+  caption?: string;
+  attribution?: string;
+  sourceUrl?: string;
+}
+
+function isSafeHttpsUrl(url?: string): url is string {
+  if (!url) return false;
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function RetrievedVisualCard({
+  image,
+  compact = false,
+  onError,
+  onZoom,
+}: {
+  image: RetrievedImage;
+  compact?: boolean;
+  onError: (id: string) => void;
+  onZoom: (preview: PreviewImageModalState) => void;
+}) {
+  const altText = image.alt || image.caption || image.title;
+  const captionText = image.caption || image.title;
+
+  return (
+    <figure className="space-y-1.5 not-prose">
+      <button
+        type="button"
+        onClick={() =>
+          onZoom({
+            url: image.url,
+            alt: altText,
+            caption: captionText,
+            attribution: image.attribution,
+            sourceUrl: isSafeHttpsUrl(image.sourceUrl) ? image.sourceUrl : undefined,
+          })
+        }
+        aria-label={`Zoom diagram: ${captionText}`}
+        className="block w-full rounded-2xl border border-[#E5E7EB] dark:border-slate-700 bg-white overflow-hidden shadow-xs hover:border-[#2563EB]/45 transition-colors text-left"
+      >
+        <img
+          src={image.url}
+          alt={altText}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => onError(image.id)}
+          className={`w-full object-contain mx-auto bg-white p-2 ${
+            compact ? 'h-48 sm:h-52' : 'max-h-72 sm:max-h-80'
+          }`}
+        />
+      </button>
+      <figcaption className="px-1 text-xs italic text-[#64748B] dark:text-slate-400 leading-snug">
+        {captionText}
+        {image.attribution && (
+          <>
+            {'. '}
+            {isSafeHttpsUrl(image.sourceUrl) ? (
+              <a
+                href={image.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline decoration-[#CBD5E1] hover:text-[#2563EB] transition-colors"
+              >
+                Source: {image.attribution}
+              </a>
+            ) : (
+              <span>Source: {image.attribution}</span>
+            )}
+          </>
+        )}
+      </figcaption>
+    </figure>
+  );
+}
+
+function RetrievedVisualGroup({
+  images,
+  onZoom,
+}: {
+  images: RetrievedImage[];
+  onZoom: (preview: PreviewImageModalState) => void;
+}) {
+  const [failedIds, setFailedIds] = useState<Set<string>>(() => new Set());
+  const safeImages = images.filter((img) => isSafeHttpsUrl(img.url) && !failedIds.has(img.id));
+
+  if (safeImages.length === 0) return null;
+
+  const handleImageError = (id: string) => {
+    setFailedIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  };
+
+  if (safeImages.length === 1) {
+    return (
+      <div className="my-3.5">
+        <RetrievedVisualCard image={safeImages[0]} onError={handleImageError} onZoom={onZoom} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="my-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 not-prose">
+      {safeImages.map((img) => (
+        <RetrievedVisualCard
+          key={img.id}
+          image={img}
+          compact
+          onError={handleImageError}
+          onZoom={onZoom}
+        />
+      ))}
+    </div>
+  );
+}
+
+function StudyReplyWithVisuals({
+  text,
+  images,
+  onZoom,
+}: {
+  text: string;
+  images?: RetrievedImage[];
+  onZoom: (preview: PreviewImageModalState) => void;
+}) {
+  const safeImages = Array.isArray(images)
+    ? images.filter((img) => isSafeHttpsUrl(img.url))
+    : [];
+
+  if (safeImages.length === 0) {
+    const cleanText = text.replace(/\n*\[\[VISUAL_IMAGE(?:_\d+)?\]\]\n*/g, '\n\n').trim();
+    return (
+      <div className="prose prose-blue prose-sm sm:prose-base max-w-none text-sm sm:text-[15px] leading-relaxed text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] break-words">
+        <MathContent>{cleanText}</MathContent>
+      </div>
+    );
+  }
+
+  const tokenRe = /\[\[VISUAL_IMAGE(?:_(\d+))?\]\]/g;
+  const matches = Array.from(text.matchAll(tokenRe));
+
+  if (matches.length === 0) {
+    const firstBreak = text.indexOf('\n\n');
+    const hasCleanSplit = firstBreak >= 24 && firstBreak < text.length - 20;
+    const beforeVisual = hasCleanSplit ? text.slice(0, firstBreak).trim() : '';
+    const afterVisual = hasCleanSplit ? text.slice(firstBreak + 2).trim() : text.trim();
+
+    return (
+      <div className="prose prose-blue prose-sm sm:prose-base max-w-none text-sm sm:text-[15px] leading-relaxed text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] break-words">
+        {beforeVisual && <MathContent>{beforeVisual}</MathContent>}
+        <RetrievedVisualGroup images={safeImages} onZoom={onZoom} />
+        {afterVisual && <MathContent>{afterVisual}</MathContent>}
+      </div>
+    );
+  }
+
+  const segments: Array<
+    | { kind: 'text'; key: string; content: string }
+    | { kind: 'visuals'; key: string; items: RetrievedImage[] }
+  > = [];
+  const renderedIds = new Set<string>();
+  let cursor = 0;
+
+  matches.forEach((match, idx) => {
+    const matchIndex = match.index ?? 0;
+    if (matchIndex > cursor) {
+      const chunk = text.slice(cursor, matchIndex).trim();
+      if (chunk) {
+        segments.push({ kind: 'text', key: `t-${idx}`, content: chunk });
+      }
+    }
+
+    const explicitSlot = match[1] ? Number(match[1]) : undefined;
+    let slotImages: RetrievedImage[] = [];
+
+    if (explicitSlot !== undefined) {
+      slotImages = safeImages.filter(
+        (img) => (img.slot ?? 1) === explicitSlot && !renderedIds.has(img.id)
+      );
+    } else if (matches.length === 1) {
+      slotImages = safeImages.filter((img) => !renderedIds.has(img.id));
+    } else {
+      const nextImg = safeImages.find((img) => !renderedIds.has(img.id));
+      if (nextImg) slotImages = [nextImg];
+    }
+
+    if (slotImages.length > 0) {
+      slotImages.forEach((img) => renderedIds.add(img.id));
+      segments.push({ kind: 'visuals', key: `v-${idx}`, items: slotImages });
+    }
+
+    cursor = matchIndex + match[0].length;
+  });
+
+  if (cursor < text.length) {
+    const tail = text.slice(cursor).trim();
+    if (tail) {
+      segments.push({ kind: 'text', key: 't-end', content: tail });
+    }
+  }
+
+  const leftoverImages = safeImages.filter((img) => !renderedIds.has(img.id));
+  if (leftoverImages.length > 0) {
+    segments.push({ kind: 'visuals', key: 'v-leftover', items: leftoverImages });
+  }
+
+  return (
+    <div className="prose prose-blue prose-sm sm:prose-base max-w-none text-sm sm:text-[15px] leading-relaxed text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] break-words">
+      {segments.map((seg) =>
+        seg.kind === 'text' ? (
+          <MathContent key={seg.key}>{seg.content}</MathContent>
+        ) : (
+          <RetrievedVisualGroup key={seg.key} images={seg.items} onZoom={onZoom} />
+        )
+      )}
+    </div>
+  );
+}
+
 export function StudyMode(_props: StudyModeProps) {
   const messages = useStore((state) => state.studyChatMessages);
   const setMessages = useStore((state) => state.setStudyChatMessages);
@@ -172,7 +402,7 @@ export function StudyMode(_props: StudyModeProps) {
   const [canRetryLastTurn, setCanRetryLastTurn] = useState(false);
   const [savedToLibrary, setSavedToLibrary] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<PreviewImageModalState | null>(null);
   const [isRoadmapExpanded, setIsRoadmapExpanded] = useState(false);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
@@ -551,6 +781,7 @@ export function StudyMode(_props: StudyModeProps) {
         id: modelId,
         role: 'model',
         text: replyText || 'I did not catch that—could you rephrase or share more detail?',
+        images: chatResult.images && chatResult.images.length > 0 ? chatResult.images : undefined,
         createdAt: Date.now(),
       };
       setMessages((prev) => [...prev, modelMsg]);
@@ -773,7 +1004,13 @@ export function StudyMode(_props: StudyModeProps) {
           const filesNote = m.attachments?.length
             ? `\n_Attached: ${m.attachments.map((a) => a.name || a.kind).join(', ')}_\n`
             : '';
-          return `${speaker}${filesNote}\n${m.text}`;
+          const imageNote = m.images?.length
+            ? m.images
+                .map((img) => `\n_Visual: ${img.caption} (${img.attribution})_`)
+                .join('') + '\n'
+            : '';
+          const cleanedText = m.text.replace(/\n*\[\[VISUAL_IMAGE(?:_\d+)?\]\]\n*/g, '\n\n').trim();
+          return `${speaker}${filesNote}${imageNote}\n${cleanedText}`;
         })
         .join('\n\n---\n\n');
 
@@ -974,7 +1211,12 @@ export function StudyMode(_props: StudyModeProps) {
                                   <button
                                     key={idx}
                                     type="button"
-                                    onClick={() => setPreviewImageUrl(att.dataUrl!)}
+                                    onClick={() =>
+                                      setPreviewImage({
+                                        url: att.dataUrl!,
+                                        caption: att.name || 'Study attachment',
+                                      })
+                                    }
                                     className="block rounded-lg overflow-hidden border border-white/25 hover:opacity-90 transition-opacity"
                                     aria-label={`View ${att.name || 'attached image'}`}
                                   >
@@ -1029,9 +1271,11 @@ export function StudyMode(_props: StudyModeProps) {
                     )
                   ) : (
                     <div className="w-full space-y-2.5 py-1">
-                      <div className="prose prose-blue prose-sm sm:prose-base max-w-none text-sm sm:text-[15px] leading-relaxed text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] break-words">
-                        <MathContent>{msg.text}</MathContent>
-                      </div>
+                      <StudyReplyWithVisuals
+                        text={msg.text}
+                        images={msg.images}
+                        onZoom={(preview) => setPreviewImage(preview)}
+                      />
                       <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#F1F5F9]">
                         <button
                           type="button"
@@ -1487,25 +1731,51 @@ export function StudyMode(_props: StudyModeProps) {
       </div>
 
       {/* Image Preview Modal */}
-      {previewImageUrl && (
+      {previewImage && (
         <div
           className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-          onClick={() => setPreviewImageUrl(null)}
+          onClick={() => setPreviewImage(null)}
         >
-          <div className="relative max-w-3xl max-h-[88vh]" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="relative max-w-3xl max-h-[90vh] flex flex-col items-center gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
             <button
               type="button"
-              onClick={() => setPreviewImageUrl(null)}
+              onClick={() => setPreviewImage(null)}
               aria-label="Close image preview"
               className="absolute -top-3 -right-3 w-9 h-9 rounded-full bg-white text-[#111827] shadow-lg flex items-center justify-center hover:bg-gray-100"
             >
               <X className="w-5 h-5" />
             </button>
             <img
-              src={previewImageUrl}
-              alt="Study attachment preview"
-              className="max-w-full max-h-[85vh] rounded-xl object-contain bg-white"
+              src={previewImage.url}
+              alt={previewImage.alt || previewImage.caption || 'Study visual preview'}
+              referrerPolicy="no-referrer"
+              className="max-w-full max-h-[78vh] rounded-xl object-contain bg-white p-2"
             />
+            {(previewImage.caption || previewImage.attribution) && (
+              <div className="bg-black/70 text-white/95 rounded-xl px-3.5 py-2 text-xs text-center max-w-xl">
+                {previewImage.caption && <span className="italic">{previewImage.caption}</span>}
+                {previewImage.attribution && (
+                  <>
+                    {previewImage.caption ? ' · ' : ''}
+                    {previewImage.sourceUrl ? (
+                      <a
+                        href={previewImage.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline hover:text-blue-200"
+                      >
+                        Source: {previewImage.attribution}
+                      </a>
+                    ) : (
+                      <span>Source: {previewImage.attribution}</span>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

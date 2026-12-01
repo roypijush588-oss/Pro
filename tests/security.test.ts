@@ -40,6 +40,15 @@ import {
   parsePdfDataUrl,
   reconcileRoadmapSequence,
 } from '../server/gemini.ts';
+import {
+  clearImageCacheForTesting,
+  isEducationalImageCandidate,
+  isSafeWikimediaImageUrl,
+  isSafeWikimediaSourceUrl,
+  retrieveEducationalImages,
+  sanitizeImageQuery,
+  stripHtmlToText,
+} from '../server/ai/imageRetrieval.ts';
 import { prepareTextForSpeech, splitTextIntoSpeechChunks } from '../src/lib/speechText.ts';
 
 function createMockReq(options: {
@@ -789,4 +798,199 @@ test('model failover: 504 DEADLINE_EXCEEDED on primary falls back to lite model 
   } finally {
     clearModelCooldownsForTesting();
   }
+});
+
+test('image retrieval security: validates Wikimedia URLs, strips HTML attribution, filters junk candidates, and merges results safely', async () => {
+  assert.equal(
+    sanitizeImageQuery('  Mitochondria\u0000 <diagram> [labeled]  '),
+    'Mitochondria diagram labeled'
+  );
+  assert.equal(
+    stripHtmlToText('<a href="https://commons.wikimedia.org/wiki/User:Test">Mariana Ruiz Villarreal</a> (LadyofHats)'),
+    'Mariana Ruiz Villarreal (LadyofHats)'
+  );
+
+  // Strict URL allowlist blocks HTTP, external hosts, SVG data URIs, and javascript: schemes
+  assert.equal(
+    isSafeWikimediaImageUrl('https://upload.wikimedia.org/wikipedia/commons/thumb/1/12/Mitochondrion_mini.svg/960px-Mitochondrion_mini.svg.png'),
+    true
+  );
+  assert.equal(
+    isSafeWikimediaImageUrl('https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d9/Photosynthesis_en.svg/960px-Photosynthesis_en.svg.png'),
+    true
+  );
+  assert.equal(isSafeWikimediaImageUrl('http://upload.wikimedia.org/wikipedia/commons/a.png'), false);
+  assert.equal(isSafeWikimediaImageUrl('https://evil.example/mitochondria.png'), false);
+  assert.equal(isSafeWikimediaImageUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.equal(isSafeWikimediaImageUrl('javascript:alert(1)'), false);
+
+  assert.equal(isSafeWikimediaSourceUrl('https://commons.wikimedia.org/wiki/File:Mitochondrion.svg'), true);
+  assert.equal(isSafeWikimediaSourceUrl('https://en.wikipedia.org/wiki/Mitochondrion'), true);
+  assert.equal(isSafeWikimediaSourceUrl('https://evil.example/wiki/Mitochondrion'), false);
+
+  // Candidate filtering rejects non-image media, icons/flags, and tiny images
+  assert.equal(isEducationalImageCandidate('File:Mitochondrion_structure.svg', 'image/svg+xml', 800, 520), true);
+  assert.equal(isEducationalImageCandidate('File:Textbook.pdf', 'application/pdf', 800, 600), false);
+  assert.equal(isEducationalImageCandidate('File:Commons-logo.svg', 'image/svg+xml', 400, 400), false);
+  assert.equal(isEducationalImageCandidate('File:Tiny_icon.png', 'image/png', 64, 64), false);
+
+  clearImageCacheForTesting();
+  try {
+    const mockFetcher: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('commons.wikimedia.org')) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                '101': {
+                  pageid: 101,
+                  title: 'File:Animal_mitochondrion_diagram_en.svg',
+                  imageinfo: [
+                    {
+                      thumburl:
+                        'https://upload.wikimedia.org/wikipedia/commons/thumb/0/0c/Animal_mitochondrion_diagram_en.svg/960px-Animal_mitochondrion_diagram_en.svg.png',
+                      descriptionurl:
+                        'https://commons.wikimedia.org/wiki/File:Animal_mitochondrion_diagram_en.svg',
+                      mime: 'image/svg+xml',
+                      thumbwidth: 960,
+                      thumbheight: 620,
+                      extmetadata: {
+                        ObjectName: { value: 'Animal mitochondrion diagram' },
+                        ImageDescription: { value: 'Labeled cross-section diagram of an animal mitochondrion' },
+                        Artist: { value: '<a href="https://commons.wikimedia.org">Mariana Ruiz Villarreal</a>' },
+                        LicenseShortName: { value: 'Public domain' },
+                      },
+                    },
+                  ],
+                },
+                '102': {
+                  pageid: 102,
+                  title: 'File:Untrusted_external.png',
+                  imageinfo: [
+                    {
+                      thumburl: 'https://tracker.example.com/pixel.png',
+                      descriptionurl: 'https://tracker.example.com/pixel',
+                      mime: 'image/png',
+                      thumbwidth: 800,
+                      thumbheight: 600,
+                    },
+                  ],
+                },
+                '103': {
+                  pageid: 103,
+                  title: 'File:Unrelated_volcano_diagram.svg',
+                  imageinfo: [
+                    {
+                      thumburl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/11/Volcano.svg/960px-Volcano.svg.png',
+                      descriptionurl: 'https://commons.wikimedia.org/wiki/File:Volcano.svg',
+                      mime: 'image/svg+xml',
+                      thumbwidth: 960,
+                      thumbheight: 600,
+                      extmetadata: {
+                        ImageDescription: { value: 'Volcano geological diagram' },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              '201': {
+                pageid: 201,
+                index: 1,
+                title: 'Mitochondrion',
+                fullurl: 'https://en.wikipedia.org/wiki/Mitochondrion',
+                pageimage: 'Animal_mitochondrion_diagram_en.svg',
+                thumbnail: {
+                  source:
+                    'https://upload.wikimedia.org/wikipedia/commons/thumb/0/0c/Animal_mitochondrion_diagram_en.svg/600px-Animal_mitochondrion_diagram_en.svg.png',
+                  width: 600,
+                  height: 388,
+                },
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const images = await retrieveEducationalImages('mitochondria labeled diagram', {
+      caption: 'মাইটোকন্ড্রিয়ার গঠন ডায়াগ্রাম',
+      limit: 2,
+      fetcher: mockFetcher,
+    });
+
+    assert.equal(images.length, 1);
+    assert.equal(
+      images[0].url,
+      'https://upload.wikimedia.org/wikipedia/commons/thumb/0/0c/Animal_mitochondrion_diagram_en.svg/960px-Animal_mitochondrion_diagram_en.svg.png'
+    );
+    assert.equal(images[0].alt, 'Labeled cross-section diagram of an animal mitochondrion');
+    assert.equal(images[0].caption, 'মাইটোকন্ড্রিয়ার গঠন ডায়াগ্রাম');
+    assert.equal(images[0].attribution, 'Mariana Ruiz Villarreal / Wikimedia Commons (Public domain)');
+    assert.equal(images[0].attribution.includes('<a'), false);
+  } finally {
+    clearImageCacheForTesting();
+  }
+});
+
+test('image-search endpoint: validates query/limit and dispatches clean retrieved results', async () => {
+  const limiter = createRateLimiter({
+    env: {
+      NODE_ENV: 'production',
+      UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+      UPSTASH_REDIS_REST_TOKEN: 'test-token',
+    },
+    distributedBackend: createMemoryUpstashBackend(20),
+  });
+
+  const emptyQueryReq = createMockReq({ body: { query: '   ' } });
+  const emptyQueryMock = createMockRes();
+  await handleGeminiRequest(emptyQueryReq, emptyQueryMock.res, 'image-search', { rateLimiter: limiter });
+  assert.equal(emptyQueryMock.res.statusCode, 400);
+
+  const badLimitReq = createMockReq({ body: { query: 'chloroplast diagram', limit: 10 } });
+  const badLimitMock = createMockRes();
+  await handleGeminiRequest(badLimitReq, badLimitMock.res, 'image-search', { rateLimiter: limiter });
+  assert.equal(badLimitMock.res.statusCode, 400);
+
+  const oversizedReq = createMockReq({ body: { query: 'a'.repeat(201) } });
+  const oversizedMock = createMockRes();
+  await handleGeminiRequest(oversizedReq, oversizedMock.res, 'image-search', { rateLimiter: limiter });
+  assert.equal(oversizedMock.res.statusCode, 413);
+
+  const validReq = createMockReq({ body: { query: 'chloroplast diagram', limit: 1 } });
+  const validMock = createMockRes();
+  await handleGeminiRequest(validReq, validMock.res, 'image-search', {
+    rateLimiter: limiter,
+    dispatcher: async (endpoint, body) => {
+      assert.equal(endpoint, 'image-search');
+      assert.equal(body.query, 'chloroplast diagram');
+      assert.equal(body.limit, 1);
+      return [
+        {
+          id: 'commons-1',
+          url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Chloroplast_diagram.svg/960px-Chloroplast_diagram.svg.png',
+          sourceUrl: 'https://commons.wikimedia.org/wiki/File:Chloroplast_diagram.svg',
+          title: 'Chloroplast diagram',
+          caption: 'Chloroplast diagram',
+          attribution: 'Wikimedia Commons (CC BY-SA 4.0)',
+        },
+      ];
+    },
+  });
+  assert.equal(validMock.res.statusCode, 200);
+  const resBody = validMock.getBodyJson<{ result: Array<{ id: string; url: string }> }>();
+  assert.equal(resBody.result.length, 1);
+  assert.equal(resBody.result[0].id, 'commons-1');
 });

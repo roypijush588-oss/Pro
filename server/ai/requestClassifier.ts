@@ -81,6 +81,8 @@ export interface RequestClassification {
   bilingualRequested: boolean;
   strictSourceOnly: boolean;
   wantsVisualOrTable: boolean;
+  wantsImageRetrieval: boolean;
+  wantsMultipleImages: boolean;
 }
 
 const BENGALI_CHAR_RE = /[\u0980-\u09FF]/;
@@ -405,6 +407,37 @@ export function classifyStudyRequest(input: ClassifyRequestInput): RequestClassi
     taskIntent === "compare" ||
     /\b(table|diagram|flowchart|chart|timeline|comparison|তালিকা|ছক)\b/i.test(lower);
 
+  const explicitImageRequest =
+    /\b(show (?:me )?(?:an? |some |multiple |\d+ )?(?:images?|pictures?|photos?|diagrams?|illustrations?|figures?|maps?)|images? of|diagrams? of|pictures? of|photos? of|labeled diagram|labelled diagram|visual(?:ize|s)?)\b/i.test(
+      lower
+    ) ||
+    /(ছবি|ছবিগুলো|চিত্র|চিত্রগুলো|ডায়াগ্রাম|নকশা|মানচিত্র)\s*(?:দেখাও|দাও|সহ|দিয়ে)?/.test(text);
+
+  const visualTopicSignal =
+    ((subject === "life_science" || subject === "geography" || subject === "physical_science" || subject === "history") &&
+      /\b(structure|anatomy|internal|parts of|organelle|mitochondria|mitochondrion|chloroplast|cell|heart|brain|kidney|nephron|neuron|lungs|liver|skeleton|digestive|respiratory|circulatory|nervous system|photosynthesis|dna|rna|chromosome|mitosis|meiosis|flower|leaf|stomata|eye|ear|volcano|earthquake|delta|glacier|river|mountain|plateau|ocean|solar system|planet|eclipse|prism|lens|mirror|refraction|reflection|magnet|circuit|motor|generator|microscope|telescope|atom|molecule|water cycle|carbon cycle|nitrogen cycle|taj mahal|pyramid|eiffel|monument|empire|map)\b/i.test(
+        lower
+      )) ||
+    /\b(black hole|galaxy|milky way|constellation|continent|rainforest|coral reef|ecosystem|food web|food chain|human body)\b/i.test(
+      lower
+    ) ||
+    /(গঠন|অঙ্গ|কোষ|মাইটোকন্ড্রিয়া|ক্লোরোপ্লাস্ট|হৃৎপিণ্ড|মস্তিষ্ক|বৃক্ক|নেফ্রন|নিউরন|ফুসফুস|সালোকসংশ্লেষ|শ্বসন|পরিপাক|আগ্নেয়গিরি|বদ্বীপ|সৌরজগৎ|গ্রহণ|প্রিজম|লেন্স|তড়িৎ|চুম্বক|অণু|পরমাণু|তাজমহল|মানচিত্র)/.test(
+      text
+    );
+
+  const wantsImageRetrieval =
+    explicitImageRequest ||
+    (visualTopicSignal &&
+      selectedTool !== "quiz" &&
+      !/^(?:calculate|compute|solve|evaluate|find the value)\b/i.test(lower));
+
+  const wantsMultipleImages =
+    wantsImageRetrieval &&
+    (/\b(images|pictures|photos|diagrams|illustrations|examples|types of|kinds of|stages|phases|compare|difference between|contrast|vs\.?)\b/i.test(
+      lower
+    ) ||
+      /(ছবিগুলো|চিত্রগুলো|পার্থক্য|তুলনা|ধরন|প্রকারভেদ|ধাপগুলো)/.test(text));
+
   return {
     feature: input.feature,
     taskIntent,
@@ -420,6 +453,8 @@ export function classifyStudyRequest(input: ClassifyRequestInput): RequestClassi
     bilingualRequested,
     strictSourceOnly,
     wantsVisualOrTable,
+    wantsImageRetrieval,
+    wantsMultipleImages,
   };
 }
 

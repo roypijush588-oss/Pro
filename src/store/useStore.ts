@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type {
+  RetrievedImage,
   StudyChatAttachment,
   StudyRoadmap,
   StudyToolMode,
@@ -70,6 +71,7 @@ export interface StudyChatMessage {
   role: 'user' | 'model';
   text: string;
   attachments?: StudyChatAttachment[];
+  images?: RetrievedImage[];
   createdAt: number;
   roadmapBefore?: StudyRoadmap | null;
   toolMode?: StudyToolMode;

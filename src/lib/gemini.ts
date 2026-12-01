@@ -281,9 +281,23 @@ export interface StudyRoadmap {
 
 export type StudyToolMode = 'auto' | 'roadmap' | 'quiz' | 'solver' | 'explain';
 
+export interface RetrievedImage {
+  id: string;
+  url: string;
+  sourceUrl: string;
+  title: string;
+  alt?: string;
+  caption: string;
+  attribution: string;
+  width?: number;
+  height?: number;
+  slot?: number;
+}
+
 export interface StudyChatResult {
   reply: string;
   roadmap: StudyRoadmap | null;
+  images?: RetrievedImage[];
 }
 
 export async function studyChat(
@@ -304,7 +318,12 @@ export async function studyChat(
   return {
     reply: typeof result?.reply === 'string' ? result.reply : '',
     roadmap: result?.roadmap ?? null,
+    ...(Array.isArray(result?.images) && result.images.length > 0 ? { images: result.images } : {}),
   };
+}
+
+export async function searchEducationalImages(query: string, limit = 2): Promise<RetrievedImage[]> {
+  return postGemini<RetrievedImage[]>('image-search', { query, limit });
 }
 
 export async function transcribeAudio(audioDataUrl: string) {

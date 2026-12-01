@@ -7,6 +7,8 @@ import {
   type StudyToolMode,
 } from "./ai/requestClassifier.ts";
 import { PRO_GLOBAL_INSTRUCTION, PROMPT_INJECTION_DEFENSE_NOTE } from "./ai/systemInstruction.ts";
+import { retrieveEducationalImages, type RetrievedImage } from "./ai/imageRetrieval.ts";
+export { retrieveEducationalImages, type RetrievedImage };
 import {
   cleanJsonText,
   parseJsonSafely,
@@ -1735,6 +1737,7 @@ export interface StudyRoadmap {
 export interface StudyChatResult {
   reply: string;
   roadmap: StudyRoadmap | null;
+  images?: RetrievedImage[];
 }
 
 const STUDY_CHAT_RESPONSE_SCHEMA = {
@@ -1743,7 +1746,7 @@ const STUDY_CHAT_RESPONSE_SCHEMA = {
     reply: {
       type: Type.STRING,
       description:
-        "The tutor's conversational Markdown response to the student. Include LaTeX ($...$ or $$...$$) for math/science when useful.",
+        "The tutor's conversational Markdown response to the student. Include LaTeX ($...$ or $$...$$) for math/science when useful. When providing entries in visuals, place [[VISUAL_IMAGE_1]], [[VISUAL_IMAGE_2]], etc. (or [[VISUAL_IMAGE]] for a single visual) on its own line where each image belongs.",
     },
     roadmapMode: {
       type: Type.STRING,
@@ -1753,6 +1756,36 @@ const STUDY_CHAT_RESPONSE_SCHEMA = {
     topic: {
       type: Type.STRING,
       description: "Concise 2-6 word title of the topic for the learning milestone roadmap.",
+    },
+    visuals: {
+      type: Type.ARRAY,
+      description:
+        "Optional list of 0 to 4 verified educational image/diagram lookups retrieved automatically ONLY when visuals genuinely clarify the explanation (leave empty [] for pure equations, grammar, coding, or abstract text). Include 1 item for a single concept or 2-4 items when comparing multiple concepts or showing multiple examples/stages.",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          query: {
+            type: Type.STRING,
+            description:
+              "Concise 2-6 word English Wikimedia/Wikipedia search phrase (e.g. 'Plant cell structure diagram', 'Volcano cross section').",
+          },
+          caption: {
+            type: Type.STRING,
+            description:
+              "Brief descriptive caption for this visual in the learner's output language.",
+          },
+        },
+        required: ["query", "caption"],
+      },
+    },
+    imageQuery: {
+      type: Type.STRING,
+      description:
+        "Legacy single-image query fallback. Prefer using the visuals array instead; keep empty '' unless providing a single query.",
+    },
+    imageCaption: {
+      type: Type.STRING,
+      description: "Legacy single-image caption fallback.",
     },
     steps: {
       type: Type.ARRAY,
@@ -1816,6 +1849,7 @@ MANDATORY ROADMAP PROTOCOL FOR BROAD TEACHING REQUESTS & ACTIVE SESSIONS:
    - You are BOUND to the active milestone titles and order. Never rename, skip, merge, or delete milestones.
    - ONLY teach the single milestone currently marked "in_progress" under a \`### Milestone <N>: <Title>\` heading and end with \`**Quick Check:** ...\` (when appropriate).
    - If the student asks an off-track question about a future milestone (unless they explicitly selected a milestone from the roadmap UI), briefly answer/acknowledge why the current milestone comes first and bring them back to completing it.
+   - If the student explicitly introduces a COMPLETELY NEW topic unrelated to the active roadmap (e.g., "Teach me [New Topic]", "Now explain [New Topic]", "What is [New Topic]?"), switch cleanly: set roadmapMode = "create" if they asked for a new roadmap/step-by-step course, or roadmapMode = "clear" and answer the new topic directly.
    - Advance by strictly +1 milestone ("continue", current -> "completed", next -> "in_progress") ONLY when the learner demonstrates understanding or confirms readiness ("next", "continue", "got it", "understood").
    - If the student struggles or answers incorrectly, keep the SAME milestone "in_progress", explain with a simpler analogy or step, and re-check before advancing.
    - When the final milestone is mastered, set roadmapMode = "continue", mark ALL milestones "completed", summarize briefly under \`### Topic Complete\`, and suggest a recap quiz or next topic.
@@ -1825,7 +1859,20 @@ MANDATORY ROADMAP PROTOCOL FOR BROAD TEACHING REQUESTS & ACTIVE SESSIONS:
    - "quiz": Quiz Practice mode — run an interactive check with 1–2 focused questions at a time, evaluate student answers with clear corrections, and do NOT start a roadmap unless explicitly requested.
    - "solver": Step-by-Step Solver mode — solve the given problem cleanly (Given & Find -> Formula -> Step-by-Step Working -> Verification -> Final Answer) with roadmapMode = "none" unless explicitly requested.
    - "explain": Concept Explainer mode — provide a self-contained structured explanation with examples and comparisons, with roadmapMode = "none" unless explicitly requested.
-   - "auto": Answer directly by default; ONLY start a roadmap if the student explicitly asks for step-by-step teaching or a roadmap (or continue an active roadmap).`;
+   - "auto": Answer directly by default; ONLY start a roadmap if the student explicitly asks for step-by-step teaching or a roadmap (or continue an active roadmap).
+
+4. Automatic Real Image Retrieval Strict Rules (Google-style Inline Visuals — Only When Needed):
+   - 100% CURRENT TOPIC RELEVANCE: Every entry in "visuals" MUST strictly match ONLY the topic of the student's CURRENT message. NEVER re-request or reuse images from older/previous topics in the chat.
+   - ZERO HALLUCINATION: NEVER fabricate, guess, or recall any URL (http://..., https://..., ![...](...), <img...>), source/attribution, or unverified image details in "reply". ONLY provide concise 2–6 word English Wikimedia search keywords in "visuals" — the server verifies URLs, alt descriptions, and attributions from Wikimedia.
+   - WHEN TO RETRIEVE (0, 1, or 2–4 images):
+     * Use 0 visuals (visuals: []) for pure algebra/equations, grammar, coding, or abstract text where text/LaTeX is clearer.
+     * Use 1 visual when a single labeled diagram, biological structure, organ, apparatus, map, or monument clarifies the topic.
+     * Use 2–4 distinct visuals when comparing multiple visual topics (e.g., Plant Cell vs Animal Cell) or showing multiple requested stages/examples.
+   - ACCURATE CAPTION: Provide a short, factual "caption" in the learner's output language matching what the visual actually shows (no exaggeration or confusion).
+   - CLEAR & CONCISE PRESENTATION ORDER:
+     1) First state the main point / core explanation concisely (1–3 sentences).
+     2) Place [[VISUAL_IMAGE_1]], [[VISUAL_IMAGE_2]], etc. (or [[VISUAL_IMAGE]]) on its own blank-line-separated line right below the main point (or directly inside each compared section).
+     3) Briefly explain underneath how each key part of the visual relates to the current discussion — writing self-contained, accurate prose so the answer makes complete sense.`;
 
 function normalizeNewRoadmapSteps(
   rawSteps: Array<{ title?: unknown; summary?: unknown; status?: unknown }>
@@ -2017,7 +2064,7 @@ export async function studyChat(
           ? "Step-by-Step Solver tool selected — deliver a clear step-by-step worked solution with verification (do not start a new roadmap unless asked)."
           : selectedTool === "explain"
             ? "Concept Explainer tool selected — give a clear structured explanation with examples/tables (do not start a new roadmap unless asked)."
-            : "Auto (default) — answer directly; only create a roadmap if the student explicitly asked for step-by-step teaching or a roadmap.";
+            : "Auto (default) — answer directly; only create a roadmap if explicitly requested, and retrieve visuals automatically only when truly helpful.";
 
   const turnContextHint = `\n\nCURRENT TURN CLASSIFICATION:
 - Selected tool/plugin: ${selectedTool} (${toolGuidance})
@@ -2025,6 +2072,14 @@ export async function studyChat(
 - Detected subject: ${classification.subject}
 - Requested depth: ${classification.depth}
 - Language preference: ${classification.languageHint}${classification.bilingualRequested ? " (keep English technical terms in parentheses)" : ""}
+- Current user message focus: "${latestUserText.slice(0, 140)}" (visuals MUST match ONLY this current topic, never older topics).
+- Automatic visual assessment: ${
+    classification.wantsMultipleImages
+      ? "MULTIPLE VISUALS HELPFUL — populate 2–3 distinct {query, caption} entries in visuals for the current topic, place [[VISUAL_IMAGE_1]], [[VISUAL_IMAGE_2]], etc. after your main explanation, and briefly tie each part back to the topic."
+      : classification.wantsImageRetrieval
+        ? "VISUAL HELPFUL — populate 1 {query, caption} entry in visuals for the current topic, state the main point first, place [[VISUAL_IMAGE_1]], and briefly explain how its parts relate."
+        : "AUTO VISUAL DECISION — only populate 1–3 English {query, caption} entries in visuals if a real diagram/photo directly clarifies this current topic; leave visuals: [] for pure equations, grammar, coding, or abstract text."
+  }
 - Roadmap trigger assessment: ${
     currentRoadmap && currentRoadmap.steps.length > 0
       ? "Active roadmap already exists (use roadmapMode='continue' unless explicitly exiting)."
@@ -2074,8 +2129,9 @@ Sequence Constraints:
 
   const jsonFormatContract = `\n\nOUTPUT JSON CONTRACT:
 Return ONLY valid JSON with keys:
-- "reply": string (tutor's Markdown/LaTeX reply)
+- "reply": string (tutor's Markdown/LaTeX reply; use [[VISUAL_IMAGE_1]], [[VISUAL_IMAGE_2]], etc. on their own lines where visuals belong)
 - "roadmapMode": "none" | "create" | "continue" | "clear"
+- "visuals": array of 0–4 { "query": string (2-6 word English Wikimedia search phrase), "caption": string (in learner's language) } — ONLY include visuals when genuinely needed (empty [] otherwise)
 - "topic": string (required when roadmapMode is "create" or "continue")
 - "steps": array of { "title": string, "summary": string, "status": "completed" | "in_progress" | "pending" } (required when roadmapMode is "create" or "continue")`;
 
@@ -2099,23 +2155,139 @@ Return ONLY valid JSON with keys:
     reply?: unknown;
     roadmapMode?: unknown;
     topic?: unknown;
+    visuals?: Array<{ query?: unknown; caption?: unknown }>;
+    imageQuery?: unknown;
+    imageCaption?: unknown;
     steps?: Array<{ title?: unknown; summary?: unknown; status?: unknown }>;
   }>(rawText);
 
+  const stripHallucinatedImageMarkup = (text: string): string =>
+    text
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/<img\b[^>]*>/gi, "")
+      .replace(/https?:\/\/upload\.wikimedia\.org\/\S+|https?:\/\/thumb\.wikimedia\.org\/\S+/gi, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
   if (!parsedResult.ok) {
-    return { reply: rawText, roadmap: currentRoadmap ?? null };
+    const cleanFallbackReply = stripHallucinatedImageMarkup(
+      rawText.replace(/\[{1,2}VISUAL_IMAGE(?:_\d+)?\]{1,2}/g, "")
+    );
+    return { reply: cleanFallbackReply, roadmap: currentRoadmap ?? null };
   }
 
   const parsed = parsedResult.data;
-  const reply =
-    typeof parsed.reply === "string" && parsed.reply.trim()
-      ? parsed.reply.trim()
-      : rawText;
+  let reply = stripHallucinatedImageMarkup(
+    typeof parsed.reply === "string" && parsed.reply.trim() ? parsed.reply.trim() : rawText
+  );
   const mode =
     typeof parsed.roadmapMode === "string" ? parsed.roadmapMode.trim().toLowerCase() : "none";
 
+  const visualSpecs: Array<{ query: string; caption: string }> = [];
+  if (Array.isArray(parsed.visuals)) {
+    for (const rawItem of parsed.visuals.slice(0, 4)) {
+      if (!rawItem || typeof rawItem !== "object") continue;
+      const q = typeof rawItem.query === "string" ? rawItem.query.trim() : "";
+      const c = typeof rawItem.caption === "string" ? rawItem.caption.trim() : "";
+      if (q) {
+        visualSpecs.push({ query: q, caption: c });
+      }
+    }
+  }
+
+  if (visualSpecs.length === 0) {
+    const modelImageQuery =
+      typeof parsed.imageQuery === "string" ? parsed.imageQuery.trim() : "";
+    const modelImageCaption =
+      typeof parsed.imageCaption === "string" ? parsed.imageCaption.trim() : "";
+    if (modelImageQuery) {
+      visualSpecs.push({ query: modelImageQuery, caption: modelImageCaption });
+    } else if (classification.wantsImageRetrieval && latestUserText) {
+      const strippedUserTopic = latestUserText
+        .replace(
+          /\b(tell me about|teach me|what is|what are|how does|how do|work|works|show|me|an?|some|multiple|the|images?|pictures?|photos?|diagrams?|of|with|and|explain|describe|please|in bengali|in hindi|in english|step by step)\b/gi,
+          " "
+        )
+        .replace(/[?!.,।]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 100);
+      // Never inherit an old active roadmap's topic title if user is asking about something new
+      const isSameRoadmapTopic =
+        !currentRoadmap || mode === "create" || mode === "clear";
+      const parsedTopicFallback =
+        isSameRoadmapTopic && typeof parsed.topic === "string" && parsed.topic.trim()
+          ? parsed.topic.trim()
+          : "";
+      const englishInParensMatch = reply.slice(0, 400).match(/\(([A-Za-z][A-Za-z0-9\s-]{2,40})\)/);
+      const englishReplyTerm = englishInParensMatch ? englishInParensMatch[1].trim() : "";
+      const fallbackQuery = /[a-zA-Z]{2,}/.test(strippedUserTopic)
+        ? strippedUserTopic
+        : /[a-zA-Z]{2,}/.test(parsedTopicFallback)
+          ? parsedTopicFallback
+          : englishReplyTerm || parsedTopicFallback || strippedUserTopic;
+      if (fallbackQuery.length >= 2) {
+        visualSpecs.push({ query: fallbackQuery, caption: "" });
+      }
+    }
+  }
+
+  let retrievedImages: RetrievedImage[] = [];
+  if (visualSpecs.length === 1) {
+    const singleSpec = visualSpecs[0];
+    const singleWantsGallery =
+      classification.wantsMultipleImages ||
+      /\b(images|pictures|photos|diagrams|types|examples|stages|phases)\b/i.test(singleSpec.query);
+    try {
+      const found = await retrieveEducationalImages(singleSpec.query, {
+        caption: singleSpec.caption || undefined,
+        limit: singleWantsGallery ? 3 : 1,
+        timeoutMs: 3_800,
+      });
+      retrievedImages = found.map((img) => ({ ...img, slot: 1 }));
+    } catch {
+      retrievedImages = [];
+    }
+  } else if (visualSpecs.length > 1) {
+    const settledBatches = await Promise.allSettled(
+      visualSpecs.map((spec) =>
+        retrieveEducationalImages(spec.query, {
+          caption: spec.caption || undefined,
+          limit: 2,
+          timeoutMs: 4_000,
+        })
+      )
+    );
+    const usedUrls = new Set<string>();
+    settledBatches.forEach((settled, idx) => {
+      if (settled.status !== "fulfilled") return;
+      const uniqueCandidate = settled.value.find((item) => !usedUrls.has(item.url));
+      if (uniqueCandidate) {
+        usedUrls.add(uniqueCandidate.url);
+        retrievedImages.push({ ...uniqueCandidate, slot: idx + 1 });
+      }
+    });
+  }
+
+  // Normalize single-bracket placeholders and strip any unresolved/broken markers
+  const availableSlots = new Set(retrievedImages.map((img) => img.slot ?? 1));
+  if (retrievedImages.length === 0) {
+    reply = reply.replace(/\n*\[{1,2}VISUAL_IMAGE(?:_\d+)?\]{1,2}\n*/g, "\n\n").trim();
+  } else {
+    reply = reply
+      .replace(/\[{1,2}VISUAL_IMAGE_(\d+)\]{1,2}/g, (_full, numStr: string) => {
+        const slotNum = Number(numStr);
+        return availableSlots.has(slotNum) ? `[[VISUAL_IMAGE_${slotNum}]]` : "";
+      })
+      .replace(/\[{1,2}VISUAL_IMAGE\]{1,2}/g, "[[VISUAL_IMAGE]]")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  const imagesField = retrievedImages.length > 0 ? { images: retrievedImages } : {};
+
   if (mode === "clear") {
-    return { reply, roadmap: null };
+    return { reply, roadmap: null, ...imagesField };
   }
 
   if (mode === "create") {
@@ -2134,9 +2306,10 @@ Return ONLY valid JSON with keys:
           steps: normalizedSteps,
           currentStepIndex: computeCurrentStepIndex(normalizedSteps),
         },
+        ...imagesField,
       };
     }
-    return { reply, roadmap: currentRoadmap ?? null };
+    return { reply, roadmap: currentRoadmap ?? null, ...imagesField };
   }
 
   if (mode === "continue") {
@@ -2145,6 +2318,7 @@ Return ONLY valid JSON with keys:
       return {
         reply,
         roadmap: reconcileRoadmapSequence(currentRoadmap, modelSteps, latestUserText),
+        ...imagesField,
       };
     }
 
@@ -2163,12 +2337,13 @@ Return ONLY valid JSON with keys:
           steps: normalizedSteps,
           currentStepIndex: computeCurrentStepIndex(normalizedSteps),
         },
+        ...imagesField,
       };
     }
-    return { reply, roadmap: currentRoadmap ?? null };
+    return { reply, roadmap: currentRoadmap ?? null, ...imagesField };
   }
 
-  return { reply, roadmap: currentRoadmap ?? null };
+  return { reply, roadmap: currentRoadmap ?? null, ...imagesField };
 }
 
 export async function transcribeAudio(audioDataUrl: string): Promise<string> {

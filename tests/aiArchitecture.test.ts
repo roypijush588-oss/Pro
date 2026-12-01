@@ -150,6 +150,35 @@ test('requestClassifier: distinguishes direct factual doubts from broad teach re
   });
   assert.equal(quizTool.isBroadTeachRequest, false);
   assert.equal(quizTool.taskIntent, 'quiz');
+
+  // Automatic visual retrieval classification (0, 1, or many images only when needed)
+  const diagramRequest = classifyStudyRequest({
+    feature: 'study',
+    text: 'Show me a labeled diagram of Mitochondria',
+  });
+  assert.equal(diagramRequest.wantsImageRetrieval, true);
+  assert.equal(diagramRequest.wantsMultipleImages, false);
+
+  const bengaliDiagram = classifyStudyRequest({
+    feature: 'study',
+    text: 'মাইটোকন্ড্রিয়ার গঠন ও চিত্র দেখাও',
+  });
+  assert.equal(bengaliDiagram.wantsImageRetrieval, true);
+  assert.equal(bengaliDiagram.languageHint, 'Bengali');
+
+  const compareCells = classifyStudyRequest({
+    feature: 'study',
+    text: 'Compare plant cell and animal cell with diagrams',
+  });
+  assert.equal(compareCells.wantsImageRetrieval, true);
+  assert.equal(compareCells.wantsMultipleImages, true);
+
+  const pureAlgebra = classifyStudyRequest({
+    feature: 'study',
+    text: 'Solve x^2 - 5x + 6 = 0',
+  });
+  assert.equal(pureAlgebra.wantsImageRetrieval, false);
+  assert.equal(pureAlgebra.wantsMultipleImages, false);
 });
 
 test('validateOutput: parses fenced JSON, reconciles MCQ answer keys, deduplicates, and filters invalid Mermaid', () => {
