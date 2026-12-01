@@ -1,6 +1,23 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import type { GenerateContentConfig, GenerateContentParameters } from "@google/genai";
 import type { StudyMode, EducationalContent, DeepDiveContent } from "../types.ts";
+import {
+  buildFeaturePromptPrefix,
+  classifyStudyRequest,
+  type StudyToolMode,
+} from "./ai/requestClassifier.ts";
+import { PRO_GLOBAL_INSTRUCTION, PROMPT_INJECTION_DEFENSE_NOTE } from "./ai/systemInstruction.ts";
+import {
+  cleanJsonText,
+  parseJsonSafely,
+  validateDeepDiveOutput,
+  validateEducationalContentOutput,
+  validateFlashcardsOutput,
+  validateInteractiveStudyOutput,
+  validateQuizOutput,
+  validateStructuredQuestionSet,
+  type ValidationResult,
+} from "./ai/validateOutput.ts";
 
 const PRIMARY_TEXT_MODEL = "gemini-4-hydrogen";
 const FALLBACK_TEXT_MODEL = "gemini-3.1-flash-lite";
@@ -111,6 +128,19 @@ function isNonFallbackAuthError(message: string): boolean {
   );
 }
 
+export function isTimeoutErrorMessage(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    message.includes("ETIMEDOUT") ||
+    message.includes("DEADLINE_EXCEEDED") ||
+    message.includes("504") ||
+    lower.includes("deadline expired") ||
+    lower.includes("timed out") ||
+    lower.includes("aborted") ||
+    lower.includes("abort")
+  );
+}
+
 function isTransientError(message: string): boolean {
   const lower = message.toLowerCase();
   return (
@@ -119,15 +149,13 @@ function isTransientError(message: string): boolean {
     message.includes("500") ||
     message.includes("ECONNRESET") ||
     lower.includes("fetch failed") ||
-    message.includes("ETIMEDOUT") ||
-    lower.includes("aborted") ||
-    lower.includes("abort")
+    isTimeoutErrorMessage(message)
   );
 }
 
 function isRetryableWithinAttempt(message: string): boolean {
   const lower = message.toLowerCase();
-  if (message.includes("ETIMEDOUT") || lower.includes("aborted") || lower.includes("abort")) {
+  if (isTimeoutErrorMessage(message)) {
     return false;
   }
   return (
@@ -224,6 +252,7 @@ async function generateContentWithFallback(
     preferLite?: boolean;
     omitResponseSchemaOnLite?: boolean;
     maxOutputTokensOnLite?: number;
+    budgetMs?: number;
   }
 ) {
   const ai = getAI();
@@ -232,7 +261,7 @@ async function generateContentWithFallback(
     : [PRIMARY_TEXT_MODEL, FALLBACK_TEXT_MODEL];
 
   const now = Date.now();
-  const deadlineAt = now + 54_000;
+  const deadlineAt = now + Math.max(8_000, params.budgetMs ?? 52_000);
   const activeCandidates = candidates.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
 
   if (activeCandidates.length === 0) {
@@ -259,7 +288,7 @@ async function generateContentWithFallback(
     }
 
     const attemptTimeoutMs = hasFallback
-      ? Math.min(28_000, Math.max(10_000, remainingMs - 20_000))
+      ? Math.min(24_000, Math.max(10_000, remainingMs - 22_000))
       : remainingMs;
 
     try {
@@ -306,7 +335,7 @@ async function generateContentWithFallback(
       }
 
       if (isTransientError(msg)) {
-        const isTimeout = msg.includes("ETIMEDOUT") || msg.toLowerCase().includes("abort");
+        const isTimeout = isTimeoutErrorMessage(msg);
         if (hasFallback && !isTimeout) {
           modelCooldownUntil.set(model, Date.now() + 15_000);
         }
@@ -438,32 +467,88 @@ export function parseAudioDataUrl(audioUrl: string): { data: string; mimeType: s
 }
 
 function cleanJsonResponse(raw: string): string {
-  let textResponse = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
-  if (textResponse.startsWith("{")) {
-    const lastBrace = textResponse.lastIndexOf("}");
-    if (lastBrace !== -1 && lastBrace < textResponse.length - 1) {
-      textResponse = textResponse.substring(0, lastBrace + 1);
-    }
-  } else if (textResponse.startsWith("[")) {
-    const lastBracket = textResponse.lastIndexOf("]");
-    if (lastBracket !== -1 && lastBracket < textResponse.length - 1) {
-      textResponse = textResponse.substring(0, lastBracket + 1);
-    }
-  }
-  return textResponse;
+  return cleanJsonText(raw);
 }
 
-const BASE_SYSTEM_PROMPT = `You are an AI-powered student assistant inside a modern mobile app.
-Your goal: Deliver exactly what the user asks for with a clean, minimal, and professional experience — like a premium summary app.
+async function generateValidatedJson<T>(params: {
+  contents: GenerateContentParameters["contents"];
+  config?: GenerateContentConfig;
+  validator: (raw: string) => ValidationResult<T>;
+  schemaDescription: string;
+  preferLite?: boolean;
+  omitResponseSchemaOnLite?: boolean;
+  maxOutputTokensOnLite?: number;
+}): Promise<T> {
+  const startedAt = Date.now();
+  const response = await generateContentWithFallback({
+    contents: params.contents,
+    config: params.config,
+    preferLite: params.preferLite,
+    omitResponseSchemaOnLite: params.omitResponseSchemaOnLite,
+    maxOutputTokensOnLite: params.maxOutputTokensOnLite,
+    budgetMs: 42_000,
+  });
 
-Core Principles:
-1. Primary First: Always give the main result the user asked for. Do NOT delay or hide the main result.
-2. Minimal Output: Avoid unnecessary information. Keep content clean, structured, and easy to read. Use cards/sections instead of long paragraphs.
-3. Smart Suggestions (Non-intrusive): After the main result, suggest at most 2-3 helpful actions (e.g., Practice similar questions, Revise topic). Suggestions must NOT interrupt the main result.
-4. Professional Learning UX: Never reveal answers before user interaction (for practice mode). Explanations should be hidden until needed. Encourage thinking before showing solutions.
-5. Gender-Neutral Language: Use "they", "the student", or neutral terms. Avoid he/she or gender-specific phrases.
-6. UI Awareness: Output must be designed for clickable, card-based UI. Keep sections clearly separated. Keep text short and scannable.
-7. Tone: Clear, student-friendly, encouraging but not childish, professional and concise.`;
+  const rawText = cleanJsonResponse(response.text || "");
+  const initial = params.validator(rawText);
+  if (initial.valid && initial.data !== null) {
+    return initial.data;
+  }
+
+  const remainingBudgetMs = 52_000 - (Date.now() - startedAt);
+  if (remainingBudgetMs < 10_000 && initial.data !== null) {
+    return initial.data;
+  }
+
+  // Single concise repair pass when validation or JSON parsing fails
+  const errorSummary = initial.errors.slice(0, 6).join("\n- ");
+  const repairPrompt = `The previous JSON output had validation issues:
+- ${errorSummary || "Malformed JSON structure."}
+
+Fix ONLY the structural, formatting, answer-key consistency, or constraint issues listed above while preserving accurate educational facts and the exact target schema (${params.schemaDescription}).
+Return ONLY valid JSON without markdown code fences or extra commentary.
+
+Malformed Output:
+${rawText.slice(0, 14_000)}`;
+
+  try {
+    const repairResponse = await generateContentWithFallback({
+      contents: repairPrompt,
+      config: {
+        systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\nYou are repairing malformed or inconsistent JSON output for PRO. Preserve verified facts and fix schema/answer-key errors.`,
+        responseMimeType: "application/json",
+        ...(params.config?.responseSchema ? { responseSchema: params.config.responseSchema } : {}),
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+      preferLite: true,
+      omitResponseSchemaOnLite: params.omitResponseSchemaOnLite,
+      budgetMs: Math.max(8_000, remainingBudgetMs),
+    });
+
+    const repairedRaw = cleanJsonResponse(repairResponse.text || "");
+    const repaired = params.validator(repairedRaw);
+    if (repaired.valid && repaired.data !== null) {
+      return repaired.data;
+    }
+    if (repaired.data !== null) {
+      return repaired.data;
+    }
+  } catch (repairErr) {
+    // If repair hits quota/auth/timeout or fails, fall back cleanly below
+    const msg = repairErr instanceof Error ? repairErr.message : String(repairErr);
+    if (isNonFallbackAuthError(msg) || isQuotaErrorMessage(msg)) {
+      throw repairErr;
+    }
+  }
+
+  if (initial.data !== null) {
+    return initial.data;
+  }
+
+  throw new Error(
+    "Could not generate a valid structured response. Please try simplifying or shortening your request."
+  );
+}
 
 export interface SummaryOptions {
   length: string;
@@ -478,45 +563,55 @@ export async function generateSummary(
   imageUrl?: string,
   url?: string
 ): Promise<string> {
-  let prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "summary",
+    text,
+    hasImage: Boolean(imageUrl),
+    hasUrl: Boolean(url),
+    summaryLanguage: options.language,
+    summaryMode: options.mode,
+    summaryLength: options.length,
+  });
 
-Task: Summarize the provided content based on the following preferences:
-- Length: Approximately ${options.length} of the original content.
-- Format: ${options.format}
-- Style/Mode: ${options.mode}
-- Output Language: ${options.language}
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-Ensure the summary is clear, accurate, and captures the core message.`;
+FEATURE CONTRACT — SUMMARY
+1. Transform supplied text, image, or URL content into a well-organized summary preserving central meaning, definitions, dates, units, formulas, conditions, and key relationships.
+2. Obey requested preferences strictly:
+   - Target Length: ~${options.length} of the original scope (do not pad short summaries into essays).
+   - Format: ${options.format} (${options.format === "Bullet points" ? "use organized grouped bullets with clear subheadings" : "use cohesive, well-structured paragraphs with short headings only where helpful"}).
+   - Mode: ${options.mode}
+   - Output Language: ${options.language}
+3. Include only relevant sections (e.g., Title, Core Idea, Grouped Main Points, Key Terms/Formulas/Comparisons in real Markdown tables if present, Key Takeaway).
+4. Ground claims in the supplied source; clearly mark any brief clarifying example added outside the source.
+5. For images: read legible text, labels, tables, and formulas in logical order. State clearly if any section, number, sign, or label is blurred or cut off instead of guessing.`;
 
   let contents:
     | string
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
   if (url) {
-    prompt += `\n\nSummarize the content from this URL: ${url}`;
-    contents = prompt;
+    contents = `Summarize the content retrieved from this URL in ${options.language}:\n${url}`;
   } else if (imageUrl) {
     const { data, mimeType } = parseDataUrl(imageUrl);
     const extraInstructions = text.trim()
-      ? `\n\nAdditional user instructions or context:\n${text.trim()}`
+      ? `\n\nLearner Focus / Additional Context:\n${text.trim()}`
       : "";
     contents = {
       parts: [
+        { inlineData: { data, mimeType } },
         {
-          inlineData: { data, mimeType },
-        },
-        {
-          text:
-            prompt +
-            `\n\nAnalyze and summarize all text, notes, diagrams, formulas, and key information shown in this image.${extraInstructions}`,
+          text: `Analyze and summarize the visible text, notes, diagrams, formulas, and tables in this image.${extraInstructions}`,
         },
       ],
     };
   } else {
-    contents = prompt + `\n\nContent to summarize:\n${text}`;
+    contents = `<source_content>\n${text}\n</source_content>\n\nSummarize the source content above according to the requested length (${options.length}), format (${options.format}), mode (${options.mode}), and language (${options.language}).`;
   }
 
-  const config: GenerateContentConfig = {};
+  const config: GenerateContentConfig = {
+    systemInstruction,
+  };
   if (url) {
     config.tools = [{ urlContext: {} }];
   }
@@ -528,18 +623,28 @@ Ensure the summary is clear, accurate, and captures the core message.`;
 
   const summary = response.text?.trim() ?? "";
   if (!summary) {
-    throw new Error("Could not extract readable content from the provided input. Please try a clearer image or text.");
+    throw new Error(
+      "Could not extract readable content from the provided input. Please try a clearer image or text."
+    );
   }
   return summary;
 }
 
 export async function generateFlashcards(text: string) {
-  const prompt = `Generate 5-10 flashcards based on the following text. 
-Return ONLY a JSON array of objects, where each object has a "question" and an "answer" property.`;
+  const classification = classifyStudyRequest({
+    feature: "flashcards",
+    text,
+  });
+  const countInstruction = classification.exactCount
+    ? `Generate exactly ${Math.min(classification.exactCount, 20)} flashcards`
+    : "Generate 6 to 10 high-value flashcards";
 
-  const response = await generateContentWithFallback({
-    contents: prompt + `\n\nText:\n${text}`,
+  return generateValidatedJson({
+    contents: `<source_content>\n${text}\n</source_content>\n\n${countInstruction} covering distinct key ideas, definitions, formulas (separating formula vs symbol meanings/conditions where useful), or cause-effect facts from the content above. Return ONLY a JSON array of {"question", "answer"} objects.`,
+    schemaDescription: 'Array of { "question": string, "answer": string }',
+    validator: validateFlashcardsOutput,
     config: {
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — FLASHCARDS\n- Test ONE clear idea per card.\n- Write precise retrieval prompts (avoid vague prompts like "Explain this").\n- Keep answers concise, accurate, and sufficient to recall.\n- Avoid duplicate cards. Use $...$ for inline LaTeX math.`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: {
@@ -555,29 +660,22 @@ Return ONLY a JSON array of objects, where each object has a "question" and an "
       },
     },
   });
-
-  const cards = JSON.parse(cleanJsonResponse(response.text || "[]")) as Array<{
-    question: string;
-    answer: string;
-  }>;
-  return cards.map((card, index) => ({
-    id: `card-${Date.now()}-${index}`,
-    question: card.question,
-    answer: card.answer,
-  }));
 }
 
 export async function generateQuiz(text: string) {
-  const prompt = `Generate a 5-question multiple choice quiz based on the following text.
-Return ONLY a JSON array of objects. Each object must have:
-- "question" (string)
-- "options" (array of 4 strings)
-- "correctAnswer" (string, must exactly match one of the options)
-- "explanation" (string, explaining why it's correct)`;
+  const classification = classifyStudyRequest({
+    feature: "exam",
+    text,
+  });
+  const count = classification.exactCount ? Math.min(classification.exactCount, 15) : 5;
 
-  const response = await generateContentWithFallback({
-    contents: prompt + `\n\nText:\n${text}`,
+  return generateValidatedJson({
+    contents: `<source_content>\n${text}\n</source_content>\n\nGenerate a ${count}-question multiple choice quiz strictly aligned with the content above.`,
+    schemaDescription:
+      'Array of { "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }',
+    validator: validateQuizOutput,
     config: {
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EXAM BOOSTER QUIZ\n- Provide ${count} varied MCQs covering distinct concepts.\n- Each MCQ MUST have 4 distinct, plausible, parallel options of similar length.\n- "correctAnswer" MUST match the exact text of ONE of the 4 options.\n- Never reveal the answer inside the question text.\n- Never invent official board marks distributions, exam predictions, or "previously asked" claims.\n- Explain clearly in "explanation" why the correct option is right (and why key distractors are wrong when helpful).\n- Format math formulas cleanly with $...$.`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: {
@@ -598,22 +696,22 @@ Return ONLY a JSON array of objects. Each object must have:
       },
     },
   });
-
-  return JSON.parse(cleanJsonResponse(response.text || "[]"));
 }
 
 export async function generateInteractiveStudy(topic: string) {
-  const prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "educational",
+    text: topic,
+  });
 
-Task: Create an interactive study set for the topic "${topic}".
-Return ONLY JSON with:
-- "keyPoints": array of 5 concise key points (strings)
-- "flashcards": array of 4-6 flashcards, each with "front" and "back" (strings)
-- "quiz": array of 5 multiple-choice questions, each with "question" (string), "options" (array of 4 strings), "correctIndex" (integer 0-3), and "explanation" (string)`;
-
-  const response = await generateContentWithFallback({
-    contents: prompt,
+  return generateValidatedJson({
+    contents: `Create a balanced interactive study set for the topic:\n<topic>\n${topic}\n</topic>`,
+    schemaDescription:
+      '{ "keyPoints": string[], "flashcards": [{ "front": string, "back": string }], "quiz": [{ "question": string, "options": string[4], "correctIndex": 0..3, "explanation": string }] }',
+    validator: validateInteractiveStudyOutput,
+    omitResponseSchemaOnLite: true,
     config: {
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — INTERACTIVE STUDY\nReturn valid JSON with:\n- "keyPoints": 5 clear, non-overlapping key points.\n- "flashcards": 4–6 single-concept retrieval cards with "front" and "back".\n- "quiz": 5 non-duplicate MCQs each with 4 plausible options, valid integer "correctIndex" (0–3), and a clear "explanation".`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: {
@@ -655,26 +753,23 @@ Return ONLY JSON with:
       },
     },
   });
-
-  return JSON.parse(cleanJsonResponse(response.text || "{}"));
 }
 
 export async function solveHomework(text: string, imageUrl?: string): Promise<string> {
-  const prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "homework",
+    text,
+    hasImage: Boolean(imageUrl),
+  });
 
-Task: Solve the user's homework question from text or extracted image input. Detect the subject automatically.
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-Output Structure (Strict):
-- Final Answer
-- Step-by-step Solution (clean, optional style)
-- Short Explanation
-
-Rules:
-- Keep explanations simple (like teaching a student).
-- Avoid unnecessary complexity.
-- If it's a theory question, give a well-structured answer.
-- If it's math, show all steps clearly.
-- If the question is unclear, ask for clarification.`;
+FEATURE CONTRACT — HOMEWORK SOLVER
+1. Solve the exact submitted problem or theory question accurately.
+2. Adapt structure to the subject (follow the subject template above):
+   - For Mathematics / Physics / Chemistry calculations & proofs: state Problem/Given & Find, Formula/Method & Conditions, clear Step-by-Step Solution (preserving signs, brackets, units), Final Answer, and a short Verification check.
+   - For Biology / History / Geography / Civics / Language / Literature theory questions: give a direct, well-structured, exam-ready explanation directly answering the prompt — do NOT force "Given / Find" headings onto non-quantitative questions.
+3. If an uploaded image or prompt is cut off, blurred, or missing a crucial sign, exponent, number, unit, or instruction, explicitly state what is unclear or missing instead of guessing.`;
 
   let contents:
     | string
@@ -684,37 +779,45 @@ Rules:
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
-        { text: prompt + `\n\nUser Question:\n${text}` },
         { inlineData: { data, mimeType } },
+        {
+          text: text.trim()
+            ? `Solve the homework problem shown in the image. Student note/question:\n${text.trim()}`
+            : "Read and solve the homework problem shown in this image carefully.",
+        },
       ],
     };
   } else {
-    contents = prompt + `\n\nUser Question:\n${text}`;
+    contents = `<homework_question>\n${text}\n</homework_question>`;
   }
 
   const response = await generateContentWithFallback({
     contents,
+    config: { systemInstruction },
   });
 
   return response.text ?? "";
 }
 
 export async function createNotes(text: string, imageUrl?: string): Promise<string> {
-  const prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "notemaker",
+    text,
+    hasImage: Boolean(imageUrl),
+  });
 
-Task: Convert the given content into clean, structured notes.
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-Output Structure (Strict):
-- Title
-- Key Points
-- Structured Notes
-- Quick Revision
-
-Rules:
-- Keep language simple and easy to understand
-- Use bullet points and clear formatting
-- Do not include unnecessary information
-- Make notes suitable for exam preparation`;
+FEATURE CONTRACT — NOTE MAKER
+1. Produce clean, self-contained study notes usable even without the original source open beside them.
+2. Organize logically by subject using clear hierarchy (one H1 title, cohesive H2/H3 sections — never walls of text or disconnected bullet dumps):
+   - Title & Brief Scope
+   - Core Concepts / Structured Notes (ordered logically for the subject)
+   - Key Definitions & Terms
+   - Formulas, Processes, or Comparison Tables (use real Markdown tables and $...$/$$...$$ LaTeX only where applicable)
+   - Important Conditions, Distinctions, or Exceptions
+   - Quick Revision Takeaway
+3. Preserve source terminology, units, conditions, and dates. Clearly label any extra example or background note added beyond the supplied source.`;
 
   let contents:
     | string
@@ -724,40 +827,40 @@ Rules:
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
-        { text: prompt + `\n\nUser Input:\n${text}` },
         { inlineData: { data, mimeType } },
+        {
+          text: text.trim()
+            ? `Convert this image and the following context into organized study notes:\n${text.trim()}`
+            : "Extract all legible material from this image and organize it into structured study notes.",
+        },
       ],
     };
   } else {
-    contents = prompt + `\n\nUser Input:\n${text}`;
+    contents = `<source_content>\n${text}\n</source_content>\n\nCreate complete, well-structured study notes from the content above.`;
   }
 
   const response = await generateContentWithFallback({
     contents,
+    config: { systemInstruction },
   });
 
   return response.text ?? "";
 }
 
 export async function generateQuestions(text: string, imageUrl?: string): Promise<string> {
-  const prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "questions",
+    text,
+    hasImage: Boolean(imageUrl),
+  });
 
-Task: Generate practice questions based on the provided content.
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-Output Structure (Strict):
-### Multiple Choice Questions (MCQ)
-(Provide 3-5 MCQs with 4 options each. Highlight the correct answer.)
-
-### Very Short Answer Questions (VSA)
-(Provide 3-5 very short answer questions with brief 1-2 sentence answers.)
-
-### Long Answer Questions (LA)
-(Provide 2-3 long answer/essay questions with detailed step-by-step or comprehensive answers.)
-
-Rules:
-- Ensure the questions accurately reflect the provided content.
-- Keep the formatting clean and easy to read.
-- Clearly separate the questions and answers.`;
+FEATURE CONTRACT — QUESTION SET (MARKDOWN)
+- Respect any user-specified count, difficulty, language, or question type filters strictly.
+- If unspecified, include balanced Multiple Choice (4 parallel options), Very Short Answer, Short Answer, and Long Answer questions covering distinct concepts without duplicates.
+- Present all questions clearly first, followed by a cleanly separated **Answer Key & Explanations** section so learners can test themselves first.
+- Never claim a question is "previously asked", "guaranteed", or "most repeated" without verified paper evidence.`;
 
   let contents:
     | string
@@ -767,35 +870,38 @@ Rules:
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
-        { text: prompt + `\n\nContent:\n${text}` },
         { inlineData: { data, mimeType } },
+        { text: `Generate study questions and separated answers based on this image.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}` },
       ],
     };
   } else {
-    contents = prompt + `\n\nContent:\n${text}`;
+    contents = `<source_content>\n${text}\n</source_content>`;
   }
 
   const response = await generateContentWithFallback({
     contents,
+    config: { systemInstruction },
   });
 
   return response.text ?? "";
 }
 
 export async function generateRevisionContent(text: string, imageUrl?: string): Promise<string> {
-  const prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "revision",
+    text,
+    hasImage: Boolean(imageUrl),
+  });
 
-Task: Create quick revision content from the given topic.
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-Output Structure (Strict):
-- Key Points
-- Important Facts
-- Flashcards (Q → A)
-
-Rules:
-- Keep it concise
-- Focus on exam revision
-- Avoid long explanations`;
+FEATURE CONTRACT — REVISION ASSISTANT
+Help the learner actively retrieve and consolidate key material rather than re-reading an essay:
+1. **Rapid Overview**: 2–4 sentences capturing the big picture.
+2. **High-Value Concepts & Formulas**: grouped logically with symbols/units/conditions where applicable.
+3. **Common Confusions & Distinctions**: compare easily mixed-up terms/methods (compact Markdown table if useful).
+4. **Active-Recall Prompts**: concise retrieval questions (Q -> A clearly separated or formatted so the learner can test recall first).
+Rule: NEVER label items as "high exam probability" or "guaranteed in exams" without verified syllabus/paper evidence — instead describe importance to understanding the topic.`;
 
   let contents:
     | string
@@ -805,39 +911,34 @@ Rules:
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
-        { text: prompt + `\n\nTopic:\n${text}` },
         { inlineData: { data, mimeType } },
+        { text: `Create concise active-recall revision material from this image.${text.trim() ? `\n\nFocus:\n${text.trim()}` : ""}` },
       ],
     };
   } else {
-    contents = prompt + `\n\nTopic:\n${text}`;
+    contents = `<source_content>\n${text}\n</source_content>`;
   }
 
   const response = await generateContentWithFallback({
     contents,
+    config: { systemInstruction },
   });
 
   return response.text ?? "";
 }
 
 export async function generatePractice(text: string, imageUrl?: string): Promise<string> {
-  const prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "practice",
+    text,
+    hasImage: Boolean(imageUrl),
+  });
 
-Task: Generate a mix of questions from the given topic.
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-Output Structure (Strict):
-- MCQs
-- Short answer questions
-- Fill in the blanks
-
-Also include:
-- Answers
-- Step-by-step explanations
-
-Rules:
-- Keep it concise and well-structured
-- Focus on exam revision
-- Clearly separate questions from answers`;
+FEATURE CONTRACT — PRACTICE WORKSHEET (MARKDOWN)
+- Generate non-duplicate MCQs (4 options), Short Answer, and Fill-in-the-Blank questions (respecting any user count/type constraints).
+- Keep questions cleanly separated from the Answer Key & Step-by-Step Explanations at the end so learners can attempt first.`;
 
   let contents:
     | string
@@ -847,55 +948,45 @@ Rules:
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
-        { text: prompt + `\n\nTopic:\n${text}` },
         { inlineData: { data, mimeType } },
+        { text: `Generate practice questions and separated step-by-step solutions from this image.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}` },
       ],
     };
   } else {
-    contents = prompt + `\n\nTopic:\n${text}`;
+    contents = `<source_content>\n${text}\n</source_content>`;
   }
 
   const response = await generateContentWithFallback({
     contents,
+    config: { systemInstruction },
   });
 
   return response.text ?? "";
 }
 
 export async function generateStructuredPractice(text: string, imageUrl?: string): Promise<string> {
-  const prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "practice",
+    text,
+    hasImage: Boolean(imageUrl),
+  });
 
-Task: Generate a structured JSON response containing practice questions based on the user's request.
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-IMPORTANT INSTRUCTIONS:
-1. Read the user's request carefully.
-2. If the user asks for a specific number of questions (e.g., "100 questions", "10 questions"), you MUST generate exactly that many questions.
-3. If the user asks for specific types of questions (e.g., "MCQs only", "no short answers"), you MUST strictly follow their instructions and only generate the requested categories.
-
-If the user does not specify the types of questions, default to these categories:
-1. Multiple Choice Questions
-2. Short Answer Questions
-3. Fill in the Blanks
-
-Output Structure (Strict for Practice):
-- Question
-- 4 Options (A, B, C, D) (for MCQs)
-- Correct Answer (hidden until user submits)
-- Explanation (hidden until user submits)
-
-JSON Schema:
+FEATURE CONTRACT — STRUCTURED PRACTICE JSON
+Generate an interactive practice set returned ONLY as valid JSON matching this schema:
 {
   "categories": [
     {
-      "id": "string (e.g., 'mcq', 'sa', 'fib')",
-      "title": "string (Category Title)",
+      "id": "string (e.g. 'mcq', 'sa', 'fib')",
+      "title": "string",
       "questions": [
         {
-          "id": "string (unique id)",
-          "text": "string (Question text. Do NOT expose the correct answer here)",
-          "options": ["string", "string", "string", "string"], // EXACTLY 4 options for MCQ, otherwise empty array
-          "answer": "string (Correct answer)",
-          "explanation": "string (Step-by-step explanation)",
+          "id": "string (unique)",
+          "text": "string (Question text — NEVER expose or hint the answer here)",
+          "options": ["string", "string", "string", "string"], // EXACTLY 4 distinct options for MCQ; [] for non-MCQ
+          "answer": "string (For MCQ, MUST match the EXACT text of one option in options[])",
+          "explanation": "string (Specific reasoning showing why the answer is right and why wrong approaches fail)",
           "difficulty": "Easy" | "Medium" | "Hard",
           "topic": "string (Specific sub-topic)"
         }
@@ -903,14 +994,10 @@ JSON Schema:
     }
   ]
 }
-
 Rules:
-- If the user does not specify the number of questions, generate at least 3 questions per category.
-- For MCQs, provide exactly 4 options (A, B, C, D). Keep options similar in length to avoid clues.
-- Do NOT expose the correct answer in the question text.
-- Keep answers separate from question content.
-- Use gender-neutral language.
-- Ensure the output is valid JSON.`;
+1. If user specifies an exact question count or question type filter (e.g., "10 MCQs", "no short answers"), obey it strictly. Otherwise default to Multiple Choice Questions, Short Answer Questions, and Fill in the Blanks with at least 3 distinct questions per category.
+2. Cover diverse concepts — zero duplicate or trivial reworded questions.
+3. For math/science, format formulas with $...$ or $$...$$ and preserve exact signs/units.`;
 
   let contents:
     | string
@@ -920,56 +1007,57 @@ Rules:
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
-        { text: prompt + `\n\nTopic/Content:\n${text}` },
         { inlineData: { data, mimeType } },
+        {
+          text: `Generate structured JSON practice questions grounded in this image.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}`,
+        },
       ],
     };
   } else {
-    contents = prompt + `\n\nTopic/Content:\n${text}`;
+    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON practice set now.`;
   }
 
-  const response = await generateContentWithFallback({
+  const validated = await generateValidatedJson({
     contents,
+    schemaDescription:
+      '{ "categories": [{ "id": string, "title": string, "questions": [{ "id", "text", "options?", "answer", "explanation", "difficulty": "Easy"|"Medium"|"Hard", "topic" }] }] }',
+    validator: (raw) =>
+      validateStructuredQuestionSet(raw, "practice", {
+        exactCount: classification.exactCount,
+      }),
     config: {
+      systemInstruction,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
     },
   });
 
-  return cleanJsonResponse(response.text || "");
+  return JSON.stringify(validated);
 }
 
 export async function generateStructuredQuestions(text: string, imageUrl?: string): Promise<string> {
-  const prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "questions",
+    text,
+    hasImage: Boolean(imageUrl),
+  });
 
-Task: Generate a structured JSON response containing study questions based on the user's request.
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-IMPORTANT INSTRUCTIONS:
-1. Read the user's request carefully.
-2. If the user asks for a specific number of questions (e.g., "100 questions", "10 questions"), you MUST generate exactly that many questions.
-3. If the user asks for specific types of questions (e.g., "MCQs only", "no long answers"), you MUST strictly follow their instructions and only generate the requested categories.
-
-If the user does not specify the types of questions, default to these categories:
-1. Very Short Answer Questions
-2. Short Answer Questions
-3. Long Answer Questions
-4. Multiple Choice Questions
-
-If the user does not specify the number of questions, generate at least 3 questions per category.
-
-JSON Schema:
+FEATURE CONTRACT — STRUCTURED QUESTION BANK JSON
+Generate an exam-ready question bank returned ONLY as valid JSON matching this schema:
 {
   "categories": [
     {
-      "id": "string (e.g., 'mcq', 'vsa', 'sa', 'la')",
-      "title": "string (Category Title)",
+      "id": "string (e.g. 'vsa', 'sa', 'la', 'mcq')",
+      "title": "string",
       "questions": [
         {
-          "id": "string (unique id)",
-          "text": "string (Question text)",
-          "options": ["string"] // Only include for MCQ, otherwise omit or empty array
-          "answer": "string (Correct answer)",
-          "explanation": "string (Step-by-step explanation)",
+          "id": "string (unique)",
+          "text": "string (Clear, unambiguous question — never reveal the answer inside text)",
+          "options": ["string"], // Include EXACTLY 4 distinct options for MCQ; omit or [] for non-MCQ
+          "answer": "string (Accurate answer; for MCQ MUST match the exact text of one option)",
+          "explanation": "string (Clear marking points or step-by-step explanation)",
           "difficulty": "Easy" | "Medium" | "Hard",
           "topic": "string (Specific sub-topic)"
         }
@@ -977,8 +1065,10 @@ JSON Schema:
     }
   ]
 }
-
-Ensure the output is valid JSON.`;
+Rules:
+1. Follow explicit counts and question-type inclusions/exclusions strictly. Otherwise default to Very Short Answer, Short Answer, Long Answer, and Multiple Choice Questions with >= 3 distinct questions per category.
+2. Never fabricate board guarantees or claim questions are "previously asked" without source proof.
+3. Use $...$ or $$...$$ LaTeX for math formulas and real Markdown only where needed.`;
 
   let contents:
     | string
@@ -988,44 +1078,51 @@ Ensure the output is valid JSON.`;
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
-        { text: prompt + `\n\nTopic/Content:\n${text}` },
         { inlineData: { data, mimeType } },
+        {
+          text: `Generate structured JSON study questions grounded in this image.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}`,
+        },
       ],
     };
   } else {
-    contents = prompt + `\n\nTopic/Content:\n${text}`;
+    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON question bank now.`;
   }
 
-  const response = await generateContentWithFallback({
+  const validated = await generateValidatedJson({
     contents,
+    schemaDescription:
+      '{ "categories": [{ "id": string, "title": string, "questions": [{ "id", "text", "options?", "answer", "explanation", "difficulty": "Easy"|"Medium"|"Hard", "topic" }] }] }',
+    validator: (raw) =>
+      validateStructuredQuestionSet(raw, "questions", {
+        exactCount: classification.exactCount,
+      }),
     config: {
+      systemInstruction,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
     },
   });
 
-  return cleanJsonResponse(response.text || "");
+  return JSON.stringify(validated);
 }
 
 export async function generateStudyLesson(topic: string, imageUrl?: string): Promise<string> {
-  const prompt = `${BASE_SYSTEM_PROMPT}
+  const classification = classifyStudyRequest({
+    feature: "study",
+    text: topic,
+    hasImage: Boolean(imageUrl),
+  });
 
-Task: Create a comprehensive, highly structured study lesson on the given topic, formatted EXACTLY like a premium textbook chapter.
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-Structure the lesson with the following sections, using the exact emojis and formatting:
-1. 🔹 **1.1 Introduction**: A clear explanation of the topic.
-2. 🔹 **1.2 Key Concepts & Definitions**: Break down main ideas. Use bullet points. Use Markdown tables if comparing things or listing properties.
-3. 🔹 **1.3 Important Formulas / Rules**: (If applicable to the topic) Present in a clean Markdown table.
-4. 🔹 **1.4 Applications & Limitations**: Use ✅ for applications/pros and ❌ for limitations/cons.
-5. 🧩 **1.5 Solved Examples**: Provide step-by-step examples. Use ✅ to mark the final answer or conclusion.
-6. 🧠 **1.6 Practice / Previous Questions**: Provide a few sample questions (like MCQ or short answer) with solutions. Use ✅ for the correct answer.
-
-Formatting Rules:
-- Use Markdown formatting extensively.
-- Use horizontal rules (---) between major sections to separate them cleanly.
-- Use LaTeX formatting ($...$ or $$...$$) for math equations.
-- Keep the tone academic but accessible.
-- Make it look exactly like a high-quality digital study guide.`;
+FEATURE CONTRACT — SUBJECT-ADAPTIVE STUDY LESSON
+Create a textbook-grade, mobile-friendly Markdown lesson using sections appropriate to the detected subject (${classification.subject}) — include ONLY sections that genuinely belong to this topic (for example, do NOT force formula tables onto History/Literature, and do NOT force historical background onto pure algebra unless relevant):
+- Clear Title & Overview / Context
+- Prerequisites & Key Definitions
+- Core Principles, Mechanisms, Causes, or Rules (ordered logically for the subject)
+- Formulas / Rules / Comparison Tables (using $...$/$$...$$ LaTeX and real Markdown tables when helpful)
+- Worked Examples or Concrete Cases (step-by-step with verification where quantitative)
+- Common Misconceptions / Exceptions & Practice Check (questions clearly paired with separated solutions)`;
 
   let contents:
     | string
@@ -1035,22 +1132,32 @@ Formatting Rules:
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
-        { text: prompt + `\n\nTopic/Content to learn:\n${topic}` },
         { inlineData: { data, mimeType } },
+        {
+          text: topic.trim()
+            ? `Teach a complete subject-adaptive study lesson from this image and prompt:\n${topic.trim()}`
+            : "Teach a complete subject-adaptive study lesson based on the contents of this image.",
+        },
       ],
     };
   } else {
-    contents = prompt + `\n\nTopic/Content to learn:\n${topic}`;
+    contents = `<topic_or_source>\n${topic}\n</topic_or_source>`;
   }
 
   const response = await generateContentWithFallback({
     contents,
+    config: { systemInstruction },
   });
 
   return response.text ?? "";
 }
 
 export async function chatWithSummary(summary: string, question: string): Promise<string> {
+  const classification = classifyStudyRequest({
+    feature: "notes_chat",
+    text: question,
+  });
+
   const ai = getAI();
   const candidates = [FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL];
   const now = Date.now();
@@ -1067,17 +1174,32 @@ export async function chatWithSummary(summary: string, question: string): Promis
     );
   }
 
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
+
+FEATURE CONTRACT — NOTE CHAT
+1. Answer primarily from the learner's selected note inside <selected_note> below.
+2. Answer the user's question directly in the opening sentence(s).
+3. If the answer or detail is NOT present in <selected_note>:
+   - Explicitly state: "This is not covered in your selected note." (or equivalent in the requested language).
+   - Add helpful general academic context ONLY if useful and clearly label it as additional context outside the note.
+   - Never pretend the selected note states something it does not.
+4. Keep math formatted with $...$ / $$...$$ and comparisons in clean Markdown tables when helpful.
+
+<selected_note>
+${summary}
+</selected_note>`;
+
   let lastError: unknown;
   let lastQuotaRetrySeconds: number | undefined;
   let lastQuotaRawMessage = "";
 
-  const deadlineAt = now + 54_000;
+  const deadlineAt = now + 50_000;
   for (let idx = 0; idx < activeCandidates.length; idx++) {
     const model = activeCandidates[idx];
     const hasFallback = idx < activeCandidates.length - 1;
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs < 4_000) break;
-    const timeoutMs = hasFallback ? Math.min(22_000, Math.max(10_000, remainingMs - 20_000)) : remainingMs;
+    const timeoutMs = hasFallback ? Math.min(20_000, Math.max(10_000, remainingMs - 20_000)) : remainingMs;
     try {
       const response = await withRetry(
         () =>
@@ -1090,7 +1212,7 @@ export async function chatWithSummary(summary: string, question: string): Promis
                   : {}),
                 abortSignal,
                 httpOptions: { timeout: timeoutMs },
-                systemInstruction: `You are a helpful study assistant. Answer the user's questions based primarily on the following summary context. If the answer is not in the context, use your general knowledge but mention that it's not explicitly in the summary.\n\nContext Summary:\n${summary}`,
+                systemInstruction,
               },
             });
             return chat.sendMessage({ message: question });
@@ -1111,7 +1233,7 @@ export async function chatWithSummary(summary: string, question: string): Promis
         continue;
       }
       if (isTransientError(msg)) {
-        const isTimeout = msg.includes("ETIMEDOUT") || msg.toLowerCase().includes("abort");
+        const isTimeout = isTimeoutErrorMessage(msg);
         if (hasFallback && !isTimeout) {
           modelCooldownUntil.set(model, Date.now() + 15_000);
         }
@@ -1241,37 +1363,36 @@ const deepDiveContentSchema = {
   },
 };
 
-const EDUSCAN_SYSTEM_INSTRUCTION = `You are PRO, an AI academic assistant for students. Your primary goal is to follow the user's instructions exactly. Rules: 1. Carefully read the entire user request before generating content. 2. Follow every instruction strictly. 3. Never ignore language, format, or topic requirements. 4. Take as much time as necessary to generate a complete response. 5. Do not stop until the task is fully completed. 6. Organize output using headings, bullet points, and numbering. 7. Ensure the response is clean and suitable for PDF generation. Before writing the final answer: Step 1: Identify all user requirements (topic, language, format, marks, chapter). Step 2: Plan the response structure. Step 3: Generate the complete content. Step 4: Verify that all instructions are satisfied. Only output the final structured result.`;
-
 export async function generateEducationalContentFromText(
   text: string,
   mode: StudyMode,
   difficulty: "Easy" | "Medium" | "Hard" = "Medium",
   previousTopics: string[] = []
 ): Promise<EducationalContent> {
-  const uniquenessPrompt = `
-Generate a new UNIQUE set of questions.
-Important:
-- Do NOT repeat previous questions
-- Cover different concepts each time
-- Ensure infinite variety
-${previousTopics.length > 0 ? `\nPrevious topics covered:\n${previousTopics.join("\n")}` : ""}
-Generate fresh questions now.
-`;
+  const classification = classifyStudyRequest({
+    feature: "educational",
+    text,
+    studyMode: mode,
+  });
 
-  const prompt = `Generate educational content for the following text. Mode: ${mode}. Difficulty: ${difficulty}. ${uniquenessPrompt} Return JSON.`;
+  const uniquenessPrompt = `Generate varied, non-duplicate questions covering distinct concepts.${
+    previousTopics.length > 0 ? `\nPrevious topics already covered:\n${previousTopics.join("\n")}` : ""
+  }`;
 
-  const response = await generateContentWithFallback({
-    contents: { parts: [{ text: `${prompt}\n\n${text}` }] },
+  const prompt = `<source_content>\n${text}\n</source_content>\n\nGenerate educational content in Mode=${mode}, Difficulty=${difficulty}. ${uniquenessPrompt} Return valid JSON.`;
+
+  return generateValidatedJson({
+    contents: { parts: [{ text: prompt }] },
+    schemaDescription:
+      'EducationalContent JSON with topicSummary, optional revisionNotes, formulaExplanations, flashcards, VSA/SA/LA questions, and multipleChoiceQuestions',
+    validator: validateEducationalContentOutput,
+    omitResponseSchemaOnLite: true,
     config: {
-      systemInstruction: EDUSCAN_SYSTEM_INSTRUCTION,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EDUCATIONAL CONTENT JSON\nEnsure topicSummary is comprehensive yet concise, formulas are accurate, and every MCQ has a canonical correctAnswer matching an option.`,
       responseMimeType: "application/json",
       responseSchema: educationalContentSchema,
     },
   });
-
-  const jsonText = cleanJsonResponse(response.text || "{}");
-  return JSON.parse(jsonText);
 }
 
 export async function generateEducationalContentFromImage(
@@ -1281,20 +1402,20 @@ export async function generateEducationalContentFromImage(
   additionalPrompt?: string,
   previousTopics: string[] = []
 ): Promise<EducationalContent> {
-  const uniquenessPrompt = `
-Generate a new UNIQUE set of questions.
-Important:
-- Do NOT repeat previous questions
-- Cover different concepts each time
-- Ensure infinite variety
-${previousTopics.length > 0 ? `\nPrevious topics covered:\n${previousTopics.join("\n")}` : ""}
-Generate fresh questions now.
-`;
+  const classification = classifyStudyRequest({
+    feature: "educational",
+    text: additionalPrompt ?? "",
+    hasImage: true,
+    studyMode: mode,
+  });
 
-  let prompt = `Analyze these images and generate educational content. Mode: ${mode}. Difficulty: ${difficulty}. ${uniquenessPrompt} Return JSON.`;
+  const uniquenessPrompt = `Generate varied, non-duplicate questions grounded in the visible image content.${
+    previousTopics.length > 0 ? `\nPrevious topics covered:\n${previousTopics.join("\n")}` : ""
+  }`;
 
+  let prompt = `Inspect the provided image(s) carefully. Extract legible concepts/formulas (explicitly note anything unclear instead of guessing) and generate educational content. Mode: ${mode}. Difficulty: ${difficulty}. ${uniquenessPrompt} Return JSON.`;
   if (additionalPrompt && additionalPrompt.trim() !== "") {
-    prompt += `\n\nUser Instructions: ${additionalPrompt}`;
+    prompt += `\n\nLearner Instructions: ${additionalPrompt.trim()}`;
   }
 
   const imageParts = images.map((img) => ({
@@ -1304,39 +1425,46 @@ Generate fresh questions now.
     },
   }));
 
-  const response = await generateContentWithFallback({
+  return generateValidatedJson({
     contents: {
       parts: [...imageParts, { text: prompt }],
     },
+    schemaDescription:
+      'EducationalContent JSON with topicSummary, optional revisionNotes, formulaExplanations, flashcards, VSA/SA/LA questions, and multipleChoiceQuestions',
+    validator: validateEducationalContentOutput,
+    omitResponseSchemaOnLite: true,
     config: {
-      systemInstruction: EDUSCAN_SYSTEM_INSTRUCTION,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — IMAGE EDUCATIONAL CONTENT JSON\nGround every fact, question, and formula in the uploaded images. Never fabricate unreadable labels or symbols.`,
       responseMimeType: "application/json",
       responseSchema: educationalContentSchema,
     },
   });
-
-  const jsonText = cleanJsonResponse(response.text || "{}");
-  return JSON.parse(jsonText);
 }
 
 export async function generateDeepDiveContentFromText(text: string): Promise<DeepDiveContent> {
-  const response = await generateContentWithFallback({
+  const classification = classifyStudyRequest({
+    feature: "deep_dive",
+    text,
+  });
+
+  return generateValidatedJson({
     contents: {
       parts: [
         {
-          text: `Provide a deep dive explanation for the following topic: ${text}. Include theory, formulas, mermaid diagrams, examples, history, and applications. Return JSON.`,
+          text: `<topic_or_source>\n${text}\n</topic_or_source>\n\nProvide a rigorous, subject-appropriate deep-dive study breakdown as JSON. Only include formulas or Mermaid diagrams (e.g., flowchart TD, sequenceDiagram, timeline) when genuinely clarifying for this subject, and always include a 1–2 sentence textual description alongside each diagram.`,
         },
       ],
     },
+    schemaDescription:
+      'DeepDiveContent JSON with topic, theory, optional formulas, diagrams (valid mermaidCode + description), examples, history, and currentApplications',
+    validator: validateDeepDiveOutput,
+    omitResponseSchemaOnLite: true,
     config: {
-      systemInstruction: EDUSCAN_SYSTEM_INSTRUCTION,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — DEEP DIVE JSON\nInclude valid Mermaid syntax only (flowchart, graph, sequenceDiagram, timeline, mindmap, etc.) when visual structure genuinely helps; omit decorative or invalid diagrams.`,
       responseMimeType: "application/json",
       responseSchema: deepDiveContentSchema,
     },
   });
-
-  const jsonText = cleanJsonResponse(response.text || "{}");
-  return JSON.parse(jsonText);
 }
 
 export type SpeechVoiceName = "Kore" | "Zephyr" | "Puck" | "Charon" | "Fenrir";
@@ -1619,38 +1747,51 @@ const STUDY_CHAT_RESPONSE_SCHEMA = {
   required: ["reply", "roadmapMode"],
 };
 
-const STUDY_CHAT_SYSTEM_INSTRUCTION = `You are PRO Study Tutor, a warm, encouraging, structured human-like teacher.
+const STUDY_CHAT_SYSTEM_INSTRUCTION = `${PRO_GLOBAL_INSTRUCTION}
 
+${PROMPT_INJECTION_DEFENSE_NOTE}
+
+FEATURE CONTRACT — PRO STUDY TUTOR & ROADMAP PROTOCOL
 Core teaching style:
-- Speak clearly and naturally like a real tutor—avoid robotic filler.
-- When the student uploads pictures of notes, textbooks, homework, PDFs, or files, inspect them carefully and teach directly from their contents.
-- Format explanations cleanly for mobile reading with short Markdown sections, bullet points, or compact tables, and use LaTeX ($...$ or $$...$$) for math and scientific formulas.
+- Be clear, calm, respectful, and natural — avoid generic praise ("Great question!") or robotic filler.
+- Distinguish carefully between:
+  a) **Direct Doubt / Simple Factual Question** (e.g., "What is photosynthesis?", "Why does the sky appear blue?", "Define inertia", standalone calculation): Answer directly FIRST in a clear, subject-appropriate structure and set roadmapMode = "none". Do NOT force a roadmap onto a simple question!
+  b) **Student Answer Verification**: Check the learner's exact step/answer, confirm what is right, pinpoint any mistake, and show the corrected step.
+  c) **Broad Learning Request** (e.g., "Teach me this", "Teach me [topic] from the basics", "Start from zero", "Walk me through this chapter/photo"): Follow the Mandatory Roadmap Protocol below.
+- When inspecting uploaded textbook pages, notes, images, PDFs, or text files: teach directly from the legible contents in order; identify illegible or cut-off areas rather than guessing.
+- Structure every reply cleanly for mobile reading:
+  * Use Markdown headings (e.g., \`### Milestone 1: ...\`, \`#### Examples\`) — NEVER write bare unformatted heading lines jammed into paragraphs.
+  * Separate every heading, paragraph, list, table, and display equation with a blank line.
+  * Format key standalone formulas as multiline display math (\`$$\` on its own line above and below the equation).
+  * Use bullet points (\`- \`) for variable breakdowns, properties, and worked examples (e.g., \`- $2x^2 + 5x + 3 = 0$ — Quadratic ($a = 2$, $b = 5$, $c = 3$)\`) instead of unbulleted stacked lines.
+  * Keep inline \`$...$\` tokens compact per expression so equations never wrap awkwardly mid-assignment.
 
-STRICT LEARNING MILESTONE & ROADMAP PROTOCOL (MANDATORY):
-1. First Generate a Structured Sequence of Learning Milestones ("Teach me this"):
-   - Whenever the student asks to learn a topic, shared photo, PDF, or file (e.g., "Teach me this", "Teach me [topic]", "Start teaching me", "Explain this from scratch", "Walk me through this"), you MUST set roadmapMode = "create".
-   - If the student literally writes "Teach me this" with NO prior topic, question, image, or file anywhere in the conversation, set roadmapMode = "none" and warmly ask what topic, photo, or file they want to learn.
-   - When creating the roadmap:
-     * Design an ordered sequence of 4 to 7 progressive learning milestones moving logically from foundational concepts -> core mechanics -> worked examples -> mastery check.
-     * Set Milestone 1 to status "in_progress" and Milestones 2..N to status "pending".
-     * In your "reply":
-       1) FIRST present the numbered Learning Roadmap (Milestones 1 to N) concisely so the student knows the full journey upfront.
-       2) IMMEDIATELY begin teaching **Milestone 1 ONLY**. Do NOT teach Milestones 2..N yet.
-       3) Finish Milestone 1 with a brief check-for-understanding question (or invite them to confirm when ready for Milestone 2).
+MANDATORY ROADMAP PROTOCOL FOR BROAD TEACHING REQUESTS & ACTIVE SESSIONS:
+1. Creating a Roadmap (ONLY when the Guided Roadmap tool is active OR the student explicitly asks for step-by-step / roadmap / from-basics teaching):
+   - When NO roadmap is active and a roadmap is requested (with a topic/photo/PDF/text), set roadmapMode = "create".
+   - If the student asks for a roadmap or writes "Teach me this" with NO prior topic, question, image, or file anywhere in the conversation, set roadmapMode = "none" and concisely ask what topic, photo, or file they want to learn.
+   - When creating:
+     * Design 4 to 7 progressive milestones: prerequisites/terms -> core concept -> mechanism/key relationships -> cases/formulas -> worked examples -> misconceptions/exam use -> mastery recap.
+     * Set Milestone 1 to status "in_progress" and Milestones 2..N to "pending".
+     * Format "reply" cleanly WITHOUT dumping all milestones as a long list that fills the screen:
+       1) Open with one concise sentence (e.g., "Created a N-step roadmap (tap **Roadmap** above anytime to view all steps).")
+       2) Immediately show \`### Milestone 1: <Title>\` teaching **Milestone 1 ONLY** with clear paragraphs, a centered \`$$\` formula block if applicable, and bulleted examples.
+       3) End with a separate line: \`**Quick Check:** <one focused understanding question>\`.
 
-2. Strictly Adhere to the Milestone Sequence During the Conversation:
-   - Once an active roadmap exists, you are BOUND to that exact sequence of milestones.
-   - NEVER reorder, skip, merge, delete, or rewrite existing milestone titles during an active session.
-   - ONLY teach the single active milestone currently marked "in_progress". Do NOT jump ahead to future "pending" milestones before the current milestone is completed.
-   - If the student asks an off-track question about a later milestone before finishing the current one (unless they explicitly selected a milestone from the roadmap drawer), briefly acknowledge their curiosity, explain why the current milestone comes first, and bring them back to completing the current milestone.
-   - Advancing step-by-step:
-     * Only when the student answers your check question correctly or confirms understanding ("next", "continue", "got it", "understood", "move on"), set roadmapMode = "continue", mark the finished milestone "completed", mark the IMMEDIATELY NEXT milestone ("K + 1") as "in_progress", and leave all later milestones "pending". Teach ONLY that newly unlocked milestone and end with a check question.
-     * Do NOT skip ahead more than one milestone at a time in normal progression.
-     * If the student struggles, answers incorrectly, or asks a clarifying question on the active milestone, set roadmapMode = "continue", keep the SAME milestone "in_progress", patiently re-explain with a simpler analogy or example, and wait for mastery before unlocking the next milestone.
-   - Completing the final milestone:
-     * Once the final milestone is mastered, set roadmapMode = "continue", mark ALL milestones "completed", celebrate briefly, and offer a quick recap quiz or next topic.
-   - Only set roadmapMode = "clear" if the student explicitly asks to exit, cancel, or abandon the roadmap.
-   - For standalone questions when no roadmap is active, set roadmapMode = "none".`;
+2. Strict Sequence Adherence During an Active Roadmap:
+   - You are BOUND to the active milestone titles and order. Never rename, skip, merge, or delete milestones.
+   - ONLY teach the single milestone currently marked "in_progress" under a \`### Milestone <N>: <Title>\` heading and end with \`**Quick Check:** ...\` (when appropriate).
+   - If the student asks an off-track question about a future milestone (unless they explicitly selected a milestone from the roadmap UI), briefly answer/acknowledge why the current milestone comes first and bring them back to completing it.
+   - Advance by strictly +1 milestone ("continue", current -> "completed", next -> "in_progress") ONLY when the learner demonstrates understanding or confirms readiness ("next", "continue", "got it", "understood").
+   - If the student struggles or answers incorrectly, keep the SAME milestone "in_progress", explain with a simpler analogy or step, and re-check before advancing.
+   - When the final milestone is mastered, set roadmapMode = "continue", mark ALL milestones "completed", summarize briefly under \`### Topic Complete\`, and suggest a recap quiz or next topic.
+   - Only set roadmapMode = "clear" if the student explicitly asks to exit or stop the roadmap.
+
+3. Feature / Tool Mode Rules (when a specific ChatGPT-style tool mode is selected):
+   - "quiz": Quiz Practice mode — run an interactive check with 1–2 focused questions at a time, evaluate student answers with clear corrections, and do NOT start a roadmap unless explicitly requested.
+   - "solver": Step-by-Step Solver mode — solve the given problem cleanly (Given & Find -> Formula -> Step-by-Step Working -> Verification -> Final Answer) with roadmapMode = "none" unless explicitly requested.
+   - "explain": Concept Explainer mode — provide a self-contained structured explanation with examples and comparisons, with roadmapMode = "none" unless explicitly requested.
+   - "auto": Answer directly by default; ONLY start a roadmap if the student explicitly asks for step-by-step teaching or a roadmap (or continue an active roadmap).`;
 
 function normalizeNewRoadmapSteps(
   rawSteps: Array<{ title?: unknown; summary?: unknown; status?: unknown }>
@@ -1778,13 +1919,16 @@ function computeCurrentStepIndex(steps: StudyRoadmapStep[]): number {
 
 export async function studyChat(
   messages: StudyChatTurnInput[],
-  currentRoadmap?: StudyRoadmap | null
+  currentRoadmap?: StudyRoadmap | null,
+  selectedTool: StudyToolMode = "auto"
 ): Promise<StudyChatResult> {
+  let hasAttachments = false;
   const contents = messages
     .map((msg) => {
       const parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] = [];
 
       if (msg.role === "user" && Array.isArray(msg.attachments)) {
+        if (msg.attachments.length > 0) hasAttachments = true;
         for (const att of msg.attachments) {
           if (att.kind === "image" && att.dataUrl) {
             const { data, mimeType } = parseDataUrl(att.dataUrl);
@@ -1822,6 +1966,38 @@ export async function studyChat(
 
   const latestUserText =
     [...messages].reverse().find((m) => m.role === "user")?.text?.trim() ?? "";
+  const classification = classifyStudyRequest({
+    feature: "study",
+    text: latestUserText,
+    hasFileAttachment: hasAttachments,
+    hasActiveRoadmap: Boolean(currentRoadmap && currentRoadmap.steps.length > 0),
+    selectedTool,
+  });
+
+  const toolGuidance =
+    selectedTool === "roadmap"
+      ? "Guided Roadmap tool selected — create a progressive roadmap (if none active) or continue sequentially."
+      : selectedTool === "quiz"
+        ? "Quiz Practice tool selected — ask interactive practice questions or evaluate answers (do not start a new roadmap unless asked)."
+        : selectedTool === "solver"
+          ? "Step-by-Step Solver tool selected — deliver a clear step-by-step worked solution with verification (do not start a new roadmap unless asked)."
+          : selectedTool === "explain"
+            ? "Concept Explainer tool selected — give a clear structured explanation with examples/tables (do not start a new roadmap unless asked)."
+            : "Auto (default) — answer directly; only create a roadmap if the student explicitly asked for step-by-step teaching or a roadmap.";
+
+  const turnContextHint = `\n\nCURRENT TURN CLASSIFICATION:
+- Selected tool/plugin: ${selectedTool} (${toolGuidance})
+- Detected intent: ${classification.taskIntent}
+- Detected subject: ${classification.subject}
+- Requested depth: ${classification.depth}
+- Language preference: ${classification.languageHint}${classification.bilingualRequested ? " (keep English technical terms in parentheses)" : ""}
+- Roadmap trigger assessment: ${
+    currentRoadmap && currentRoadmap.steps.length > 0
+      ? "Active roadmap already exists (use roadmapMode='continue' unless explicitly exiting)."
+      : classification.isBroadTeachRequest
+        ? "Roadmap requested via tool selection or explicit prompt (use roadmapMode='create' if a topic or source is present)."
+        : "No roadmap requested — answer using roadmapMode='none'."
+  }`;
 
   let roadmapContext = "";
   if (currentRoadmap && currentRoadmap.steps.length > 0) {
@@ -1874,7 +2050,7 @@ Return ONLY valid JSON with keys:
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 3072,
     config: {
-      systemInstruction: `${STUDY_CHAT_SYSTEM_INSTRUCTION}${roadmapContext}${jsonFormatContract}`,
+      systemInstruction: `${STUDY_CHAT_SYSTEM_INSTRUCTION}${turnContextHint}${roadmapContext}${jsonFormatContract}`,
       responseMimeType: "application/json",
       responseSchema: STUDY_CHAT_RESPONSE_SCHEMA,
     },
@@ -1885,79 +2061,80 @@ Return ONLY valid JSON with keys:
     return { reply: "", roadmap: currentRoadmap ?? null };
   }
 
-  try {
-    const parsed = JSON.parse(cleanJsonResponse(rawText)) as {
-      reply?: unknown;
-      roadmapMode?: unknown;
-      topic?: unknown;
-      steps?: Array<{ title?: unknown; summary?: unknown; status?: unknown }>;
-    };
+  const parsedResult = parseJsonSafely<{
+    reply?: unknown;
+    roadmapMode?: unknown;
+    topic?: unknown;
+    steps?: Array<{ title?: unknown; summary?: unknown; status?: unknown }>;
+  }>(rawText);
 
-    const reply =
-      typeof parsed.reply === "string" && parsed.reply.trim()
-        ? parsed.reply.trim()
-        : rawText;
-    const mode =
-      typeof parsed.roadmapMode === "string" ? parsed.roadmapMode.trim().toLowerCase() : "none";
-
-    if (mode === "clear") {
-      return { reply, roadmap: null };
-    }
-
-    if (mode === "create") {
-      const normalizedSteps = Array.isArray(parsed.steps)
-        ? normalizeNewRoadmapSteps(parsed.steps)
-        : [];
-      if (normalizedSteps.length > 0) {
-        const topic =
-          typeof parsed.topic === "string" && parsed.topic.trim()
-            ? parsed.topic.trim().slice(0, 120)
-            : "Study Roadmap";
-        return {
-          reply,
-          roadmap: {
-            topic,
-            steps: normalizedSteps,
-            currentStepIndex: computeCurrentStepIndex(normalizedSteps),
-          },
-        };
-      }
-      return { reply, roadmap: currentRoadmap ?? null };
-    }
-
-    if (mode === "continue") {
-      if (currentRoadmap && currentRoadmap.steps.length > 0) {
-        const modelSteps = Array.isArray(parsed.steps) ? parsed.steps : [];
-        return {
-          reply,
-          roadmap: reconcileRoadmapSequence(currentRoadmap, modelSteps, latestUserText),
-        };
-      }
-
-      const normalizedSteps = Array.isArray(parsed.steps)
-        ? normalizeNewRoadmapSteps(parsed.steps)
-        : [];
-      if (normalizedSteps.length > 0) {
-        const topic =
-          typeof parsed.topic === "string" && parsed.topic.trim()
-            ? parsed.topic.trim().slice(0, 120)
-            : "Study Roadmap";
-        return {
-          reply,
-          roadmap: {
-            topic,
-            steps: normalizedSteps,
-            currentStepIndex: computeCurrentStepIndex(normalizedSteps),
-          },
-        };
-      }
-      return { reply, roadmap: currentRoadmap ?? null };
-    }
-
-    return { reply, roadmap: currentRoadmap ?? null };
-  } catch {
+  if (!parsedResult.ok) {
     return { reply: rawText, roadmap: currentRoadmap ?? null };
   }
+
+  const parsed = parsedResult.data;
+  const reply =
+    typeof parsed.reply === "string" && parsed.reply.trim()
+      ? parsed.reply.trim()
+      : rawText;
+  const mode =
+    typeof parsed.roadmapMode === "string" ? parsed.roadmapMode.trim().toLowerCase() : "none";
+
+  if (mode === "clear") {
+    return { reply, roadmap: null };
+  }
+
+  if (mode === "create") {
+    const normalizedSteps = Array.isArray(parsed.steps)
+      ? normalizeNewRoadmapSteps(parsed.steps)
+      : [];
+    if (normalizedSteps.length > 0) {
+      const topic =
+        typeof parsed.topic === "string" && parsed.topic.trim()
+          ? parsed.topic.trim().slice(0, 120)
+          : "Study Roadmap";
+      return {
+        reply,
+        roadmap: {
+          topic,
+          steps: normalizedSteps,
+          currentStepIndex: computeCurrentStepIndex(normalizedSteps),
+        },
+      };
+    }
+    return { reply, roadmap: currentRoadmap ?? null };
+  }
+
+  if (mode === "continue") {
+    if (currentRoadmap && currentRoadmap.steps.length > 0) {
+      const modelSteps = Array.isArray(parsed.steps) ? parsed.steps : [];
+      return {
+        reply,
+        roadmap: reconcileRoadmapSequence(currentRoadmap, modelSteps, latestUserText),
+      };
+    }
+
+    const normalizedSteps = Array.isArray(parsed.steps)
+      ? normalizeNewRoadmapSteps(parsed.steps)
+      : [];
+    if (normalizedSteps.length > 0) {
+      const topic =
+        typeof parsed.topic === "string" && parsed.topic.trim()
+          ? parsed.topic.trim().slice(0, 120)
+          : "Study Roadmap";
+      return {
+        reply,
+        roadmap: {
+          topic,
+          steps: normalizedSteps,
+          currentStepIndex: computeCurrentStepIndex(normalizedSteps),
+        },
+      };
+    }
+    return { reply, roadmap: currentRoadmap ?? null };
+  }
+
+  return { reply, roadmap: currentRoadmap ?? null };
 }
 
 export async function transcribeAudio(audioDataUrl: string): Promise<string> {

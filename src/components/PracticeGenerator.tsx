@@ -13,14 +13,13 @@ import {
 import { generateStructuredPractice, formatGeminiErrorMessage } from '../lib/gemini';
 import { prepareImageDataUrl } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import Markdown from 'react-markdown';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
 import html2pdf from 'html2pdf.js';
+import { MathContent } from './MathContent';
+import { normalizeComparableAnswer } from '../lib/mathText';
 import { PageHeader } from './ui/Typography';
 import { SourceWorkspace, SourceInputType } from './ui/SourceWorkspace';
 import { Surface } from './ui/Surface';
-import { PrimaryButton, IconButton } from './ui/Button';
+import { PrimaryButton, SecondaryButton, IconButton } from './ui/Button';
 import { ProgressIndicator } from './ui/ProgressIndicator';
 import { StatusPill } from './ui/StatusIndicator';
 import { ConfirmDialog } from './ui/Modal';
@@ -59,6 +58,8 @@ export function PracticeGenerator() {
   const [userAnswer, setUserAnswer] = useState<string>('');
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [score, setScore] = useState(0);
+  const [missedIds, setMissedIds] = useState<string[]>([]);
+  const [topicStats, setTopicStats] = useState<Record<string, { correct: number; total: number }>>({});
   const [isFinished, setIsFinished] = useState(false);
   const [confirmQuit, setConfirmQuit] = useState(false);
 
@@ -112,6 +113,8 @@ export function PracticeGenerator() {
             setUserAnswer('');
             setIsSubmitted(false);
             setScore(0);
+            setMissedIds([]);
+            setTopicStats({});
             setIsFinished(false);
           } else {
             setErrorMessage('No questions could be generated. Please try a different topic.');
@@ -138,18 +141,51 @@ export function PracticeGenerator() {
     setUserAnswer(option);
   };
 
+  const isMcqOptionMatch = (option: string, answer: string, index: number) => {
+    if (!answer) return false;
+    if (option === answer || `${String.fromCharCode(65 + index)}. ${option}` === answer) {
+      return true;
+    }
+    const normOption = normalizeComparableAnswer(option);
+    const normAnswer = normalizeComparableAnswer(answer);
+    if (normOption && normAnswer && normOption === normAnswer) {
+      return true;
+    }
+    const letterMatch = answer.trim().match(/^([A-Da-d])(?:[.)])?$/);
+    if (letterMatch && letterMatch[1].toUpperCase() === String.fromCharCode(65 + index)) {
+      return true;
+    }
+    return false;
+  };
+
   const handleSubmit = () => {
     if (!userAnswer.trim()) return;
     setIsSubmitted(true);
 
     const currentQ = questions[currentIndex];
+    const isMcq = Boolean(currentQ.options && currentQ.options.length > 0);
+    if (!isMcq) return;
+
+    const selectedIndex = currentQ.options?.findIndex((opt) => opt === userAnswer) ?? -1;
     const isCorrect =
-      currentQ.options && currentQ.options.length > 0
-        ? userAnswer === currentQ.answer || currentQ.answer.includes(userAnswer)
-        : false;
+      selectedIndex >= 0 ? isMcqOptionMatch(userAnswer, currentQ.answer, selectedIndex) : false;
+
+    const topicKey = (currentQ.topic || 'General').trim() || 'General';
+    setTopicStats((prev) => {
+      const existing = prev[topicKey] ?? { correct: 0, total: 0 };
+      return {
+        ...prev,
+        [topicKey]: {
+          correct: existing.correct + (isCorrect ? 1 : 0),
+          total: existing.total + 1,
+        },
+      };
+    });
 
     if (isCorrect) {
       setScore((prev) => prev + 1);
+    } else {
+      setMissedIds((prev) => (prev.includes(currentQ.id) ? prev : [...prev, currentQ.id]));
     }
   };
 
@@ -199,6 +235,15 @@ export function PracticeGenerator() {
 
   if (isFinished) {
     const mcqTotal = questions.filter((q) => q.options && q.options.length > 0).length;
+    const topicEntries = Object.entries(topicStats);
+    const strongTopics = topicEntries
+      .filter(([, s]) => s.correct === s.total)
+      .map(([topic]) => topic);
+    const reviewTopics = topicEntries
+      .filter(([, s]) => s.correct < s.total)
+      .map(([topic]) => topic);
+    const missedQuestions = questions.filter((q) => missedIds.includes(q.id));
+
     return (
       <div className="max-w-2xl mx-auto px-4 sm:px-6 py-10 sm:py-16 flex flex-col items-center justify-center">
         <motion.div
@@ -217,27 +262,70 @@ export function PracticeGenerator() {
               </h2>
             </div>
 
-            <div className="bg-[#F8FAFC] border border-[#E5E7EB] rounded-2xl p-6">
-              <div className="text-xs font-semibold text-[#64748B] mb-1">
-                MCQ Score
+            <div className="bg-[#F8FAFC] border border-[#E5E7EB] rounded-2xl p-6 space-y-4">
+              <div>
+                <div className="text-xs font-semibold text-[#64748B] mb-1">
+                  MCQ Score
+                </div>
+                <div className="font-display text-4xl sm:text-5xl font-extrabold text-[#2563EB] tabular-nums">
+                  {score} <span className="text-2xl text-[#94A3B8] font-semibold">/ {mcqTotal}</span>
+                </div>
               </div>
-              <div className="font-display text-4xl sm:text-5xl font-extrabold text-[#2563EB] tabular-nums">
-                {score} <span className="text-2xl text-[#94A3B8] font-semibold">/ {mcqTotal}</span>
-              </div>
+
+              {(strongTopics.length > 0 || reviewTopics.length > 0) && (
+                <div className="pt-4 border-t border-[#E5E7EB] text-left space-y-2.5 text-xs">
+                  {strongTopics.length > 0 && (
+                    <div>
+                      <span className="font-semibold text-[#15803D]">Strengths: </span>
+                      <span className="text-[#334155]">
+                        <MathContent variant="inline">{strongTopics.join(', ')}</MathContent>
+                      </span>
+                    </div>
+                  )}
+                  {reviewTopics.length > 0 && (
+                    <div>
+                      <span className="font-semibold text-rose-700">Topics to Review: </span>
+                      <span className="text-[#334155]">
+                        <MathContent variant="inline">{reviewTopics.join(', ')}</MathContent>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            <PrimaryButton
-              variant="brand"
-              fullWidth
-              leftIcon={<RotateCcw className="w-4 h-4" />}
-              onClick={() => {
-                setQuestions([]);
-                setText('');
-                setImageUrl('');
-              }}
-            >
-              New Practice
-            </PrimaryButton>
+            <div className="flex flex-col sm:flex-row gap-3">
+              {missedQuestions.length > 0 && (
+                <SecondaryButton
+                  className="w-full"
+                  leftIcon={<RotateCcw className="w-4 h-4" />}
+                  onClick={() => {
+                    setQuestions(missedQuestions);
+                    setCurrentIndex(0);
+                    setUserAnswer('');
+                    setIsSubmitted(false);
+                    setScore(0);
+                    setMissedIds([]);
+                    setTopicStats({});
+                    setIsFinished(false);
+                  }}
+                >
+                  Retry Missed ({missedQuestions.length})
+                </SecondaryButton>
+              )}
+              <PrimaryButton
+                variant="brand"
+                fullWidth
+                leftIcon={<RotateCcw className="w-4 h-4" />}
+                onClick={() => {
+                  setQuestions([]);
+                  setText('');
+                  setImageUrl('');
+                }}
+              >
+                New Practice
+              </PrimaryButton>
+            </div>
           </Surface>
         </motion.div>
       </div>
@@ -294,21 +382,20 @@ export function PracticeGenerator() {
           <Surface variant="elevated" padding="lg" className="space-y-6">
             <div className="flex flex-wrap items-center gap-2.5">
               <StatusPill tone={difficultyTone}>{currentQ.difficulty}</StatusPill>
-              <span className="text-xs font-medium text-[#64748B]">{currentQ.topic}</span>
+              <span className="text-xs font-medium text-[#64748B]">
+                <MathContent variant="inline">{currentQ.topic}</MathContent>
+              </span>
             </div>
 
             <h3 className="font-display text-lg sm:text-xl font-semibold text-[#111827] leading-relaxed">
-              {currentQ.text}
+              <MathContent variant="inline">{currentQ.text}</MathContent>
             </h3>
 
             {currentQ.options && currentQ.options.length > 0 ? (
               <div className="space-y-2.5" role="radiogroup" aria-label="Answer choices">
                 {currentQ.options.map((opt, i) => {
                   const isSelected = userAnswer === opt;
-                  const isCorrect =
-                    opt === currentQ.answer ||
-                    `${String.fromCharCode(65 + i)}. ${opt}` === currentQ.answer ||
-                    currentQ.answer.includes(opt);
+                  const isCorrect = isMcqOptionMatch(opt, currentQ.answer, i);
 
                   let optionClass =
                     'bg-white border-[#E5E7EB] text-[#111827] hover:bg-[#F8FAFC] hover:border-[#CBD5E1]';
@@ -346,7 +433,9 @@ export function PracticeGenerator() {
                         >
                           {String.fromCharCode(65 + i)}
                         </span>
-                        <span className="text-sm sm:text-[15px] font-medium leading-snug">{opt}</span>
+                        <span className="text-sm sm:text-[15px] font-medium leading-snug">
+                          <MathContent variant="inline">{opt}</MathContent>
+                        </span>
                       </div>
 
                       {isSubmitted && isCorrect && (
@@ -398,9 +487,7 @@ export function PracticeGenerator() {
                       Explanation
                     </h4>
                     <div className="prose prose-blue prose-sm sm:prose-base max-w-none text-[#1E293B]">
-                      <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                        {currentQ.explanation}
-                      </Markdown>
+                      <MathContent>{currentQ.explanation}</MathContent>
                     </div>
                   </div>
 
@@ -410,9 +497,7 @@ export function PracticeGenerator() {
                         Model Answer
                       </h4>
                       <div className="prose prose-sm max-w-none text-[#1E293B]">
-                        <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                          {currentQ.answer}
-                        </Markdown>
+                        <MathContent>{currentQ.answer}</MathContent>
                       </div>
                     </div>
                   )}

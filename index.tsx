@@ -2,6 +2,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import 'katex/dist/katex.min.css';
 import SummaryApp from './src/App';
 
 const rootElement = document.getElementById('root');

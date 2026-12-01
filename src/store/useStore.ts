@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { StudyChatAttachment, StudyRoadmap, SummaryOptions } from '../lib/gemini';
+import type {
+  StudyChatAttachment,
+  StudyRoadmap,
+  StudyToolMode,
+  SummaryOptions,
+} from '../lib/gemini';
 
 export interface Note {
   id: string;
@@ -66,6 +71,8 @@ export interface StudyChatMessage {
   text: string;
   attachments?: StudyChatAttachment[];
   createdAt: number;
+  roadmapBefore?: StudyRoadmap | null;
+  toolMode?: StudyToolMode;
 }
 
 interface AppState {

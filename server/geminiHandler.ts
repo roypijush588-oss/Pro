@@ -67,6 +67,8 @@ export const MAX_STUDY_CHAT_INLINE_ATTACHMENTS_TOTAL = 4;
 export const MAX_STUDY_FILE_TEXT_LENGTH = 25_000;
 export const MAX_ROADMAP_STEPS = 10;
 
+const ALLOWED_STUDY_TOOLS = new Set(['auto', 'roadmap', 'quiz', 'solver', 'explain']);
+
 export const ALLOWED_GEMINI_ENDPOINTS = new Set([
   'summary',
   'flashcards',
@@ -362,6 +364,9 @@ export function sendGeminiError(res: ApiResponse, error: unknown): void {
   if (
     internalMessage.includes('timed out') ||
     internalMessage.includes('ETIMEDOUT') ||
+    internalMessage.includes('DEADLINE_EXCEEDED') ||
+    internalMessage.includes('504') ||
+    internalMessage.toLowerCase().includes('deadline expired') ||
     internalMessage.includes('ABORT_ERR')
   ) {
     sendJson(res, 504, { error: 'The AI request timed out. Please try again.', code: 504 });
@@ -655,7 +660,15 @@ export async function dispatchGeminiEndpoint(
         };
       }
 
-      return studyChat(sanitizedMessages, sanitizedRoadmap);
+      let selectedTool: 'auto' | 'roadmap' | 'quiz' | 'solver' | 'explain' = 'auto';
+      if (body.selectedTool !== undefined && body.selectedTool !== null && body.selectedTool !== '') {
+        if (typeof body.selectedTool !== 'string' || !ALLOWED_STUDY_TOOLS.has(body.selectedTool)) {
+          throw new HttpError(400, 'Invalid study tool selection.');
+        }
+        selectedTool = body.selectedTool as typeof selectedTool;
+      }
+
+      return studyChat(sanitizedMessages, sanitizedRoadmap, selectedTool);
     }
 
     case 'chat-summary': {

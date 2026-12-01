@@ -17,11 +17,13 @@ import {
   Copy,
   ArrowRight,
   Map as MapIcon,
+  Pencil,
+  SlidersHorizontal,
+  HelpCircle,
+  Calculator,
+  Lightbulb,
 } from 'lucide-react';
-import Markdown from 'react-markdown';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
-import 'katex/dist/katex.min.css';
+import { MathContent } from './MathContent';
 import {
   studyChat,
   transcribeAudio,
@@ -30,6 +32,7 @@ import {
   type StudyChatAttachment,
   type StudyChatTurn,
   type StudyRoadmap,
+  type StudyToolMode,
 } from '../lib/gemini';
 import { prepareImageDataUrl } from '../lib/imageUtils';
 import {
@@ -40,6 +43,60 @@ import {
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useStore, type StudyChatMessage } from '../store/useStore';
 import { RoadmapProgress } from './RoadmapProgress';
+
+interface StudyToolOption {
+  id: StudyToolMode;
+  label: string;
+  shortLabel: string;
+  description: string;
+  placeholder: string;
+}
+
+const STUDY_TOOL_OPTIONS: StudyToolOption[] = [
+  {
+    id: 'roadmap',
+    label: 'Guided Roadmap',
+    shortLabel: 'Roadmap',
+    description: 'Step-by-step milestones & check-ins',
+    placeholder: 'Topic to learn step by step...',
+  },
+  {
+    id: 'quiz',
+    label: 'Quiz Me',
+    shortLabel: 'Quiz',
+    description: 'Interactive questions & instant feedback',
+    placeholder: 'Topic to quiz you on...',
+  },
+  {
+    id: 'solver',
+    label: 'Step-by-Step Solver',
+    shortLabel: 'Solver',
+    description: 'Worked math & science solutions',
+    placeholder: 'Paste a problem to solve...',
+  },
+  {
+    id: 'explain',
+    label: 'Concept Explainer',
+    shortLabel: 'Explain',
+    description: 'Clear breakdown, tables & examples',
+    placeholder: 'Concept to explain...',
+  },
+];
+
+function renderToolIcon(tool: StudyToolMode, className = 'w-4 h-4') {
+  switch (tool) {
+    case 'roadmap':
+      return <MapIcon className={className} />;
+    case 'quiz':
+      return <HelpCircle className={className} />;
+    case 'solver':
+      return <Calculator className={className} />;
+    case 'explain':
+      return <Lightbulb className={className} />;
+    default:
+      return <SlidersHorizontal className={className} />;
+  }
+}
 
 interface StudyModeProps {
   onStartPractice?: () => void;
@@ -117,6 +174,10 @@ export function StudyMode(_props: StudyModeProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [isRoadmapExpanded, setIsRoadmapExpanded] = useState(false);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [selectedTool, setSelectedTool] = useState<StudyToolMode>('auto');
+  const [isToolMenuOpen, setIsToolMenuOpen] = useState(false);
 
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -139,6 +200,8 @@ export function StudyMode(_props: StudyModeProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const toolMenuRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const autoSpeakRef = useRef(autoSpeak);
 
@@ -157,6 +220,35 @@ export function StudyMode(_props: StudyModeProps) {
     const nextHeight = Math.min(Math.max(el.scrollHeight, 40), 112);
     el.style.height = `${nextHeight}px`;
   }, [inputText]);
+
+  useEffect(() => {
+    if (editingMessageId && editTextareaRef.current) {
+      const el = editTextareaRef.current;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    }
+  }, [editingMessageId]);
+
+  useEffect(() => {
+    if (!isToolMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (toolMenuRef.current && !toolMenuRef.current.contains(e.target as Node)) {
+        setIsToolMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsToolMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isToolMenuOpen]);
 
   const stopAudioPlayback = () => {
     playbackSessionRef.current += 1;
@@ -419,24 +511,37 @@ export function StudyMode(_props: StudyModeProps) {
       text: textToSend,
       attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
       createdAt: Date.now(),
+      roadmapBefore: roadmap,
+      toolMode: selectedTool,
     };
 
     const updatedHistory = [...messages, userMsg];
     setMessages(updatedHistory);
+    setIsToolMenuOpen(false);
     if (clearComposer) {
       setInputText('');
       setPendingAttachments([]);
     }
 
-    await runTutorTurn(updatedHistory);
+    await runTutorTurn(updatedHistory, roadmap, selectedTool);
   };
 
-  const runTutorTurn = async (historyToSend: StudyChatMessage[]) => {
+  const runTutorTurn = async (
+    historyToSend: StudyChatMessage[],
+    roadmapOverride?: StudyRoadmap | null,
+    toolOverride?: StudyToolMode
+  ) => {
+    const activeRoadmap = roadmapOverride !== undefined ? roadmapOverride : roadmap;
+    const toolToUse = toolOverride ?? selectedTool;
     setIsSending(true);
     setErrorMessage(null);
     setCanRetryLastTurn(false);
     try {
-      const chatResult = await studyChat(buildContextPayload(historyToSend), roadmap);
+      const chatResult = await studyChat(
+        buildContextPayload(historyToSend),
+        activeRoadmap,
+        toolToUse
+      );
       if (chatResult.roadmap !== undefined) {
         setRoadmap(chatResult.roadmap);
       }
@@ -470,7 +575,61 @@ export function StudyMode(_props: StudyModeProps) {
       setCanRetryLastTurn(false);
       return;
     }
-    void runTutorTurn(messages);
+    const targetRoadmap = last.roadmapBefore !== undefined ? last.roadmapBefore : roadmap;
+    const targetTool = last.toolMode ?? selectedTool;
+    void runTutorTurn(messages, targetRoadmap, targetTool);
+  };
+
+  const startEditingMessage = (msg: StudyChatMessage) => {
+    if (isSending || isTranscribing) return;
+    setErrorMessage(null);
+    setEditingMessageId(msg.id);
+    setEditingText(msg.text);
+  };
+
+  const cancelEditingMessage = () => {
+    setEditingMessageId(null);
+    setEditingText('');
+  };
+
+  const saveEditedMessage = async (index: number) => {
+    if (isSending || isTranscribing) return;
+    const target = messages[index];
+    if (!target || target.role !== 'user') return;
+
+    const trimmed = editingText.trim();
+    if (!trimmed && !(target.attachments && target.attachments.length > 0)) {
+      return;
+    }
+
+    if (!isOnline) {
+      setErrorMessage("You're offline. Connect to the internet to resend your edited command.");
+      return;
+    }
+
+    stopAudioPlayback();
+    setSavedToLibrary(false);
+    setCanRetryLastTurn(false);
+
+    const targetRoadmap =
+      target.roadmapBefore !== undefined ? target.roadmapBefore : index === 0 ? null : roadmap;
+    const targetTool = target.toolMode ?? selectedTool;
+
+    const updatedUserMsg: StudyChatMessage = {
+      ...target,
+      text: trimmed,
+      createdAt: Date.now(),
+      roadmapBefore: targetRoadmap,
+      toolMode: targetTool,
+    };
+
+    const nextHistory = [...messages.slice(0, index), updatedUserMsg];
+    setEditingMessageId(null);
+    setEditingText('');
+    setRoadmap(targetRoadmap);
+    setMessages(nextHistory);
+
+    await runTutorTurn(nextHistory, targetRoadmap, targetTool);
   };
 
   const startVoiceRecording = async () => {
@@ -640,6 +799,9 @@ export function StudyMode(_props: StudyModeProps) {
     setCanRetryLastTurn(false);
     setSavedToLibrary(false);
     setIsRoadmapExpanded(false);
+    setEditingMessageId(null);
+    setEditingText('');
+    setIsToolMenuOpen(false);
   };
 
   const handleSelectRoadmapStep = (step: StudyRoadmap['steps'][number], index: number) => {
@@ -721,10 +883,11 @@ export function StudyMode(_props: StudyModeProps) {
             </div>
           </div>
         ) : (
-          messages.map((msg) => {
+          messages.map((msg, msgIndex) => {
             const isUser = msg.role === 'user';
             const isThisGenerating = generatingAudioId === msg.id;
             const isThisSpeaking = speakingMessageId === msg.id;
+            const isEditingThis = isUser && editingMessageId === msg.id;
 
             return (
               <div
@@ -734,66 +897,142 @@ export function StudyMode(_props: StudyModeProps) {
                 <div
                   className={
                     isUser
-                      ? 'max-w-[88%] sm:max-w-[78%] space-y-2'
-                      : 'max-w-[95%] sm:max-w-[85%] w-full sm:w-auto'
+                      ? isEditingThis
+                        ? 'w-full max-w-[94%] sm:max-w-[82%] space-y-2'
+                        : 'max-w-[88%] sm:max-w-[78%] space-y-1.5'
+                      : 'w-full'
                   }
                 >
                   {isUser ? (
-                    <div className="bg-[#2563EB] text-white rounded-2xl rounded-tr-sm px-4 py-3 shadow-xs space-y-2.5">
-                      {msg.attachments && msg.attachments.length > 0 && (
-                        <div className="flex flex-wrap gap-2">
-                          {msg.attachments.map((att, idx) =>
-                            att.kind === 'image' && att.dataUrl ? (
-                              <button
+                    isEditingThis ? (
+                      <div className="bg-white dark:bg-slate-900 border border-[#2563EB] rounded-2xl p-3 shadow-xs space-y-2.5">
+                        {msg.attachments && msg.attachments.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {msg.attachments.map((att, idx) => (
+                              <span
                                 key={idx}
-                                type="button"
-                                onClick={() => setPreviewImageUrl(att.dataUrl!)}
-                                className="block rounded-lg overflow-hidden border border-white/25 hover:opacity-90 transition-opacity"
-                                aria-label={`View ${att.name || 'attached image'}`}
-                              >
-                                <img
-                                  src={att.dataUrl}
-                                  alt={att.name || 'Study attachment'}
-                                  className="w-24 h-24 object-cover"
-                                />
-                              </button>
-                            ) : (
-                              <div
-                                key={idx}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/15 text-xs text-white"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EFF6FF] text-[#1D4ED8] text-xs font-medium"
                               >
                                 {att.kind === 'image' ? (
-                                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                                  <ImageIcon className="w-3 h-3 shrink-0" />
                                 ) : (
-                                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                                  <FileText className="w-3 h-3 shrink-0" />
                                 )}
-                                <span className="truncate max-w-[160px]">
-                                  {att.name ||
-                                    (att.kind === 'image'
-                                      ? 'Textbook image'
-                                      : att.kind === 'pdf'
-                                      ? 'PDF file'
-                                      : 'Text file')}
+                                <span className="truncate max-w-[140px]">
+                                  {att.name || att.kind}
                                 </span>
-                              </div>
-                            )
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <textarea
+                          ref={editTextareaRef}
+                          rows={3}
+                          value={editingText}
+                          onChange={(e) => setEditingText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelEditingMessage();
+                            } else if (e.key === 'Enter' && !e.shiftKey) {
+                              e.preventDefault();
+                              void saveEditedMessage(msgIndex);
+                            }
+                          }}
+                          aria-label="Edit your command"
+                          className="w-full min-h-[72px] max-h-48 rounded-xl border border-[#E5E7EB] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 px-3 py-2 text-sm sm:text-[15px] text-[#111827] dark:text-slate-100 outline-none focus:border-[#2563EB] resize-y"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={cancelEditingMessage}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium text-[#64748B] hover:text-[#111827] hover:bg-[#F1F5F9] transition-colors"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              isSending ||
+                              isTranscribing ||
+                              (!editingText.trim() && !(msg.attachments && msg.attachments.length > 0))
+                            }
+                            onClick={() => void saveEditedMessage(msgIndex)}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#2563EB] text-white text-xs font-semibold hover:bg-[#1D4ED8] disabled:opacity-45 transition-colors"
+                          >
+                            Save & Send
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        <div className="bg-[#2563EB] text-white rounded-2xl rounded-tr-sm px-4 py-3 shadow-xs space-y-2.5">
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <div className="flex flex-wrap gap-2">
+                              {msg.attachments.map((att, idx) =>
+                                att.kind === 'image' && att.dataUrl ? (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    onClick={() => setPreviewImageUrl(att.dataUrl!)}
+                                    className="block rounded-lg overflow-hidden border border-white/25 hover:opacity-90 transition-opacity"
+                                    aria-label={`View ${att.name || 'attached image'}`}
+                                  >
+                                    <img
+                                      src={att.dataUrl}
+                                      alt={att.name || 'Study attachment'}
+                                      className="w-24 h-24 object-cover"
+                                    />
+                                  </button>
+                                ) : (
+                                  <div
+                                    key={idx}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/15 text-xs text-white"
+                                  >
+                                    {att.kind === 'image' ? (
+                                      <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                                    ) : (
+                                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                                    )}
+                                    <span className="truncate max-w-[160px]">
+                                      {att.name ||
+                                        (att.kind === 'image'
+                                          ? 'Textbook image'
+                                          : att.kind === 'pdf'
+                                          ? 'PDF file'
+                                          : 'Text file')}
+                                    </span>
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          )}
+                          {msg.text && (
+                            <div className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words">
+                              <MathContent variant="inline">{msg.text}</MathContent>
+                            </div>
                           )}
                         </div>
-                      )}
-                      {msg.text && (
-                        <p className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words">
-                          {msg.text}
-                        </p>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="bg-white border border-[#E5E7EB] rounded-2xl rounded-tl-sm px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-2 overflow-hidden">
-                      <div className="prose prose-blue prose-sm sm:prose-base max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827] prose-p:my-1.5 prose-li:my-0.5 prose-pre:bg-[#F8FAFC] prose-pre:text-[#1E293B] [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1 break-words">
-                        <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                          {msg.text}
-                        </Markdown>
+                        <div className="flex justify-end pr-0.5">
+                          <button
+                            type="button"
+                            disabled={isSending || isTranscribing}
+                            onClick={() => startEditingMessage(msg)}
+                            aria-label="Edit command"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium text-[#64748B] hover:text-[#111827] hover:bg-[#F1F5F9] disabled:opacity-45 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-3 pt-1.5 border-t border-[#F1F5F9]">
+                    )
+                  ) : (
+                    <div className="w-full space-y-2.5 py-1">
+                      <div className="prose prose-blue prose-sm sm:prose-base max-w-none text-sm sm:text-[15px] leading-relaxed text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] break-words">
+                        <MathContent>{msg.text}</MathContent>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#F1F5F9]">
                         <button
                           type="button"
                           onClick={() => speakMessage(msg.id, msg.text)}
@@ -920,7 +1159,7 @@ export function StudyMode(_props: StudyModeProps) {
 
         {isSending && (
           <div className="flex justify-start">
-            <div className="bg-white border border-[#E5E7EB] rounded-2xl rounded-tl-sm px-4 py-3 text-sm text-[#64748B] inline-flex items-center gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <div className="py-1.5 text-sm text-[#64748B] inline-flex items-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" />
               <span>Thinking...</span>
             </div>
@@ -963,10 +1202,100 @@ export function StudyMode(_props: StudyModeProps) {
       )}
 
       {/* Bottom Composer */}
-      <div className="shrink-0 bg-white border border-[#E5E7EB] rounded-2xl px-2 py-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.05)] space-y-1.5">
-        {/* Pending Attachments Preview */}
-        {pendingAttachments.length > 0 && (
+      <div
+        ref={toolMenuRef}
+        className="relative shrink-0 bg-white border border-[#E5E7EB] rounded-2xl px-2 py-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.05)] space-y-1.5"
+      >
+        {/* ChatGPT-style Feature / Tool Selector Popover */}
+        {isToolMenuOpen && (
+          <div
+            role="menu"
+            aria-label="Study tools"
+            className="absolute bottom-full left-0 mb-2 w-72 max-w-[calc(100vw-2rem)] bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 rounded-2xl shadow-lg p-1.5 z-30 space-y-0.5"
+          >
+            <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+              Study Tools
+            </div>
+            {STUDY_TOOL_OPTIONS.map((tool) => {
+              const isSelected = selectedTool === tool.id;
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isSelected}
+                  onClick={() => {
+                    setSelectedTool(isSelected ? 'auto' : tool.id);
+                    setIsToolMenuOpen(false);
+                    textareaRef.current?.focus();
+                  }}
+                  className={`w-full text-left flex items-start gap-2.5 px-2.5 py-2 rounded-xl transition-colors ${
+                    isSelected
+                      ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                      : 'text-[#1F2937] hover:bg-[#F8FAFC]'
+                  }`}
+                >
+                  <span
+                    className={`mt-0.5 shrink-0 ${
+                      isSelected ? 'text-[#2563EB]' : 'text-[#64748B]'
+                    }`}
+                  >
+                    {renderToolIcon(tool.id, 'w-4 h-4')}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs sm:text-sm font-semibold">{tool.label}</span>
+                      {isSelected && <Check className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-[#64748B] leading-snug">
+                      {tool.description}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+            {roadmap && totalSteps > 0 && (
+              <div className="pt-1 mt-1 border-t border-[#F1F5F9] dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsToolMenuOpen(false);
+                    setIsRoadmapExpanded(true);
+                  }}
+                  className="w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <MapIcon className="w-4 h-4" />
+                    <span>View Active Roadmap ({completedSteps}/{totalSteps})</span>
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Active Tool Chip + Pending Attachments Preview */}
+        {(selectedTool !== 'auto' || pendingAttachments.length > 0) && (
           <div className="flex flex-wrap items-center gap-2 px-1 pt-1">
+            {selectedTool !== 'auto' && (() => {
+              const activeOpt = STUDY_TOOL_OPTIONS.find((t) => t.id === selectedTool);
+              if (!activeOpt) return null;
+              return (
+                <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] text-xs font-semibold text-[#1D4ED8]">
+                  {renderToolIcon(activeOpt.id, 'w-3.5 h-3.5 shrink-0')}
+                  <span>{activeOpt.label}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTool('auto')}
+                    aria-label={`Disable ${activeOpt.label}`}
+                    className="p-0.5 rounded-md hover:bg-[#DBEAFE] text-[#2563EB] transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </span>
+              );
+            })()}
             {pendingAttachments.map((att, idx) => (
               <div
                 key={idx}
@@ -998,7 +1327,7 @@ export function StudyMode(_props: StudyModeProps) {
                 </button>
               </div>
             ))}
-            {!inputText.trim() && (
+            {pendingAttachments.length > 0 && !inputText.trim() && (
               <button
                 type="button"
                 disabled={isSending || isTranscribing}
@@ -1058,7 +1387,24 @@ export function StudyMode(_props: StudyModeProps) {
             </div>
           </div>
         ) : (
-          <div className="flex items-end gap-1">
+          <div className="flex items-end gap-0.5">
+            <button
+              type="button"
+              onClick={() => setIsToolMenuOpen((prev) => !prev)}
+              disabled={isSending || isTranscribing}
+              aria-haspopup="menu"
+              aria-expanded={isToolMenuOpen}
+              aria-label="Study tools"
+              title="Select study feature"
+              className={`w-9 h-10 inline-flex items-center justify-center rounded-xl transition-colors shrink-0 disabled:opacity-45 ${
+                selectedTool !== 'auto' || isToolMenuOpen
+                  ? 'text-[#2563EB] bg-[#EFF6FF]'
+                  : 'text-[#475569] hover:text-[#2563EB] hover:bg-[#EFF6FF]'
+              }`}
+            >
+              {renderToolIcon(selectedTool, 'w-[19px] h-[19px]')}
+            </button>
+
             <button
               type="button"
               onClick={() => imageInputRef.current?.click()}
@@ -1094,7 +1440,12 @@ export function StudyMode(_props: StudyModeProps) {
                 }
               }}
               disabled={isTranscribing}
-              placeholder={isTranscribing ? 'Transcribing voice...' : 'Ask anything...'}
+              placeholder={
+                isTranscribing
+                  ? 'Transcribing voice...'
+                  : STUDY_TOOL_OPTIONS.find((t) => t.id === selectedTool)?.placeholder ??
+                    'Ask anything...'
+              }
               aria-label="Message your study tutor"
               className="flex-1 min-w-0 h-10 max-h-28 py-2 px-1.5 text-[15px] text-[#111827] placeholder:text-[#94A3B8] bg-transparent outline-none resize-none leading-6"
             />

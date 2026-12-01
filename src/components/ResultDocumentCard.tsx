@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import { Download, Copy, Check, BookmarkPlus } from 'lucide-react';
-import Markdown from 'react-markdown';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
+import { MathContent } from './MathContent';
 
 interface ResultDocumentCardProps {
   title: string;
@@ -94,9 +92,7 @@ export function ResultDocumentCard({
 
       <div className="p-5 sm:p-8" ref={contentRef}>
         <div className="prose prose-slate prose-blue max-w-none leading-relaxed prose-headings:font-display prose-headings:text-slate-900 prose-a:text-blue-600">
-          <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-            {content}
-          </Markdown>
+          <MathContent>{content}</MathContent>
         </div>
       </div>
     </div>

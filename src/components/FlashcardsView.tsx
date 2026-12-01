@@ -13,6 +13,7 @@ import {
   Layers,
 } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
+import { MathContent } from './MathContent';
 import { PageHeader, SectionHeader } from './ui/Typography';
 import { Surface } from './ui/Surface';
 import { SelectField } from './ui/InputField';
@@ -245,11 +246,13 @@ export function FlashcardsView() {
                     >
                       {isFlipped ? 'Answer' : 'Question'}
                     </span>
-                    <p className="font-display text-lg sm:text-2xl font-semibold leading-snug break-words">
-                      {isFlipped
-                        ? activeSet.cards[currentCardIndex].answer
-                        : activeSet.cards[currentCardIndex].question}
-                    </p>
+                    <div className="font-display text-lg sm:text-2xl font-semibold leading-snug break-words">
+                      <MathContent variant="inline">
+                        {isFlipped
+                          ? activeSet.cards[currentCardIndex].answer
+                          : activeSet.cards[currentCardIndex].question}
+                      </MathContent>
+                    </div>
                   </motion.div>
                 </AnimatePresence>
               </button>
@@ -284,7 +287,9 @@ export function FlashcardsView() {
                       Question
                     </span>
                     <h3 className="font-display text-lg sm:text-2xl font-semibold text-[#111827] break-words max-w-full leading-snug">
-                      {activeSet.cards[currentCardIndex].question}
+                      <MathContent variant="inline">
+                        {activeSet.cards[currentCardIndex].question}
+                      </MathContent>
                     </h3>
                     <span className="absolute bottom-5 text-xs font-medium text-[#64748B] flex items-center gap-1.5">
                       <RefreshCw className="w-3.5 h-3.5" />
@@ -306,9 +311,11 @@ export function FlashcardsView() {
                     <span className="absolute top-5 left-6 text-xs font-bold text-[#BFDBFE] uppercase tracking-widest">
                       Answer
                     </span>
-                    <p className="text-lg sm:text-xl font-medium text-white break-words max-w-full leading-relaxed">
-                      {activeSet.cards[currentCardIndex].answer}
-                    </p>
+                    <div className="text-lg sm:text-xl font-medium text-white break-words max-w-full leading-relaxed">
+                      <MathContent variant="inline">
+                        {activeSet.cards[currentCardIndex].answer}
+                      </MathContent>
+                    </div>
                     <span className="absolute bottom-5 text-xs font-medium text-[#DBEAFE] flex items-center gap-1.5">
                       <RefreshCw className="w-3.5 h-3.5" />
                       Tap to flip

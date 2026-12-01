@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Search,
@@ -20,11 +21,10 @@ import {
 } from 'lucide-react';
 import { generateStructuredQuestions, chatWithSummary, formatGeminiErrorMessage } from '../lib/gemini';
 import { prepareImageDataUrl } from '../lib/imageUtils';
+import { normalizeComparableAnswer } from '../lib/mathText';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import Markdown from 'react-markdown';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
 import html2pdf from 'html2pdf.js';
+import { MathContent } from './MathContent';
 import { PageHeader } from './ui/Typography';
 import { SourceWorkspace, SourceInputType } from './ui/SourceWorkspace';
 import { Surface } from './ui/Surface';
@@ -134,7 +134,12 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
         questionP.style.fontSize = '16px';
         questionP.style.lineHeight = '1.5';
         questionP.style.color = '#374151';
-        questionP.textContent = `Q${index + 1}: ${marks}${q.text}`;
+        questionP.innerHTML = renderToStaticMarkup(
+          <>
+            {`Q${index + 1}: ${marks}`}
+            <MathContent variant="inline">{q.text}</MathContent>
+          </>
+        );
         block.appendChild(questionP);
 
         if (q.options && q.options.length > 0) {
@@ -147,7 +152,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
           q.options.forEach((opt) => {
             const li = document.createElement('li');
             li.style.marginBottom = '6px';
-            li.textContent = opt;
+            li.innerHTML = renderToStaticMarkup(<MathContent variant="inline">{opt}</MathContent>);
             list.appendChild(li);
           });
           block.appendChild(list);
@@ -493,7 +498,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                 </span>
                                 <div className="flex-1 min-w-0 space-y-2.5">
                                   <p className="text-[#111827] font-medium text-[15px] leading-relaxed">
-                                    {q.text}
+                                    <MathContent variant="inline">{q.text}</MathContent>
                                   </p>
 
                                   {q.options && q.options.length > 0 && !isQExpanded && (
@@ -506,7 +511,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                           <span className="font-semibold text-[#111827] mr-1.5">
                                             {String.fromCharCode(65 + i)}.
                                           </span>
-                                          {opt}
+                                          <MathContent variant="inline">{opt}</MathContent>
                                         </div>
                                       ))}
                                     </div>
@@ -516,7 +521,9 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                     <StatusPill tone={getDifficultyTone(q.difficulty)}>
                                       {q.difficulty}
                                     </StatusPill>
-                                    <span className="text-xs text-[#64748B]">{q.topic}</span>
+                                    <span className="text-xs text-[#64748B]">
+                                      <MathContent variant="inline">{q.topic}</MathContent>
+                                    </span>
                                     <span className="text-xs text-[#2563EB] font-medium ml-auto">
                                       {isQExpanded ? 'Hide answer' : 'View answer'}
                                     </span>
@@ -537,9 +544,12 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                       {q.options && q.options.length > 0 && (
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                           {q.options.map((opt, i) => {
+                                            const letterMatch = q.answer.trim().match(/^([A-Da-d])(?:[.)])?$/);
                                             const isCorrect =
                                               opt === q.answer ||
-                                              `${String.fromCharCode(65 + i)}. ${opt}` === q.answer;
+                                              `${String.fromCharCode(65 + i)}. ${opt}` === q.answer ||
+                                              normalizeComparableAnswer(opt) === normalizeComparableAnswer(q.answer) ||
+                                              Boolean(letterMatch && letterMatch[1].toUpperCase() === String.fromCharCode(65 + i));
                                             return (
                                               <div
                                                 key={i}
@@ -553,7 +563,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                                   <span className="font-semibold mr-1.5">
                                                     {String.fromCharCode(65 + i)}.
                                                   </span>
-                                                  {opt}
+                                                  <MathContent variant="inline">{opt}</MathContent>
                                                 </span>
                                                 {isCorrect && (
                                                   <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0" />
@@ -570,9 +580,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                             Answer
                                           </h4>
                                           <div className="prose prose-blue prose-sm max-w-none text-[#1E293B]">
-                                            <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                                              {q.answer}
-                                            </Markdown>
+                                            <MathContent>{q.answer}</MathContent>
                                           </div>
                                         </div>
 
@@ -581,9 +589,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                             Explanation
                                           </h4>
                                           <div className="prose prose-sm max-w-none text-[#334155]">
-                                            <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                                              {q.explanation}
-                                            </Markdown>
+                                            <MathContent>{q.explanation}</MathContent>
                                           </div>
                                         </div>
                                       </div>
@@ -593,9 +599,9 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                           <h4 className="text-[11px] font-bold text-[#15803D] uppercase tracking-[0.06em] mb-1">
                                             Simpler Explanation
                                           </h4>
-                                          <p className="text-sm text-[#14532D] leading-relaxed">
-                                            {simplerExplanations[q.id]}
-                                          </p>
+                                          <div className="prose prose-sm max-w-none text-[#14532D] leading-relaxed">
+                                            <MathContent>{simplerExplanations[q.id]}</MathContent>
+                                          </div>
                                         </div>
                                       )}
 

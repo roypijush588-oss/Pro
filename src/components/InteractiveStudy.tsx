@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Loader2, BookOpen, ListChecks, ArrowLeft, RotateCcw, CheckCircle2, XCircle, ChevronRight, Zap, WifiOff } from 'lucide-react';
 import { generateInteractiveStudy, formatGeminiErrorMessage } from '../lib/gemini';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { MathContent } from './MathContent';
 
 interface StudyData {
   keyPoints: string[];
@@ -197,7 +198,9 @@ export function InteractiveStudy() {
                   <div className="w-6 h-6 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center flex-shrink-0 text-sm font-bold mt-0.5">
                     {idx + 1}
                   </div>
-                  <p className="text-gray-700 leading-relaxed">{point}</p>
+                  <div className="text-gray-700 leading-relaxed">
+                    <MathContent variant="inline">{point}</MathContent>
+                  </div>
                 </div>
               ))}
             </div>
@@ -225,7 +228,9 @@ export function InteractiveStudy() {
                         transform: 'rotateY(0deg) translateZ(1px)',
                       }}
                     >
-                      <p className="font-medium text-gray-800 break-words max-w-full">{card.front}</p>
+                      <div className="font-medium text-gray-800 break-words max-w-full">
+                        <MathContent variant="inline">{card.front}</MathContent>
+                      </div>
                     </div>
                     {/* Back */}
                     <div
@@ -236,7 +241,9 @@ export function InteractiveStudy() {
                         transform: 'rotateY(180deg) translateZ(1px)',
                       }}
                     >
-                      <p className="font-medium break-words max-w-full">{card.back}</p>
+                      <div className="font-medium break-words max-w-full">
+                        <MathContent variant="inline">{card.back}</MathContent>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -270,7 +277,9 @@ export function InteractiveStudy() {
         </div>
 
         <div className="flex-1 flex flex-col">
-          <h2 className="text-2xl font-bold text-gray-900 mb-8 leading-tight">{q.question}</h2>
+          <h2 className="text-2xl font-bold text-gray-900 mb-8 leading-tight">
+            <MathContent variant="inline">{q.question}</MathContent>
+          </h2>
 
           <div className="space-y-3 flex-1">
             {q.options.map((opt, idx) => {
@@ -297,7 +306,9 @@ export function InteractiveStudy() {
                   disabled={showStatus}
                   className={btnClass}
                 >
-                  <span>{opt}</span>
+                  <span>
+                    <MathContent variant="inline">{opt}</MathContent>
+                  </span>
                   {showStatus && isCorrect && <CheckCircle2 className="w-5 h-5 text-emerald-500" />}
                   {showStatus && isSelected && !isCorrect && <XCircle className="w-5 h-5 text-red-500" />}
                 </button>
@@ -307,7 +318,10 @@ export function InteractiveStudy() {
 
           {showExplanation && (
             <div className="mt-6 p-4 bg-blue-50 rounded-2xl border border-blue-100 animate-in fade-in slide-in-from-bottom-2">
-              <p className="text-sm text-blue-800"><span className="font-bold">Explanation:</span> {q.explanation}</p>
+              <div className="text-sm text-blue-800">
+                <span className="font-bold">Explanation:</span>{' '}
+                <MathContent variant="inline">{q.explanation}</MathContent>
+              </div>
             </div>
           )}
         </div>
@@ -361,7 +375,9 @@ export function InteractiveStudy() {
               {wrongAnswers.map((qIdx) => (
                 <li key={qIdx} className="text-sm text-red-700 flex gap-2 items-start">
                   <span className="mt-0.5">•</span>
-                  <span>{studyData.quiz[qIdx].question}</span>
+                  <span>
+                    <MathContent variant="inline">{studyData.quiz[qIdx].question}</MathContent>
+                  </span>
                 </li>
               ))}
             </ul>

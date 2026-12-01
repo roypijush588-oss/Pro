@@ -6,6 +6,7 @@ import {
   CheckSquare, Zap, BrainCircuit, RefreshCw,
   BookOpen
 } from 'lucide-react';
+import { MathContent } from './MathContent';
 
 // --- Mock Data ---
 const mockData = {
@@ -95,7 +96,7 @@ export function StudyHub() {
         >
           <div className="flex justify-between items-start gap-4">
             <h4 className="text-[#111827] dark:text-slate-200 font-medium leading-relaxed">
-              {item.q}
+              <MathContent variant="inline">{item.q}</MathContent>
             </h4>
             <button 
               onClick={(e) => toggleSave(item.id, e)}
@@ -112,7 +113,7 @@ export function StudyHub() {
                   key={idx} 
                   className={`p-3 rounded-lg border text-sm ${isExpanded && opt === item.a ? 'bg-blue-50 dark:bg-indigo-500/10 border-blue-200 dark:border-indigo-500/50 text-[#1D4ED8] dark:text-indigo-300' : 'bg-[#F8FAFC] dark:bg-slate-800/50 border-[#E5E7EB] dark:border-slate-700 text-[#475569] dark:text-slate-400'}`}
                 >
-                  {opt}
+                  <MathContent variant="inline">{opt}</MathContent>
                 </div>
               ))}
             </div>
@@ -148,14 +149,16 @@ export function StudyHub() {
               <div className="p-4 pt-0 border-t border-[#E5E7EB] dark:border-slate-700/50 bg-[#F8FAFC] dark:bg-slate-800/30">
                 <div className="mt-4 p-4 bg-white dark:bg-slate-900/50 rounded-lg border border-[#E5E7EB] dark:border-slate-700/50">
                   <h5 className="text-xs font-semibold text-[#64748B] uppercase tracking-wider mb-2">Answer</h5>
-                  <p className="text-[#111827] dark:text-slate-300 text-sm whitespace-pre-wrap leading-relaxed">
-                    {item.a}
-                  </p>
+                  <div className="text-[#111827] dark:text-slate-300 text-sm leading-relaxed">
+                    <MathContent>{item.a}</MathContent>
+                  </div>
                   
                   {item.explanation && (
                     <div className="mt-3 pt-3 border-t border-[#E5E7EB] dark:border-slate-700/50">
                       <h5 className="text-xs font-semibold text-[#64748B] uppercase tracking-wider mb-1">Explanation</h5>
-                      <p className="text-[#475569] dark:text-slate-400 text-sm">{item.explanation}</p>
+                      <div className="text-[#475569] dark:text-slate-400 text-sm">
+                        <MathContent>{item.explanation}</MathContent>
+                      </div>
                     </div>
                   )}
 

@@ -14,10 +14,7 @@ import {
   Send,
   ArrowLeft,
 } from 'lucide-react';
-import Markdown from 'react-markdown';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
-import 'katex/dist/katex.min.css';
+import { MathContent } from './MathContent';
 import { chatWithSummary, formatGeminiErrorMessage, generateSpeech } from '../lib/gemini';
 import {
   base64WavToObjectUrl,
@@ -406,9 +403,7 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
               />
             ) : (
               <div className="prose prose-blue max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827]">
-                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                  {editedSummary}
-                </Markdown>
+                <MathContent>{editedSummary}</MathContent>
               </div>
             )}
           </div>
@@ -449,8 +444,12 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
                         : 'bg-[#F1F5F9] text-[#111827] rounded-tl-sm'
                     }`}
                   >
-                    <div className="prose prose-sm max-w-none prose-p:my-1">
-                      <Markdown>{msg.content}</Markdown>
+                    <div
+                      className={`prose prose-sm max-w-none prose-p:my-1 ${
+                        msg.role === 'user' ? 'prose-invert text-white' : ''
+                      }`}
+                    >
+                      <MathContent>{msg.content}</MathContent>
                     </div>
                   </div>
                 </div>

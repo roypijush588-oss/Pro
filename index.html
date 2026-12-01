@@ -15,7 +15,7 @@
     <title>PRO</title>
     <meta property="og:title" content="PRO" />
     <meta property="og:description" content="Snap a picture of a textbook page or notes, and PRO will act as your personal AI tutor. It summarizes the topic, explains concepts, and generates flashcards, quizzes, and study guides." />
-    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.tailwindcss.com?plugins=typography"></script>
     <script>
       tailwind.config = { darkMode: 'class' };
     </script>
@@ -55,6 +55,9 @@
           inlineMath: [['\\(', '\\)']],
           displayMath: [['\\[', '\\]']],
           processEscapes: true
+        },
+        options: {
+          ignoreHtmlClass: 'tex2jax_ignore|katex|katex-display'
         }
       };
     </script>

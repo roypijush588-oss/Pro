@@ -4,11 +4,8 @@ import { Zap, Download } from 'lucide-react';
 import { generateRevisionContent, formatGeminiErrorMessage } from '../lib/gemini';
 import { prepareImageDataUrl } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import Markdown from 'react-markdown';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
-import 'katex/dist/katex.min.css';
 import html2pdf from 'html2pdf.js';
+import { MathContent } from './MathContent';
 import { PageHeader, SectionHeader } from './ui/Typography';
 import { SourceWorkspace, SourceInputType } from './ui/SourceWorkspace';
 import { Surface } from './ui/Surface';
@@ -123,9 +120,7 @@ export function RevisionAssistant() {
           />
           <Surface variant="elevated" padding="lg">
             <div className="prose prose-blue max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827]" ref={contentRef}>
-              <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                {revisionContent}
-              </Markdown>
+              <MathContent>{revisionContent}</MathContent>
             </div>
           </Surface>
         </motion.div>

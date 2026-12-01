@@ -31,6 +31,7 @@ import {
 } from '../server/pdfHandler.ts';
 import {
   QuotaExceededError,
+  isTimeoutErrorMessage,
   parseAudioDataUrl,
   parseDataUrl,
   parsePdfDataUrl,
@@ -426,6 +427,17 @@ test('API error handling: masks raw internal errors and secret config details fr
   sendGeminiError(quotaMock.res, new QuotaExceededError('AI service rate limit reached (429). Please retry in ~30s.', 30));
   assert.equal(quotaMock.res.statusCode, 429);
   assert.equal(quotaMock.headers.get('retry-after'), '30');
+
+  const deadlinePayload =
+    '{"error":{"code":504,"message":"Deadline expired before operation could complete.","status":"DEADLINE_EXCEEDED"}}';
+  assert.equal(isTimeoutErrorMessage(deadlinePayload), true);
+
+  const deadlineMock = createMockRes();
+  sendGeminiError(deadlineMock.res, new Error(deadlinePayload));
+  assert.equal(deadlineMock.res.statusCode, 504);
+  const deadlineBody = deadlineMock.getBodyJson<{ error: string }>();
+  assert.match(deadlineBody.error, /timed out/i);
+  assert.equal(deadlineBody.error.includes('DEADLINE_EXCEEDED'), false);
 });
 
 test('CORS protection: rejects disallowed cross-origin requests with 403 and allows same-origin', () => {
@@ -589,6 +601,18 @@ test('study-chat endpoint: validates turns, attachments, and binary limits', asy
   });
   assert.equal(badRoadmapMock.res.statusCode, 400);
 
+  const badToolReq = createMockReq({
+    body: {
+      messages: [{ role: 'user', text: 'Quadratic Equations' }],
+      selectedTool: 'unknown-plugin',
+    },
+  });
+  const badToolMock = createMockRes();
+  await handleGeminiRequest(badToolReq, badToolMock.res, 'study-chat', {
+    rateLimiter: limiter,
+  });
+  assert.equal(badToolMock.res.statusCode, 400);
+
   const validChatReq = createMockReq({
     body: {
       messages: [
@@ -601,6 +625,7 @@ test('study-chat endpoint: validates turns, attachments, and binary limits', asy
           ],
         },
       ],
+      selectedTool: 'roadmap',
       roadmap: {
         topic: 'Newton Laws',
         steps: [
@@ -618,6 +643,7 @@ test('study-chat endpoint: validates turns, attachments, and binary limits', asy
       assert.equal(endpoint, 'study-chat');
       assert.ok(Array.isArray(body.messages));
       assert.ok(body.roadmap && typeof body.roadmap === 'object');
+      assert.equal(body.selectedTool, 'roadmap');
       return {
         reply: 'Newton second law states F = ma.',
         roadmap: {

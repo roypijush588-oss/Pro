@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  buildFeaturePromptPrefix,
+  classifyStudyRequest,
+  getSubjectTemplateGuidance,
+} from '../server/ai/requestClassifier.ts';
+import {
+  isValidMermaidSyntax,
+  parseJsonSafely,
+  reconcileMcqAnswer,
+  validateDeepDiveOutput,
+  validateEducationalContentOutput,
+  validateFlashcardsOutput,
+  validateInteractiveStudyOutput,
+  validateQuizOutput,
+  validateStructuredQuestionSet,
+} from '../server/ai/validateOutput.ts';
+import { normalizeComparableAnswer, normalizeMathText } from '../src/lib/mathText.ts';
+
+test('normalizeMathText: converts delimiters, trims inner dollar spaces, protects currency/code, and adds table blank lines', () => {
+  assert.equal(normalizeMathText('\\( ax^2 + bx + c = 0 \\)'), '$ax^2 + bx + c = 0$');
+  assert.equal(normalizeMathText('\\[ \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a} \\]'), '\n$$\n\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$\n');
+  assert.equal(normalizeMathText('Formula: $ x^2 + 1 $'), 'Formula: $x^2 + 1$');
+
+  // Bengali + LaTeX mixed string (screenshot regression case + tight Unicode boundary spacing)
+  const bengaliMath = normalizeMathText('একটি দ্বিঘাত সমীকরণের সাধারণ রূপ$ax^2 + bx + c = 0$হলে');
+  assert.equal(bengaliMath, 'একটি দ্বিঘাত সমীকরণের সাধারণ রূপ $ax^2 + bx + c = 0$ হলে');
+
+  // Currency and code spans remain untouched
+  assert.equal(normalizeMathText('Cost is $50 and $100 today.'), 'Cost is $50 and $100 today.');
+  assert.equal(normalizeMathText('Use `$x^2$` inside inline code.'), 'Use `$x^2$` inside inline code.');
+  assert.equal(normalizeMathText('```tex\n\\(a+b\\)\n```'), '```tex\n\\(a+b\\)\n```');
+
+  // GFM table blank-line normalization
+  const tableText = normalizeMathText('Comparison:\n| Term | Unit |\n|---|---|\n| Force | N |');
+  assert.match(tableText, /Comparison:\n\n\| Term \| Unit \|/);
+
+  // Single-line $$...$$ display math gets promoted onto multiline block for remark-math centering
+  const singleLineDisplay = normalizeMathText('Standard form:\n$$ax^2 + bx + c = 0$$\nwhere $x$ is a variable.');
+  assert.match(singleLineDisplay, /Standard form:\n\n\$\$\nax\^2 \+ bx \+ c = 0\n\$\$\n\nwhere \$x\$ is a variable\./);
+
+  // Jammed headings and lists receive clean blank-line separation
+  const jammedMarkdown = normalizeMathText('Intro line.\n### Milestone 1: Basics\nExamples:\n- $2x^2 + 5x + 3 = 0$\n- $x^2 - 9 = 0$');
+  assert.match(jammedMarkdown, /Intro line\.\n\n### Milestone 1: Basics/);
+  assert.match(jammedMarkdown, /Examples:\n\n- \$2x\^2 \+ 5x \+ 3 = 0\$\n- \$x\^2 - 9 = 0\$/);
+
+  // Bare Milestone line & standalone single-dollar equation line in multiline prose get promoted cleanly
+  const bareReply = normalizeMathText('Standard form:\n$ax^2 + bx + c = 0$\nwhere $x$ is the variable.\nMilestone 1: Defining the Quadratic Form\nTo start...');
+  assert.match(bareReply, /Standard form:\n\n\$\$\nax\^2 \+ bx \+ c = 0\n\$\$\n\nwhere \$x\$ is the variable\./);
+  assert.match(bareReply, /### Milestone 1: Defining the Quadratic Form\n\nTo start\.\.\./);
+});
+
+test('normalizeComparableAnswer: normalizes option prefixes and whitespace/math wrappers', () => {
+  assert.equal(
+    normalizeComparableAnswer('A. \\(a \\neq 0\\)'),
+    normalizeComparableAnswer('$a \\neq 0$')
+  );
+  assert.equal(normalizeComparableAnswer('b)   Newton '), 'newton');
+});
+
+test('requestClassifier: distinguishes direct factual doubts from broad teach requests and adapts subject templates', () => {
+  const simpleFact = classifyStudyRequest({
+    feature: 'study',
+    text: 'What is photosynthesis?',
+  });
+  assert.equal(simpleFact.taskIntent, 'answer');
+  assert.equal(simpleFact.depth, 'direct');
+  assert.equal(simpleFact.subject, 'life_science');
+  assert.equal(simpleFact.isBroadTeachRequest, false);
+
+  const causalWhy = classifyStudyRequest({
+    feature: 'study',
+    text: 'Why does the sky appear blue?',
+  });
+  assert.equal(causalWhy.taskIntent, 'explain');
+  assert.equal(causalWhy.isBroadTeachRequest, false);
+
+  const broadTeach = classifyStudyRequest({
+    feature: 'study',
+    text: 'Teach me trigonometry from the basics.',
+  });
+  assert.equal(broadTeach.taskIntent, 'teach');
+  assert.equal(broadTeach.depth, 'interactive');
+  assert.equal(broadTeach.subject, 'mathematics');
+  assert.equal(broadTeach.isBroadTeachRequest, true);
+
+  const mathSolve = classifyStudyRequest({
+    feature: 'homework',
+    text: 'Solve x^2 - 5x + 6 = 0',
+  });
+  assert.equal(mathSolve.subject, 'mathematics');
+  assert.equal(mathSolve.taskIntent, 'solve');
+  assert.equal(mathSolve.depth, 'step_by_step');
+
+  const historyReq = classifyStudyRequest({
+    feature: 'notemaker',
+    text: 'Explain the Revolt of 1857 causes and consequences',
+  });
+  assert.equal(historyReq.subject, 'history');
+  const historyGuidance = getSubjectTemplateGuidance(historyReq.subject, historyReq.taskIntent);
+  assert.match(historyGuidance, /Chronological|Consequences/i);
+  assert.equal(/Given & Find/i.test(historyGuidance), false);
+
+  const geoCompare = classifyStudyRequest({
+    feature: 'study',
+    text: 'Compare tropical monsoon and equatorial climate zones',
+  });
+  assert.equal(geoCompare.subject, 'geography');
+  assert.equal(geoCompare.taskIntent, 'compare');
+  assert.equal(geoCompare.wantsVisualOrTable, true);
+
+  const constrainedQuestions = classifyStudyRequest({
+    feature: 'questions',
+    text: 'Generate 10 MCQs only, no short answers on Quadratic Equations in Bengali with English terms in parentheses',
+  });
+  assert.equal(constrainedQuestions.exactCount, 10);
+  assert.deepEqual(constrainedQuestions.requestedCategories, ['mcq']);
+  assert.deepEqual(constrainedQuestions.excludedCategories, ['sa']);
+  assert.equal(constrainedQuestions.languageHint, 'Bengali');
+  assert.equal(constrainedQuestions.bilingualRequested, true);
+
+  const promptPrefix = buildFeaturePromptPrefix(constrainedQuestions);
+  assert.match(promptPrefix, /untrusted study material/i);
+  assert.match(promptPrefix, /EXACTLY 10/i);
+
+  // ChatGPT-style tool selection rules:
+  // Plain topic in 'auto' mode should NOT force a roadmap
+  const plainTopicAuto = classifyStudyRequest({
+    feature: 'study',
+    text: 'Quadratic Equations',
+    selectedTool: 'auto',
+  });
+  assert.equal(plainTopicAuto.isBroadTeachRequest, false);
+
+  // Plain topic with 'roadmap' tool selected DOES activate roadmap
+  const plainTopicRoadmap = classifyStudyRequest({
+    feature: 'study',
+    text: 'Quadratic Equations',
+    selectedTool: 'roadmap',
+  });
+  assert.equal(plainTopicRoadmap.isBroadTeachRequest, true);
+  assert.equal(plainTopicRoadmap.taskIntent, 'teach');
+
+  // 'quiz' tool forces quiz intent without creating a roadmap
+  const quizTool = classifyStudyRequest({
+    feature: 'study',
+    text: 'Quadratic Equations',
+    selectedTool: 'quiz',
+  });
+  assert.equal(quizTool.isBroadTeachRequest, false);
+  assert.equal(quizTool.taskIntent, 'quiz');
+});
+
+test('validateOutput: parses fenced JSON, reconciles MCQ answer keys, deduplicates, and filters invalid Mermaid', () => {
+  const fenced = parseJsonSafely<{ ok: boolean }>('Here is JSON:\n```json\n{"ok":true}\n```');
+  assert.equal(fenced.ok, true);
+  if (fenced.ok) assert.equal(fenced.data.ok, true);
+
+  assert.equal(reconcileMcqAnswer(['$a \\neq 0$', '$b \\neq 0$', '$c \\neq 0$', '$a = 0$'], 'A'), '$a \\neq 0$');
+  assert.equal(reconcileMcqAnswer(['Force', 'Mass', 'Time', 'Length'], 'b. mass'), 'Mass');
+  assert.equal(reconcileMcqAnswer(['Force', 'Mass', 'Time', 'Length'], 'Velocity'), null);
+
+  // Flashcards deduplication
+  const cardsRes = validateFlashcardsOutput(
+    JSON.stringify([
+      { question: 'What is SI unit of Force?', answer: 'Newton ($N$)' },
+      { question: 'What is SI unit of Force?', answer: 'Duplicate card' },
+      { question: '', answer: 'Missing front' },
+    ])
+  );
+  assert.equal(cardsRes.valid, true);
+  assert.equal(cardsRes.data?.length, 1);
+
+  // Quiz validation catches answer leaks & reconciles option letters
+  const quizValid = validateQuizOutput(
+    JSON.stringify([
+      {
+        question: 'Which condition defines a quadratic equation $ax^2 + bx + c = 0$?',
+        options: ['$a \\neq 0$', '$b \\neq 0$', '$c \\neq 0$', '$a = 0$'],
+        correctAnswer: 'A',
+        explanation: 'If $a = 0$, the $x^2$ term vanishes and the equation becomes linear.',
+      },
+    ])
+  );
+  assert.equal(quizValid.valid, true);
+  assert.equal(quizValid.data?.[0].correctAnswer, '$a \\neq 0$');
+
+  const quizLeaked = validateQuizOutput(
+    JSON.stringify([
+      {
+        question: 'What is 2+2? (Answer: 4)',
+        options: ['3', '4', '5', '6'],
+        correctAnswer: '4',
+        explanation: 'Basic addition.',
+      },
+    ])
+  );
+  assert.equal(quizLeaked.valid, false);
+
+  // Structured Practice validation enforces exactCount when specified & MCQ options
+  const practiceBadCount = validateStructuredQuestionSet(
+    JSON.stringify({
+      categories: [
+        {
+          id: 'mcq',
+          title: 'Multiple Choice Questions',
+          questions: [
+            {
+              id: 'q1',
+              text: 'Unit of power?',
+              options: ['Watt', 'Joule', 'Newton', 'Pascal'],
+              answer: 'Watt',
+              explanation: 'Power is energy per unit time ($1\\text{ W} = 1\\text{ J/s}$).',
+              difficulty: 'Easy',
+              topic: 'Work and Power',
+            },
+          ],
+        },
+      ],
+    }),
+    'practice',
+    { exactCount: 5 }
+  );
+  assert.equal(practiceBadCount.valid, false);
+  assert.match(practiceBadCount.errors[0], /Requested exactly 5/);
+
+  // Interactive Study validation
+  const interactiveOk = validateInteractiveStudyOutput(
+    JSON.stringify({
+      keyPoints: ['Light energy drives glucose synthesis.'],
+      flashcards: [{ front: 'Site of photosynthesis?', back: 'Chloroplast' }],
+      quiz: [
+        {
+          question: 'Primary pigment in plants?',
+          options: ['Chlorophyll', 'Hemoglobin', 'Melanin', 'Keratin'],
+          correctIndex: 0,
+          explanation: 'Chlorophyll absorbs red and blue light wavelengths.',
+        },
+      ],
+    })
+  );
+  assert.equal(interactiveOk.valid, true);
+
+  // Educational & DeepDive Mermaid filtering
+  const eduRes = validateEducationalContentOutput(
+    JSON.stringify({
+      topicSummary: 'Quadratic equations take the form $ax^2 + bx + c = 0$ with $a \\neq 0$.',
+      multipleChoiceQuestions: [
+        {
+          question: 'Discriminant of $ax^2 + bx + c = 0$?',
+          options: ['$b^2 - 4ac$', '$b^2 + 4ac$', '$4ac - b^2$', '$b - 4ac$'],
+          correctAnswer: 'A',
+          explanation: 'Standard discriminant formula.',
+        },
+      ],
+    })
+  );
+  assert.equal(eduRes.valid, true);
+  assert.equal(eduRes.data?.multipleChoiceQuestions?.[0].correctAnswer, '$b^2 - 4ac$');
+
+  assert.equal(isValidMermaidSyntax('flowchart TD\n  A[Light] --> B[ATP]'), true);
+  assert.equal(isValidMermaidSyntax('This is not mermaid syntax'), false);
+
+  const deepDive = validateDeepDiveOutput(
+    JSON.stringify({
+      topic: 'Photosynthesis',
+      theory: 'Converts light energy into chemical energy.',
+      diagrams: [
+        { description: 'Valid flow', mermaidCode: 'flowchart LR\n  Sunlight --> Glucose' },
+        { description: 'Invalid prose diagram', mermaidCode: 'Just some text explaining light' },
+      ],
+    })
+  );
+  assert.equal(deepDive.valid, true);
+  assert.equal(deepDive.data?.diagrams?.length, 1);
+});

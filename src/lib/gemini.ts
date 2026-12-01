@@ -279,6 +279,8 @@ export interface StudyRoadmap {
   currentStepIndex: number;
 }
 
+export type StudyToolMode = 'auto' | 'roadmap' | 'quiz' | 'solver' | 'explain';
+
 export interface StudyChatResult {
   reply: string;
   roadmap: StudyRoadmap | null;
@@ -286,11 +288,13 @@ export interface StudyChatResult {
 
 export async function studyChat(
   messages: StudyChatTurn[],
-  roadmap?: StudyRoadmap | null
+  roadmap?: StudyRoadmap | null,
+  selectedTool: StudyToolMode = 'auto'
 ): Promise<StudyChatResult> {
   const result = await postGemini<StudyChatResult | string>('study-chat', {
     messages,
     ...(roadmap ? { roadmap } : {}),
+    ...(selectedTool && selectedTool !== 'auto' ? { selectedTool } : {}),
   });
 
   if (typeof result === 'string') {

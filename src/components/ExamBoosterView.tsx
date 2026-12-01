@@ -13,6 +13,8 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
+import { MathContent } from './MathContent';
+import { normalizeComparableAnswer } from '../lib/mathText';
 import { PageHeader, SectionHeader } from './ui/Typography';
 import { Surface } from './ui/Surface';
 import { SelectField } from './ui/InputField';
@@ -86,11 +88,33 @@ export function ExamBoosterView() {
     setAnswers((prev) => ({ ...prev, [qIndex]: option }));
   };
 
+  const isCorrectChoice = (option: string, correctAnswer: string, oIndex: number) => {
+    if (!correctAnswer) return false;
+    if (option === correctAnswer || `${String.fromCharCode(65 + oIndex)}. ${option}` === correctAnswer) {
+      return true;
+    }
+    const normOpt = normalizeComparableAnswer(option);
+    const normAns = normalizeComparableAnswer(correctAnswer);
+    if (normOpt && normAns && normOpt === normAns) {
+      return true;
+    }
+    const letterMatch = correctAnswer.trim().match(/^([A-Da-d])(?:[.)])?$/);
+    if (letterMatch && letterMatch[1].toUpperCase() === String.fromCharCode(65 + oIndex)) {
+      return true;
+    }
+    return false;
+  };
+
   const calculateScore = () => {
     if (!activeSet) return 0;
     let score = 0;
     activeSet.questions.forEach((q, idx) => {
-      if (answers[idx] === q.correctAnswer) score++;
+      const selected = answers[idx];
+      if (!selected) return;
+      const oIdx = q.options.findIndex((o) => o === selected);
+      if (oIdx >= 0 && isCorrectChoice(selected, q.correctAnswer, oIdx)) {
+        score++;
+      }
     });
     return score;
   };
@@ -213,13 +237,13 @@ export function ExamBoosterView() {
                   <span className="text-[#64748B] font-mono text-sm mr-2 tabular-nums">
                     {qIndex + 1}.
                   </span>
-                  {q.question}
+                  <MathContent variant="inline">{q.question}</MathContent>
                 </h4>
 
                 <div className="space-y-2" role="radiogroup" aria-label={`Question ${qIndex + 1}`}>
                   {q.options.map((option, oIndex) => {
                     const isSelected = answers[qIndex] === option;
-                    const isCorrect = option === q.correctAnswer;
+                    const isCorrect = isCorrectChoice(option, q.correctAnswer, oIndex);
 
                     let optionClass =
                       'bg-white border-[#E5E7EB] hover:bg-[#F8FAFC] text-[#111827]';
@@ -249,7 +273,9 @@ export function ExamBoosterView() {
                         disabled={showResults}
                         className={`w-full text-left px-4 py-3.5 min-h-[48px] rounded-xl border transition-colors flex items-center justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 ${optionClass}`}
                       >
-                        <span className="text-sm sm:text-[15px] font-medium">{option}</span>
+                        <span className="text-sm sm:text-[15px] font-medium">
+                          <MathContent variant="inline">{option}</MathContent>
+                        </span>
                         {showResults && isCorrect && (
                           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D] shrink-0">
                             <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
@@ -270,7 +296,7 @@ export function ExamBoosterView() {
                 {showResults && (
                   <div className="p-3.5 bg-[#F8FAFC] rounded-xl border border-[#E5E7EB] text-sm text-[#334155]">
                     <span className="font-semibold text-[#111827]">Explanation: </span>
-                    {q.explanation}
+                    <MathContent variant="inline">{q.explanation}</MathContent>
                   </div>
                 )}
               </Surface>
