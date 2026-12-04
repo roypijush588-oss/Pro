@@ -34,6 +34,11 @@ import { PrimaryButton, SecondaryButton } from './ui/Button';
 import { StatusPill } from './ui/StatusIndicator';
 import { EmptyState } from './ui/EmptyState';
 import { ErrorBanner } from './ErrorBanner';
+import { useStore } from '../store/useStore';
+import {
+  deriveHistoryTitle,
+  formatStructuredQuestionsMarkdown,
+} from '../lib/historyUtils';
 
 interface Question {
   id: string;
@@ -60,6 +65,8 @@ interface QuestionGeneratorProps {
 }
 
 export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
+  const addNote = useStore((state) => state.addNote);
+  const historyEntryIdRef = useRef<string | null>(null);
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -219,6 +226,23 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
           if (parsed.categories.length > 0) {
             setExpandedCategory(parsed.categories[0].id);
           }
+          const markdown = formatStructuredQuestionsMarkdown(parsed.categories);
+          if (markdown) {
+            const entryId = `qbank-${Date.now()}`;
+            historyEntryIdRef.current = entryId;
+            const firstTopic = parsed.categories[0]?.questions[0]?.topic || '';
+            addNote({
+              id: entryId,
+              title: deriveHistoryTitle(text, firstTopic ? `# ${firstTopic}` : '', 'Question Bank'),
+              originalText: text.trim() || 'Uploaded topic image',
+              summary: markdown,
+              date: new Date().toISOString(),
+              folder: 'Questions',
+              origin: 'questions',
+              originDetail: 'Question Bank',
+              syncSource: 'online',
+            });
+          }
         } catch (parseError) {
           console.error('JSON Parse Error:', parseError, 'Raw Result:', result);
           setErrorMessage(
@@ -271,19 +295,36 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
       if (result) {
         const parsed = JSON.parse(result) as StructuredData;
         setData((prev) => {
-          if (!prev) return parsed;
-          const merged = prev.categories.map((cat) => {
-            const incoming = parsed.categories.find(
-              (c) => c.id === cat.id || c.title === cat.title
-            );
-            if (!incoming) return cat;
-            const stamped = incoming.questions.map((q, idx) => ({
-              ...q,
-              id: `${q.id}-more-${Date.now()}-${idx}`,
-            }));
-            return { ...cat, questions: [...cat.questions, ...stamped] };
-          });
-          return { categories: merged };
+          const nextData = !prev
+            ? parsed
+            : {
+                categories: prev.categories.map((cat) => {
+                  const incoming = parsed.categories.find(
+                    (c) => c.id === cat.id || c.title === cat.title
+                  );
+                  if (!incoming) return cat;
+                  const stamped = incoming.questions.map((q, idx) => ({
+                    ...q,
+                    id: `${q.id}-more-${Date.now()}-${idx}`,
+                  }));
+                  return { ...cat, questions: [...cat.questions, ...stamped] };
+                }),
+              };
+          const markdown = formatStructuredQuestionsMarkdown(nextData.categories);
+          if (markdown && historyEntryIdRef.current) {
+            addNote({
+              id: historyEntryIdRef.current,
+              title: deriveHistoryTitle(text, '', 'Question Bank'),
+              originalText: text.trim() || 'Uploaded topic image',
+              summary: markdown,
+              date: new Date().toISOString(),
+              folder: 'Questions',
+              origin: 'questions',
+              originDetail: 'Question Bank',
+              syncSource: 'online',
+            });
+          }
+          return nextData;
         });
       }
     } catch (error: unknown) {

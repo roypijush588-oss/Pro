@@ -23,6 +23,11 @@ import { PrimaryButton, SecondaryButton, IconButton } from './ui/Button';
 import { ProgressIndicator } from './ui/ProgressIndicator';
 import { StatusPill } from './ui/StatusIndicator';
 import { ConfirmDialog } from './ui/Modal';
+import { useStore } from '../store/useStore';
+import {
+  deriveHistoryTitle,
+  formatStructuredQuestionsMarkdown,
+} from '../lib/historyUtils';
 
 interface Question {
   id: string;
@@ -45,6 +50,7 @@ interface StructuredData {
 }
 
 export function PracticeGenerator() {
+  const addNote = useStore((state) => state.addNote);
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -116,6 +122,22 @@ export function PracticeGenerator() {
             setMissedIds([]);
             setTopicStats({});
             setIsFinished(false);
+
+            const markdown = formatStructuredQuestionsMarkdown(parsed.categories);
+            if (markdown) {
+              const firstTopic = allQuestions[0]?.topic || '';
+              addNote({
+                id: `practice-${Date.now()}`,
+                title: deriveHistoryTitle(text, firstTopic ? `# ${firstTopic}` : '', 'Practice Session'),
+                originalText: text.trim() || 'Uploaded topic image',
+                summary: markdown,
+                date: new Date().toISOString(),
+                folder: 'Questions',
+                origin: 'questions',
+                originDetail: 'Practice Prompt',
+                syncSource: 'online',
+              });
+            }
           } else {
             setErrorMessage('No questions could be generated. Please try a different topic.');
           }

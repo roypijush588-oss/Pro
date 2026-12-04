@@ -8,7 +8,7 @@ import { QuestionGenerator } from './components/QuestionGenerator';
 import { RevisionAssistant } from './components/RevisionAssistant';
 import { PracticeGenerator } from './components/PracticeGenerator';
 import { NoteView } from './components/NoteView';
-import { NotesList } from './components/NotesList';
+import { HistoryView } from './components/HistoryView';
 import { FlashcardsView } from './components/FlashcardsView';
 import { ExamBoosterView } from './components/ExamBoosterView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -26,14 +26,21 @@ const VALID_TABS = new Set([
   'revision',
   'homework',
   'notes',
+  'history',
   'flashcards',
   'exam',
 ]);
 
+function normalizeTab(tab: string | null): string | null {
+  if (!tab) return null;
+  if (tab === 'history') return 'notes';
+  return VALID_TABS.has(tab) ? tab : null;
+}
+
 function getInitialTab(): string {
   if (typeof window === 'undefined') return 'new';
-  const param = new URLSearchParams(window.location.search).get('tab');
-  return param && VALID_TABS.has(param) ? param : 'new';
+  const param = normalizeTab(new URLSearchParams(window.location.search).get('tab'));
+  return param ?? 'new';
 }
 
 function App() {
@@ -41,11 +48,12 @@ function App() {
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const addNote = useStore((state) => state.addNote);
+  const resumeChatSession = useStore((state) => state.resumeChatSession);
 
   useEffect(() => {
     const handlePopState = () => {
-      const param = new URLSearchParams(window.location.search).get('tab');
-      if (param && VALID_TABS.has(param)) {
+      const param = normalizeTab(new URLSearchParams(window.location.search).get('tab'));
+      if (param) {
         setActiveTab(param);
       }
     };
@@ -112,18 +120,29 @@ function App() {
           {activeTab === 'revision' && <RevisionAssistant />}
           {activeTab === 'homework' && <HomeworkSolver />}
           {activeTab === 'notes' && (
-            <NotesList
+            <HistoryView
               onSelectNote={(id) => {
                 setSelectedNoteId(id);
                 setActiveTab('note-view');
               }}
+              onResumeChat={(id) => {
+                if (resumeChatSession(id)) {
+                  handleTabChange('study');
+                }
+              }}
               onCreateNew={() => handleTabChange('new')}
+              onStartChat={() => handleTabChange('study')}
             />
           )}
           {activeTab === 'note-view' && selectedNoteId && (
             <NoteView
               noteId={selectedNoteId}
               onBack={() => handleTabChange('notes')}
+              onResumeChat={(id) => {
+                if (resumeChatSession(id)) {
+                  handleTabChange('study');
+                }
+              }}
             />
           )}
           {activeTab === 'flashcards' && <FlashcardsView />}

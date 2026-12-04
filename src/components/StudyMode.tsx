@@ -391,8 +391,10 @@ export function StudyMode(_props: StudyModeProps) {
   const setMessages = useStore((state) => state.setStudyChatMessages);
   const roadmap = useStore((state) => state.studyRoadmap);
   const setRoadmap = useStore((state) => state.setStudyRoadmap);
+  const activeChatSessionId = useStore((state) => state.activeChatSessionId);
+  const setActiveChatSessionId = useStore((state) => state.setActiveChatSessionId);
+  const upsertChatHistory = useStore((state) => state.upsertChatHistory);
   const clearMessages = useStore((state) => state.clearStudyChatMessages);
-  const addNote = useStore((state) => state.addNote);
   const isOnline = useOnlineStatus();
 
   const [inputText, setInputText] = useState('');
@@ -434,10 +436,32 @@ export function StudyMode(_props: StudyModeProps) {
   const toolMenuRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const autoSpeakRef = useRef(autoSpeak);
+  const lastPersistedSignatureRef = useRef<string>('');
 
   useEffect(() => {
     autoSpeakRef.current = autoSpeak;
   }, [autoSpeak]);
+
+  useEffect(() => {
+    if (messages.length === 0) {
+      lastPersistedSignatureRef.current = '';
+      return;
+    }
+    const sessionId = activeChatSessionId || `chat-${messages[0]?.createdAt || Date.now()}`;
+    const lastMsg = messages[messages.length - 1];
+    const roadmapSig = roadmap
+      ? `${roadmap.topic}:${roadmap.currentStepIndex}:${roadmap.steps.map((s) => s.status).join(',')}`
+      : '';
+    const sig = `${sessionId}|${messages.length}|${lastMsg?.id ?? ''}|${lastMsg?.text.length ?? 0}|${roadmapSig}`;
+    if (sig === lastPersistedSignatureRef.current) return;
+    lastPersistedSignatureRef.current = sig;
+
+    upsertChatHistory({
+      sessionId,
+      messages,
+      roadmap,
+    });
+  }, [messages, roadmap, activeChatSessionId, upsertChatHistory]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -735,12 +759,17 @@ export function StudyMode(_props: StudyModeProps) {
     setCanRetryLastTurn(false);
     setSavedToLibrary(false);
 
+    const nowTs = Date.now();
+    if (!activeChatSessionId) {
+      setActiveChatSessionId(`chat-${nowTs}`);
+    }
+
     const userMsg: StudyChatMessage = {
-      id: `u-${Date.now()}`,
+      id: `u-${nowTs}`,
       role: 'user',
       text: textToSend,
       attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
-      createdAt: Date.now(),
+      createdAt: nowTs,
       roadmapBefore: roadmap,
       toolMode: selectedTool,
     };
@@ -979,48 +1008,11 @@ export function StudyMode(_props: StudyModeProps) {
 
   const handleSaveChatToLibrary = () => {
     if (messages.length === 0 || savedToLibrary) return;
-    const firstUserMsg = messages.find((m) => m.role === 'user');
-    const rawTitle =
-      roadmap?.topic ||
-      firstUserMsg?.text?.trim() ||
-      firstUserMsg?.attachments?.[0]?.name ||
-      'Study Chat';
-    const title = rawTitle.length > 44 ? `${rawTitle.slice(0, 44)}...` : rawTitle;
-
-    const roadmapSection = roadmap
-      ? `### Roadmap: ${roadmap.topic}\n${roadmap.steps
-          .map(
-            (s, i) =>
-              `${i + 1}. [${s.status === 'completed' ? 'x' : s.status === 'in_progress' ? '>' : ' '}] ${s.title}`
-          )
-          .join('\n')}\n\n---\n\n`
-      : '';
-
-    const transcript =
-      roadmapSection +
-      messages
-        .map((m) => {
-          const speaker = m.role === 'user' ? '### You' : '### Tutor';
-          const filesNote = m.attachments?.length
-            ? `\n_Attached: ${m.attachments.map((a) => a.name || a.kind).join(', ')}_\n`
-            : '';
-          const imageNote = m.images?.length
-            ? m.images
-                .map((img) => `\n_Visual: ${img.caption} (${img.attribution})_`)
-                .join('') + '\n'
-            : '';
-          const cleanedText = m.text.replace(/\n*\[\[VISUAL_IMAGE(?:_\d+)?\]\]\n*/g, '\n\n').trim();
-          return `${speaker}${filesNote}${imageNote}\n${cleanedText}`;
-        })
-        .join('\n\n---\n\n');
-
-    addNote({
-      id: Date.now().toString(),
-      title,
-      originalText: firstUserMsg?.text || 'Study Mode Chat Session',
-      summary: transcript,
-      date: new Date().toISOString(),
-      folder: 'Study Mode',
+    const sessionId = activeChatSessionId || `chat-${messages[0]?.createdAt || Date.now()}`;
+    upsertChatHistory({
+      sessionId,
+      messages,
+      roadmap,
       syncSource: 'online',
     });
     setSavedToLibrary(true);

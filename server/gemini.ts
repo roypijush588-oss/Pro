@@ -11,6 +11,7 @@ import { retrieveEducationalImages, type RetrievedImage } from "./ai/imageRetrie
 export { retrieveEducationalImages, type RetrievedImage };
 import {
   cleanJsonText,
+  extractStudyChatFieldsFallback,
   parseJsonSafely,
   validateDeepDiveOutput,
   validateEducationalContentOutput,
@@ -2133,12 +2134,12 @@ Return ONLY valid JSON with keys:
 - "roadmapMode": "none" | "create" | "continue" | "clear"
 - "visuals": array of 0–4 { "query": string (2-6 word English Wikimedia search phrase), "caption": string (in learner's language) } — ONLY include visuals when genuinely needed (empty [] otherwise)
 - "topic": string (required when roadmapMode is "create" or "continue")
-- "steps": array of { "title": string, "summary": string, "status": "completed" | "in_progress" | "pending" } (required when roadmapMode is "create" or "continue")`;
+- "steps": array of { "title": string, "summary": string (keep short: 6-12 words), "status": "completed" | "in_progress" | "pending" } (required when roadmapMode is "create" or "continue")`;
 
   const response = await generateContentWithFallback({
     contents,
     omitResponseSchemaOnLite: true,
-    maxOutputTokensOnLite: 3072,
+    maxOutputTokensOnLite: 4096,
     config: {
       systemInstruction: `${STUDY_CHAT_SYSTEM_INSTRUCTION}${turnContextHint}${roadmapContext}${jsonFormatContract}`,
       responseMimeType: "application/json",
@@ -2169,14 +2170,32 @@ Return ONLY valid JSON with keys:
       .replace(/\n{3,}/g, "\n\n")
       .trim();
 
-  if (!parsedResult.ok) {
-    const cleanFallbackReply = stripHallucinatedImageMarkup(
-      rawText.replace(/\[{1,2}VISUAL_IMAGE(?:_\d+)?\]{1,2}/g, "")
-    );
-    return { reply: cleanFallbackReply, roadmap: currentRoadmap ?? null };
+  let parsed: {
+    reply?: unknown;
+    roadmapMode?: unknown;
+    topic?: unknown;
+    visuals?: Array<{ query?: unknown; caption?: unknown }>;
+    imageQuery?: unknown;
+    imageCaption?: unknown;
+    steps?: Array<{ title?: unknown; summary?: unknown; status?: unknown }>;
+  };
+
+  if (parsedResult.ok) {
+    parsed = parsedResult.data;
+  } else {
+    const salvaged = extractStudyChatFieldsFallback(rawText);
+    if (!salvaged) {
+      const cleanFallbackReply = stripHallucinatedImageMarkup(
+        rawText
+          .replace(/\[{1,2}VISUAL_IMAGE(?:_\d+)?\]{1,2}/g, "")
+          .replace(/^\s*\{\s*"reply"\s*:\s*"/i, "")
+          .replace(/"\s*,\s*"(?:roadmapMode|visuals|topic|steps)"\s*:[\s\S]*$/i, "")
+      );
+      return { reply: cleanFallbackReply, roadmap: currentRoadmap ?? null };
+    }
+    parsed = salvaged;
   }
 
-  const parsed = parsedResult.data;
   let reply = stripHallucinatedImageMarkup(
     typeof parsed.reply === "string" && parsed.reply.trim() ? parsed.reply.trim() : rawText
   );

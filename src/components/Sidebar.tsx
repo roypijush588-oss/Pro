@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { FileText, BookOpen, BrainCircuit, GraduationCap, Settings, Folder, Plus, X, Zap, ListChecks, HelpCircle, Lightbulb, Wifi, WifiOff, Trash2 } from 'lucide-react';
+import { FileText, BookOpen, BrainCircuit, GraduationCap, Settings, History, Plus, X, Zap, ListChecks, HelpCircle, Lightbulb, Wifi, WifiOff, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useStore } from '../store/useStore';
+import { inferHistoryOrigin, HISTORY_ORIGIN_META } from '../lib/historyUtils';
+import { renderOriginIcon } from './HistoryView';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
@@ -27,7 +29,7 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
     { id: 'practice', label: 'Practice', icon: ListChecks },
     { id: 'revision', label: 'Revision', icon: Zap },
     { id: 'homework', label: 'Homework', icon: BookOpen },
-    { id: 'notes', label: 'My Notes', icon: Folder },
+    { id: 'notes', label: 'History', icon: History },
     { id: 'flashcards', label: 'Flashcards', icon: BrainCircuit },
     { id: 'exam', label: 'Exam Quiz', icon: GraduationCap },
   ];
@@ -75,24 +77,31 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
 
         <div className="mt-8">
           <h3 className="px-3 text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
-            Recent Notes
+            Recent History
           </h3>
           <div className="space-y-1">
-            {notes.slice(0, 5).map((note) => (
-              <button
-                key={note.id}
-                onClick={() => {
-                  setActiveTab('notes');
-                  onSelectNote(note.id);
-                }}
-                className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-600 hover:bg-gray-100 hover:text-gray-900 truncate"
-              >
-                <FileText className="w-4 h-4 flex-shrink-0" />
-                <span className="truncate">{note.title || 'Untitled Note'}</span>
-              </button>
-            ))}
+            {notes.slice(0, 5).map((note) => {
+              const origin = inferHistoryOrigin(note);
+              const originMeta = HISTORY_ORIGIN_META[origin];
+              return (
+                <button
+                  key={note.id}
+                  onClick={() => {
+                    setActiveTab('notes');
+                    onSelectNote(note.id);
+                  }}
+                  title={`${originMeta.label}: ${note.title || 'Untitled Entry'}`}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm text-gray-600 hover:bg-gray-100 hover:text-gray-900 truncate"
+                >
+                  <span className={cn("flex-shrink-0", originMeta.textClass)}>
+                    {renderOriginIcon(origin, "w-4 h-4")}
+                  </span>
+                  <span className="truncate flex-1 text-left">{note.title || 'Untitled Entry'}</span>
+                </button>
+              );
+            })}
             {notes.length === 0 && (
-              <p className="px-3 text-sm text-gray-400 italic">No notes yet</p>
+              <p className="px-3 text-sm text-gray-400 italic">No history yet</p>
             )}
           </div>
         </div>
@@ -141,7 +150,7 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
                 <span className="font-semibold text-gray-900">{isOnline ? 'Online' : 'Offline'}</span>
               </div>
               <div className="flex justify-between">
-                <span>Saved Notes</span>
+                <span>History Items</span>
                 <span className="font-semibold text-gray-900">{notes.length}</span>
               </div>
               <div className="flex justify-between">
@@ -164,6 +173,7 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
                   flashcardSets: [],
                   quizSets: [],
                   pendingSummaries: [],
+                  activeChatSessionId: null,
                 });
                 setClearedNotice(true);
                 setTimeout(() => setClearedNotice(false), 3000);

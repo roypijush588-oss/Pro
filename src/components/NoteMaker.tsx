@@ -10,8 +10,11 @@ import { PageHeader, SectionHeader } from './ui/Typography';
 import { SourceWorkspace, SourceInputType } from './ui/SourceWorkspace';
 import { Surface } from './ui/Surface';
 import { SecondaryButton } from './ui/Button';
+import { useStore } from '../store/useStore';
+import { deriveHistoryTitle } from '../lib/historyUtils';
 
 export function NoteMaker() {
+  const addNote = useStore((state) => state.addNote);
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -47,7 +50,22 @@ export function NoteMaker() {
     setNotes(null);
     try {
       const result = await createNotes(text, imageUrl);
-      setNotes(result || 'Could not generate notes.');
+      if (result && result.trim()) {
+        setNotes(result);
+        addNote({
+          id: `notes-${Date.now()}`,
+          title: deriveHistoryTitle(text, result, 'Study Notes'),
+          originalText: text.trim() || 'Uploaded study image',
+          summary: result,
+          date: new Date().toISOString(),
+          folder: 'Study Notes',
+          origin: 'notes',
+          originDetail: imageUrl ? 'Image Notes' : 'Create Notes',
+          syncSource: 'online',
+        });
+      } else {
+        setNotes('Could not generate notes.');
+      }
     } catch (error: unknown) {
       console.error('Note creation failed:', error);
       setErrorMessage(formatGeminiErrorMessage(error, 'Failed to create notes. Please try again.'));

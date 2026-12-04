@@ -11,8 +11,11 @@ import { SourceWorkspace, SourceInputType } from './ui/SourceWorkspace';
 import { Surface } from './ui/Surface';
 import { SecondaryButton } from './ui/Button';
 import { ErrorBanner } from './ErrorBanner';
+import { useStore } from '../store/useStore';
+import { deriveHistoryTitle } from '../lib/historyUtils';
 
 export function HomeworkSolver() {
+  const addNote = useStore((state) => state.addNote);
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -48,7 +51,22 @@ export function HomeworkSolver() {
     setSolution(null);
     try {
       const result = await solveHomework(text, imageUrl);
-      setSolution(result || 'Could not generate a solution.');
+      if (result && result.trim()) {
+        setSolution(result);
+        addNote({
+          id: `hw-${Date.now()}`,
+          title: deriveHistoryTitle(text, result, 'Homework Solution'),
+          originalText: text.trim() || 'Uploaded problem image',
+          summary: result,
+          date: new Date().toISOString(),
+          folder: 'Homework',
+          origin: 'homework',
+          originDetail: imageUrl ? 'Photo Problem' : 'Step-by-Step',
+          syncSource: 'online',
+        });
+      } else {
+        setSolution('Could not generate a solution.');
+      }
     } catch (error: unknown) {
       console.error('Solving failed:', error);
       setErrorMessage(formatGeminiErrorMessage(error, 'Failed to solve homework. Please try again.'));

@@ -90,18 +90,27 @@ export function Summarizer({ onSummaryComplete }: SummarizerProps) {
         activeUrl
       );
 
+      const derivedTitle =
+        (activeText.trim()
+          ? activeText.trim().slice(0, 48) + (activeText.trim().length > 48 ? '...' : '')
+          : '') ||
+        activeUrl ||
+        'Image Summary';
+
       const newNote: Note = {
-        id: Date.now().toString(),
-        title:
-          (activeText.trim()
-            ? activeText.trim().slice(0, 30) + (activeText.trim().length > 30 ? '...' : '')
-            : '') ||
-          activeUrl ||
-          'Image Summary',
+        id: `summary-${Date.now()}`,
+        title: derivedTitle,
         originalText: activeText || activeUrl || 'Image content',
         summary: summaryText,
         date: new Date().toISOString(),
-        folder: 'Uncategorized',
+        folder: 'Summaries',
+        origin: 'summary',
+        originDetail:
+          inputType === 'url'
+            ? 'Web Link'
+            : inputType === 'image'
+              ? 'Image Summary'
+              : options.mode,
       };
 
       onSummaryComplete(newNote);

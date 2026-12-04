@@ -130,9 +130,9 @@ export const NAV_ITEMS: NavItemConfig[] = [
   },
   {
     id: 'notes',
-    label: 'My Notes',
-    shortLabel: 'Library',
-    description: 'Browse, search, edit, and export notes',
+    label: 'History',
+    shortLabel: 'History',
+    description: 'Browse chats, summaries, questions, and study notes',
     group: 'Library',
     icon: Folder,
   },
@@ -154,7 +154,7 @@ const NAV_GROUPS: NavItemConfig['group'][] = [
 ];
 
 function getTabTitle(tab: string): string {
-  if (tab === 'note-view') return 'Note Reader';
+  if (tab === 'note-view') return 'History Item';
   return NAV_ITEMS.find((item) => item.id === tab)?.label ?? 'PRO';
 }
 
@@ -316,7 +316,7 @@ export function AppShell({
           {!isRailCollapsed && (
             <div className="pt-2 border-t border-[#E5E7EB]">
               <p className="px-2.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#64748B] mb-2">
-                Recent Notes
+                Recent History
               </p>
               <div className="space-y-0.5">
                 {notes.slice(0, 4).map((note) => (
@@ -327,11 +327,11 @@ export function AppShell({
                     className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-[#475569] hover:text-[#111827] hover:bg-[#F8FAFC] transition-colors truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
                   >
                     <FileText className="w-3.5 h-3.5 shrink-0 text-[#94A3B8]" />
-                    <span className="truncate">{note.title || 'Untitled Note'}</span>
+                    <span className="truncate">{note.title || 'Untitled Entry'}</span>
                   </button>
                 ))}
                 {notes.length === 0 && (
-                  <p className="px-2.5 text-xs text-[#94A3B8]">No saved notes yet</p>
+                  <p className="px-2.5 text-xs text-[#94A3B8]">No history yet</p>
                 )}
               </div>
             </div>
@@ -585,7 +585,7 @@ export function AppShell({
           {notes.length > 0 && (
             <div className="space-y-2 pt-2 border-t border-[#E5E7EB]">
               <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[#64748B]">
-                Recent Notes
+                Recent History
               </h3>
               <div className="space-y-1">
                 {notes.slice(0, 4).map((note) => (
@@ -599,7 +599,7 @@ export function AppShell({
                     className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-xl bg-[#F8FAFC] hover:bg-[#EFF6FF] text-left text-sm text-[#111827] transition-colors"
                   >
                     <span className="truncate font-medium">
-                      {note.title || 'Untitled Note'}
+                      {note.title || 'Untitled Entry'}
                     </span>
                     <span className="text-xs text-[#64748B] shrink-0">
                       {note.date ? new Date(note.date).toLocaleDateString() : 'Saved'}

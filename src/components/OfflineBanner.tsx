@@ -48,12 +48,14 @@ export const OfflineBanner: React.FC = () => {
               : trimmedText
             : item.url || 'Synced Summary';
           addNote({
-            id: Date.now().toString(),
+            id: `summary-sync-${Date.now()}`,
             title: syncedTitle,
             originalText: item.text || item.url,
             summary: summaryText,
             date: new Date().toISOString(),
-            folder: 'Synced Offline Queue',
+            folder: 'Summaries',
+            origin: 'summary',
+            originDetail: 'Synced from Queue',
             syncSource: 'synced',
           });
           removeQueuedSummary(item.id);
@@ -69,7 +71,7 @@ export const OfflineBanner: React.FC = () => {
 
       if (!cancelled && syncedCount > 0) {
         setSyncMessage(
-          `Synced ${syncedCount} queued ${syncedCount === 1 ? 'summary' : 'summaries'} to My Notes.`
+          `Synced ${syncedCount} queued ${syncedCount === 1 ? 'summary' : 'summaries'} to History.`
         );
         setTimeout(() => setSyncMessage(null), 5000);
       }

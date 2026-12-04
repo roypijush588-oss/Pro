@@ -10,8 +10,11 @@ import { PageHeader, SectionHeader } from './ui/Typography';
 import { SourceWorkspace, SourceInputType } from './ui/SourceWorkspace';
 import { Surface } from './ui/Surface';
 import { SecondaryButton } from './ui/Button';
+import { useStore } from '../store/useStore';
+import { deriveHistoryTitle } from '../lib/historyUtils';
 
 export function RevisionAssistant() {
+  const addNote = useStore((state) => state.addNote);
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -47,7 +50,22 @@ export function RevisionAssistant() {
     setRevisionContent(null);
     try {
       const result = await generateRevisionContent(text, imageUrl);
-      setRevisionContent(result || 'Could not generate revision content.');
+      if (result && result.trim()) {
+        setRevisionContent(result);
+        addNote({
+          id: `rev-${Date.now()}`,
+          title: deriveHistoryTitle(text, result, 'Quick Revision Sheet'),
+          originalText: text.trim() || 'Uploaded topic image',
+          summary: result,
+          date: new Date().toISOString(),
+          folder: 'Revision',
+          origin: 'revision',
+          originDetail: imageUrl ? 'Image Recap' : 'Quick Revision',
+          syncSource: 'online',
+        });
+      } else {
+        setRevisionContent('Could not generate revision content.');
+      }
     } catch (error: unknown) {
       console.error('Revision generation failed:', error);
       setErrorMessage(formatGeminiErrorMessage(error, 'Failed to generate revision content. Please try again.'));

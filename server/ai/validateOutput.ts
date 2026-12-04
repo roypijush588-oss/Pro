@@ -58,6 +58,43 @@ export interface StructuredQuestionSetOutput {
 const VALID_MERMAID_HEADER_RE =
   /^(?:%%\{[\s\S]*?\}%%\s*)?(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|mindmap|timeline|quadrantChart|gitGraph|requirementDiagram)\b/;
 
+export function repairControlCorruptedLatex(input: string): string {
+  if (!input) return input;
+  let repaired = input
+    // Recover single-backslashed LaTeX commands turned into control chars by JSON.parse
+    .replace(/\u000c([a-zA-Z])/g, "\\f$1")
+    .replace(/\u0008([a-zA-Z])/g, "\\b$1")
+    .replace(/\u000d(ight|ho|angle|ceil|floor|m\b|arrow)/g, "\\r$1")
+    .replace(
+      /\t(an|heta|ext|imes|au|o\b|riangle|op|frac|ilde|iny|anh|herefore)/g,
+      "\\t$1"
+    );
+
+  // Inside math delimiters, also recover \n that came from single-backslashed \neq, \notin, \nabla, \not
+  repaired = repaired.replace(
+    /(\$\$[\s\S]*?\$\$|\$(?!\$)[^$\n]+?\$(?!\$))/g,
+    (mathSpan) => mathSpan.replace(/\n(eq|otin|ot\b|abla|ewline)/g, "\\n$1")
+  );
+  return repaired;
+}
+
+function sanitizeParsedStrings<T>(value: T): T {
+  if (typeof value === "string") {
+    return repairControlCorruptedLatex(value) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeParsedStrings(item)) as unknown as T;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeParsedStrings(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export function cleanJsonText(raw: string): string {
   let text = raw
     .replace(/^\uFEFF/, "")
@@ -65,21 +102,195 @@ export function cleanJsonText(raw: string): string {
     .replace(/\s*```$/i, "")
     .trim();
 
-  // If still wrapped inside prose, extract outermost object or array
   const firstBrace = text.indexOf("{");
   const firstBracket = text.indexOf("[");
-  if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) {
-    const lastBrace = text.lastIndexOf("}");
-    if (lastBrace > firstBrace) {
-      text = text.slice(firstBrace, lastBrace + 1);
+  const startIdx =
+    firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)
+      ? firstBrace
+      : firstBracket;
+
+  if (startIdx === -1) {
+    return text;
+  }
+
+  text = text.slice(startIdx);
+
+  // Only trim trailing text AFTER the top-level JSON structure balances cleanly at depth 0.
+  // Never slice to an inner '}' when an outer object/array was truncated.
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
     }
-  } else if (firstBracket !== -1) {
-    const lastBracket = text.lastIndexOf("]");
-    if (lastBracket > firstBracket) {
-      text = text.slice(firstBracket, lastBracket + 1);
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{" || ch === "[") {
+      depth += 1;
+    } else if (ch === "}" || ch === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(0, i + 1).trim();
+      }
     }
   }
+
   return text.trim();
+}
+
+function repairMalformedJsonEscapes(text: string): string {
+  let out = "";
+  let inString = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+
+    if (!inString) {
+      if (ch === '"') {
+        inString = true;
+      }
+      out += ch;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      continue;
+    }
+
+    if (ch === "\n") {
+      out += "\\n";
+      continue;
+    }
+    if (ch === "\r") {
+      out += "\\r";
+      continue;
+    }
+    if (ch === "\t") {
+      out += "\\t";
+      continue;
+    }
+    if (ch.charCodeAt(0) < 0x20) {
+      out += `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+      continue;
+    }
+
+    if (ch === "\\") {
+      const next = text[i + 1];
+      if (next === undefined) {
+        out += "\\\\";
+        continue;
+      }
+
+      if (next === '"' || next === "\\" || next === "/") {
+        out += "\\" + next;
+        i += 1;
+        continue;
+      }
+
+      if (next === "u") {
+        const hex = text.slice(i + 2, i + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += "\\u" + hex;
+          i += 5;
+          continue;
+        }
+        out += "\\\\u";
+        i += 1;
+        continue;
+      }
+
+      const rest = text.slice(i + 1);
+      if (
+        (next === "f" && /^f[a-zA-Z]/.test(rest)) ||
+        (next === "b" && /^b[a-zA-Z]/.test(rest)) ||
+        (next === "r" && /^r(?:ight|ho|angle|ceil|floor|m\b|arrow)/.test(rest)) ||
+        (next === "t" && /^t(?:an|heta|ext|imes|au|o\b|riangle|op|frac|ilde|iny|anh|herefore)/.test(rest)) ||
+        (next === "n" && /^n(?:eq|otin|ot\b|abla|ewline)/.test(rest))
+      ) {
+        // Double-escape single-backslashed LaTeX commands inside JSON (e.g. \frac -> \\frac)
+        out += "\\\\" + next;
+        i += 1;
+        continue;
+      }
+
+      if (next === "b" || next === "f" || next === "n" || next === "r" || next === "t") {
+        out += "\\" + next;
+        i += 1;
+        continue;
+      }
+
+      // Any invalid JSON escape like \s (\sin), \c (\cos), \l (\left), \(, \) becomes \\s
+      out += "\\\\" + next;
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
+function closeTruncatedJson(text: string): string {
+  const stack: Array<"{" | "["> = [];
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{" || ch === "[") {
+      stack.push(ch);
+    } else if (ch === "}" && stack[stack.length - 1] === "{") {
+      stack.pop();
+    } else if (ch === "]" && stack[stack.length - 1] === "[") {
+      stack.pop();
+    }
+  }
+
+  let closed = text.trimEnd();
+  if (inString) {
+    if (escaped) {
+      closed = closed.slice(0, -1);
+    }
+    closed += '"';
+  }
+
+  // Strip trailing dangling property key or colon/comma before closing containers
+  closed = closed
+    .replace(/,\s*"[^"]*"\s*:\s*$/s, "")
+    .replace(/,\s*"[^"]*"\s*$/s, "")
+    .replace(/:\s*$/s, ": null")
+    .replace(/,\s*$/s, "");
+
+  while (stack.length > 0) {
+    const open = stack.pop();
+    closed += open === "{" ? "}" : "]";
+  }
+  return closed;
 }
 
 export type ParseJsonResult<T> =
@@ -92,13 +303,94 @@ export function parseJsonSafely<T>(raw: string): ParseJsonResult<T> {
     return { ok: false, error: "Empty JSON response." };
   }
   try {
-    return { ok: true, data: JSON.parse(cleaned) as T };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : "Invalid JSON syntax.",
-    };
+    return { ok: true, data: sanitizeParsedStrings(JSON.parse(cleaned) as T) };
+  } catch (initialErr) {
+    const repaired = repairMalformedJsonEscapes(cleaned);
+    try {
+      return { ok: true, data: sanitizeParsedStrings(JSON.parse(repaired) as T) };
+    } catch {
+      const closed = closeTruncatedJson(repaired);
+      try {
+        return { ok: true, data: sanitizeParsedStrings(JSON.parse(closed) as T) };
+      } catch {
+        return {
+          ok: false,
+          error: initialErr instanceof Error ? initialErr.message : "Invalid JSON syntax.",
+        };
+      }
+    }
   }
+}
+
+function decodeRawJsonStringFragment(fragment: string): string {
+  const repairedEscapes = repairMalformedJsonEscapes(`"${fragment}"`);
+  try {
+    return repairControlCorruptedLatex(JSON.parse(repairedEscapes) as string);
+  } catch {
+    return repairControlCorruptedLatex(
+      fragment
+        .replace(/\\n/g, "\n")
+        .replace(/\\r/g, "\r")
+        .replace(/\\t/g, "\t")
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, "\\")
+    );
+  }
+}
+
+export function extractStudyChatFieldsFallback(raw: string): {
+  reply: string;
+  roadmapMode?: string;
+  topic?: string;
+  visuals?: Array<{ query: string; caption: string }>;
+} | null {
+  const cleaned = cleanJsonText(raw);
+  const replyStartMatch = cleaned.match(/"reply"\s*:\s*"/);
+  if (!replyStartMatch || replyStartMatch.index === undefined) {
+    return null;
+  }
+
+  const contentStart = replyStartMatch.index + replyStartMatch[0].length;
+  const tail = cleaned.slice(contentStart);
+
+  // Stop before the next top-level JSON key if present (works even with unescaped inner quotes)
+  const nextFieldMatch = tail.match(
+    /"\s*,\s*"(?:roadmapMode|topic|visuals|imageQuery|imageCaption|steps)"\s*:/
+  );
+  let rawReplyFragment = "";
+  let metadataTail = "";
+  if (nextFieldMatch && nextFieldMatch.index !== undefined) {
+    rawReplyFragment = tail.slice(0, nextFieldMatch.index);
+    metadataTail = tail.slice(nextFieldMatch.index);
+  } else {
+    rawReplyFragment = tail.replace(/"\s*}?\s*$/, "");
+  }
+
+  const reply = decodeRawJsonStringFragment(rawReplyFragment).trim();
+  if (!reply) return null;
+
+  const roadmapModeMatch = metadataTail.match(/"roadmapMode"\s*:\s*"([^"]+)"/);
+  const topicMatch = metadataTail.match(/"topic"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  let visuals: Array<{ query: string; caption: string }> | undefined;
+  const visualsMatch = metadataTail.match(/"visuals"\s*:\s*(\[[\s\S]*?\])/);
+  if (visualsMatch) {
+    const parsedVisuals = parseJsonSafely<Array<{ query?: unknown; caption?: unknown }>>(visualsMatch[1]);
+    if (parsedVisuals.ok && Array.isArray(parsedVisuals.data)) {
+      visuals = parsedVisuals.data
+        .filter((v) => v && typeof v.query === "string" && v.query.trim())
+        .map((v) => ({
+          query: String(v.query).trim(),
+          caption: typeof v.caption === "string" ? v.caption.trim() : "",
+        }));
+    }
+  }
+
+  return {
+    reply,
+    ...(roadmapModeMatch ? { roadmapMode: roadmapModeMatch[1].trim() } : {}),
+    ...(topicMatch ? { topic: decodeRawJsonStringFragment(topicMatch[1]).trim() } : {}),
+    ...(visuals && visuals.length > 0 ? { visuals } : {}),
+  };
 }
 
 export function normalizeComparableAnswerServer(value: string): string {

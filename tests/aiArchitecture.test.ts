@@ -6,6 +6,7 @@ import {
   getSubjectTemplateGuidance,
 } from '../server/ai/requestClassifier.ts';
 import {
+  extractStudyChatFieldsFallback,
   isValidMermaidSyntax,
   parseJsonSafely,
   reconcileMcqAnswer,
@@ -49,6 +50,12 @@ test('normalizeMathText: converts delimiters, trims inner dollar spaces, protect
   const bareReply = normalizeMathText('Standard form:\n$ax^2 + bx + c = 0$\nwhere $x$ is the variable.\nMilestone 1: Defining the Quadratic Form\nTo start...');
   assert.match(bareReply, /Standard form:\n\n\$\$\nax\^2 \+ bx \+ c = 0\n\$\$\n\nwhere \$x\$ is the variable\./);
   assert.match(bareReply, /### Milestone 1: Defining the Quadratic Form\n\nTo start\.\.\./);
+
+  // Recovers double-backslashed LaTeX commands & control-char corrupted \frac/\tan inside math spans
+  const brokenLatex = normalizeMathText(
+    'Formula: $\\\\sin 2A = \\\\frac{2 \\\\tan A}{1 + \\\\tan^2 A}$ and $\u000crac{1}{\tan \\theta}$'
+  );
+  assert.equal(brokenLatex, 'Formula: $\\sin 2A = \\frac{2 \\tan A}{1 + \\tan^2 A}$ and $\\frac{1}{\\tan \\theta}$');
 });
 
 test('normalizeComparableAnswer: normalizes option prefixes and whitespace/math wrappers', () => {
@@ -304,3 +311,117 @@ test('validateOutput: parses fenced JSON, reconciles MCQ answer keys, deduplicat
   assert.equal(deepDive.valid, true);
   assert.equal(deepDive.data?.diagrams?.length, 1);
 });
+
+test('validateOutput: recovers truncated StudyChat JSON, unescaped LaTeX backslashes, control chars, and fallback reply', () => {
+  // Exact screenshot pattern: JSON truncated mid-steps after complete reply/roadmapMode/visuals/topic
+  const truncatedStudyChat = `{"reply": "### Multiple and Submultiple Angles\\n\\n-$\\\\sin 2A = 2\\\\sin A\\\\cos A = \\\\frac{2\\\\tan A}{1+\\\\tan^2 A}$\\n\\nQuick Check: $\\\\sin^2(A/2)$ এর মান কত?", "roadmapMode": "continue", "visuals": [], "topic": "Trigonometry (Basic to IIT Level)", "steps": [{"title": "Basics", "summary": "Ratios", "status": "completed"}, {"title": "Multiple Angles", "summary": "Double and half`;
+
+  const parsedTruncated = parseJsonSafely<{
+    reply: string;
+    roadmapMode: string;
+    topic: string;
+    steps: Array<{ title: string; summary?: string; status?: string }>;
+  }>(truncatedStudyChat);
+  assert.equal(parsedTruncated.ok, true);
+  if (parsedTruncated.ok) {
+    assert.match(parsedTruncated.data.reply, /\\frac\{2\\tan A\}\{1\+\\tan\^2 A\}/);
+    assert.equal(parsedTruncated.data.reply.includes('roadmapMode'), false);
+    assert.equal(parsedTruncated.data.reply.includes('\\n'), false);
+    assert.equal(parsedTruncated.data.roadmapMode, 'continue');
+    assert.equal(parsedTruncated.data.topic, 'Trigonometry (Basic to IIT Level)');
+    assert.ok(parsedTruncated.data.steps.length >= 1);
+  }
+
+  // Single-backslashed LaTeX inside JSON string (invalid \s escape + \f/\t control chars)
+  const badEscapeJson = `{"reply": "Use $\\sin A = \\frac{1}{\\csc A}$ and $\\tan A$."}`;
+  const parsedBadEscapes = parseJsonSafely<{ reply: string }>(badEscapeJson);
+  assert.equal(parsedBadEscapes.ok, true);
+  if (parsedBadEscapes.ok) {
+    assert.equal(parsedBadEscapes.data.reply, 'Use $\\sin A = \\frac{1}{\\csc A}$ and $\\tan A$.');
+  }
+
+  // Malformed JSON with unescaped inner quotes still salvages clean reply & roadmapMode via fallback
+  const unescapedQuotePayload = `{"reply": "Say "hello" and use $\\\\frac{a}{b}$\\n\\nNext step?", "roadmapMode": "continue", "visuals": [], "topic": "Algebra"}`;
+  const salvaged = extractStudyChatFieldsFallback(unescapedQuotePayload);
+  assert.ok(salvaged);
+  assert.equal(salvaged.reply, 'Say "hello" and use $\\frac{a}{b}$\n\nNext step?');
+  assert.equal(salvaged.roadmapMode, 'continue');
+  assert.equal(salvaged.topic, 'Algebra');
+});
+
+import {
+  deriveHistoryTitle,
+  formatChatTranscriptMarkdown,
+  formatStructuredQuestionsMarkdown,
+  getHistoryDateGroup,
+  inferHistoryOrigin,
+} from '../src/lib/historyUtils.ts';
+
+test('historyUtils: infers origins, derives titles, formats chat & question markdown, and groups dates', () => {
+  // Origin inference preserves explicit origins and upgrades legacy folders
+  assert.equal(inferHistoryOrigin({ origin: 'questions', folder: 'Other' }), 'questions');
+  assert.equal(inferHistoryOrigin({ folder: 'Study Mode' }), 'chat');
+  assert.equal(inferHistoryOrigin({ originalText: 'Study Mode Chat Session' }), 'chat');
+  assert.equal(inferHistoryOrigin({ folder: 'Question Bank' }), 'questions');
+  assert.equal(inferHistoryOrigin({ folder: 'Practice' }), 'questions');
+  assert.equal(inferHistoryOrigin({ folder: 'Homework' }), 'homework');
+  assert.equal(inferHistoryOrigin({ folder: 'Revision' }), 'revision');
+  assert.equal(inferHistoryOrigin({ folder: 'Study Notes' }), 'notes');
+  assert.equal(inferHistoryOrigin({ folder: 'General' }), 'summary');
+
+  // Title derivation prefers clean primary text, strips markdown from heading fallback, and truncates long titles
+  assert.equal(deriveHistoryTitle('Newton Laws of Motion', '### Ignored', 'Fallback'), 'Newton Laws of Motion');
+  assert.equal(deriveHistoryTitle('', '## **Cell Division**', 'Fallback'), 'Cell Division');
+  const longTitle = deriveHistoryTitle('A'.repeat(70), '', 'Fallback');
+  assert.equal(longTitle.length, 57);
+  assert.ok(longTitle.endsWith('...'));
+
+  // Chat transcript formatting includes roadmap, speakers, attachments, visuals, and strips raw image tokens
+  const chatMd = formatChatTranscriptMarkdown(
+    [
+      { role: 'user', text: 'Explain photosynthesis', attachments: [{ kind: 'pdf', name: 'notes.pdf', textContent: '' }] },
+      { role: 'model', text: 'Plants convert light.\n\n[[VISUAL_IMAGE_1]]\n\nInside chloroplasts.', images: [{ caption: 'Chloroplast', attribution: 'Wikimedia' }] },
+    ],
+    {
+      topic: 'Photosynthesis',
+      currentStepIndex: 1,
+      steps: [
+        { id: 's1', title: 'Light Reaction', status: 'completed' },
+        { id: 's2', title: 'Calvin Cycle', status: 'in_progress' },
+      ],
+    }
+  );
+  assert.match(chatMd, /### Roadmap: Photosynthesis/);
+  assert.match(chatMd, /1\. \[x\] Light Reaction/);
+  assert.match(chatMd, /2\. \[>\] Calvin Cycle/);
+  assert.match(chatMd, /_Attached: notes\.pdf_/);
+  assert.match(chatMd, /_Visual: Chloroplast \(Wikimedia\)_/);
+  assert.equal(chatMd.includes('[[VISUAL_IMAGE_1]]'), false);
+
+  // Structured questions markdown formats options A/B/C/D, answers, and explanations
+  const qMd = formatStructuredQuestionsMarkdown([
+    {
+      title: 'Multiple Choice Questions',
+      questions: [
+        {
+          text: 'Unit of force?',
+          options: ['Newton', 'Joule'],
+          answer: 'Newton',
+          explanation: 'F = ma',
+        },
+      ],
+    },
+  ]);
+  assert.match(qMd, /## Multiple Choice Questions/);
+  assert.match(qMd, /- A\. Newton/);
+  assert.match(qMd, /\*\*Answer:\*\* Newton/);
+  assert.match(qMd, /\*\*Explanation:\*\* F = ma/);
+
+  // Date grouping buckets into Today / Yesterday / Previous 7 Days / Earlier
+  const now = new Date(2026, 11, 3, 15, 0, 0).getTime(); // Dec 3, 2026 15:00 local
+  assert.equal(getHistoryDateGroup(new Date(2026, 11, 3, 9, 0, 0).toISOString(), now), 'Today');
+  assert.equal(getHistoryDateGroup(new Date(2026, 11, 2, 18, 0, 0).toISOString(), now), 'Yesterday');
+  assert.equal(getHistoryDateGroup(new Date(2026, 11, 1, 12, 0, 0).toISOString(), now), 'Previous 7 Days');
+  assert.equal(getHistoryDateGroup(new Date(2026, 10, 1, 12, 0, 0).toISOString(), now), 'Earlier');
+});
+

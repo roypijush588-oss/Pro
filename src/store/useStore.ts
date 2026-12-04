@@ -7,6 +7,13 @@ import type {
   StudyToolMode,
   SummaryOptions,
 } from '../lib/gemini';
+import {
+  formatChatTranscriptMarkdown,
+  inferHistoryOrigin,
+  type HistoryOrigin,
+} from '../lib/historyUtils';
+
+export type { HistoryOrigin };
 
 export interface Note {
   id: string;
@@ -15,7 +22,11 @@ export interface Note {
   summary: string;
   date: string;
   folder: string;
+  origin?: HistoryOrigin;
+  originDetail?: string;
   syncSource?: 'online' | 'synced' | 'local';
+  chatMessages?: StudyChatMessage[];
+  roadmap?: StudyRoadmap | null;
 }
 
 export interface Flashcard {
@@ -77,6 +88,76 @@ export interface StudyChatMessage {
   toolMode?: StudyToolMode;
 }
 
+function sanitizeChatMessagesForStorage(messages: StudyChatMessage[]): StudyChatMessage[] {
+  return messages.slice(-40).map((msg) => ({
+    id: msg.id,
+    role: msg.role,
+    text: msg.text,
+    createdAt: msg.createdAt,
+    ...(msg.toolMode ? { toolMode: msg.toolMode } : {}),
+    ...(msg.roadmapBefore !== undefined ? { roadmapBefore: msg.roadmapBefore } : {}),
+    ...(msg.images && msg.images.length > 0 ? { images: msg.images.slice(0, 4) } : {}),
+    ...(msg.attachments && msg.attachments.length > 0
+      ? {
+          attachments: msg.attachments.map((att) => ({
+            kind: att.kind,
+            ...(att.name ? { name: att.name } : {}),
+            ...(att.textContent ? { textContent: att.textContent.slice(0, 4000) } : {}),
+          })),
+        }
+      : {}),
+  }));
+}
+
+function formatToolOriginDetail(toolMode?: StudyToolMode, roadmap?: StudyRoadmap | null): string {
+  if (roadmap && roadmap.steps.length > 0) return 'Guided Roadmap';
+  switch (toolMode) {
+    case 'roadmap':
+      return 'Guided Roadmap';
+    case 'quiz':
+      return 'Quiz Mode';
+    case 'solver':
+      return 'Solver Chat';
+    case 'explain':
+      return 'Concept Explainer';
+    default:
+      return 'Study Chat';
+  }
+}
+
+function buildChatHistoryEntry(params: {
+  sessionId: string;
+  messages: StudyChatMessage[];
+  roadmap: StudyRoadmap | null;
+  originDetail?: string;
+  syncSource?: Note['syncSource'];
+}): Note {
+  const { sessionId, messages, roadmap, originDetail, syncSource } = params;
+  const firstUserMsg = messages.find((m) => m.role === 'user');
+  const rawTitle =
+    roadmap?.topic ||
+    firstUserMsg?.text?.trim() ||
+    firstUserMsg?.attachments?.[0]?.name ||
+    'Study Chat';
+  const title = rawTitle.length > 54 ? `${rawTitle.slice(0, 54).trimEnd()}...` : rawTitle;
+  const transcript = formatChatTranscriptMarkdown(messages, roadmap);
+  const lastTool = [...messages].reverse().find((m) => m.role === 'user' && m.toolMode)?.toolMode;
+
+  return {
+    id: sessionId,
+    title,
+    originalText: firstUserMsg?.text || 'Study Mode Chat Session',
+    summary: transcript,
+    date: new Date().toISOString(),
+    folder: 'Study Mode',
+    origin: 'chat',
+    originDetail: originDetail || formatToolOriginDetail(lastTool, roadmap),
+    syncSource: syncSource ?? 'online',
+    chatMessages: sanitizeChatMessagesForStorage(messages),
+    roadmap: roadmap ?? null,
+  };
+}
+
 interface AppState {
   notes: Note[];
   flashcardSets: FlashcardSet[];
@@ -84,6 +165,7 @@ interface AppState {
   pendingSummaries: PendingSummary[];
   studyChatMessages: StudyChatMessage[];
   studyRoadmap: StudyRoadmap | null;
+  activeChatSessionId: string | null;
   theme: ThemeMode;
   toasts: ToastItem[];
   setTheme: (theme: ThemeMode) => void;
@@ -91,7 +173,16 @@ interface AppState {
     updater: StudyChatMessage[] | ((prev: StudyChatMessage[]) => StudyChatMessage[])
   ) => void;
   setStudyRoadmap: (roadmap: StudyRoadmap | null) => void;
+  setActiveChatSessionId: (id: string | null) => void;
   clearStudyChatMessages: () => void;
+  upsertChatHistory: (params: {
+    sessionId: string;
+    messages: StudyChatMessage[];
+    roadmap: StudyRoadmap | null;
+    originDetail?: string;
+    syncSource?: Note['syncSource'];
+  }) => void;
+  resumeChatSession: (noteId: string) => boolean;
   addNote: (note: Note) => void;
   updateNote: (id: string, summary: string) => void;
   deleteNote: (id: string) => void;
@@ -115,6 +206,7 @@ export const useStore = create<AppState>()(
       pendingSummaries: [],
       studyChatMessages: [],
       studyRoadmap: null,
+      activeChatSessionId: null,
       theme: 'light',
       toasts: [],
       setTheme: (theme) => set({ theme }),
@@ -124,13 +216,74 @@ export const useStore = create<AppState>()(
             typeof updater === 'function' ? updater(state.studyChatMessages) : updater,
         })),
       setStudyRoadmap: (roadmap) => set({ studyRoadmap: roadmap }),
-      clearStudyChatMessages: () => set({ studyChatMessages: [], studyRoadmap: null }),
-      addNote: (note) => set((state) => ({ notes: [note, ...state.notes] })),
+      setActiveChatSessionId: (id) => set({ activeChatSessionId: id }),
+      clearStudyChatMessages: () =>
+        set({ studyChatMessages: [], studyRoadmap: null, activeChatSessionId: null }),
+      upsertChatHistory: ({ sessionId, messages, roadmap, originDetail, syncSource }) => {
+        if (!sessionId || messages.length === 0) return;
+        const entry = buildChatHistoryEntry({
+          sessionId,
+          messages,
+          roadmap,
+          originDetail,
+          syncSource,
+        });
+        set((state) => {
+          const rest = state.notes.filter((n) => n.id !== sessionId);
+          return {
+            activeChatSessionId: sessionId,
+            notes: [entry, ...rest],
+          };
+        });
+      },
+      resumeChatSession: (noteId) => {
+        const target = get().notes.find((n) => n.id === noteId);
+        if (!target) return false;
+        const origin = inferHistoryOrigin(target);
+        if (origin !== 'chat' && !target.chatMessages?.length) {
+          return false;
+        }
+        const restoredMessages: StudyChatMessage[] =
+          target.chatMessages && target.chatMessages.length > 0
+            ? target.chatMessages
+            : [
+                {
+                  id: `m-${Date.now()}`,
+                  role: 'model',
+                  text: target.summary,
+                  createdAt: Date.parse(target.date) || Date.now(),
+                },
+              ];
+        set({
+          activeChatSessionId: target.id,
+          studyChatMessages: restoredMessages,
+          studyRoadmap: target.roadmap ?? null,
+        });
+        return true;
+      },
+      addNote: (note) =>
+        set((state) => {
+          const normalized: Note = {
+            ...note,
+            origin: inferHistoryOrigin(note),
+          };
+          const existingIdx = state.notes.findIndex((n) => n.id === normalized.id);
+          if (existingIdx !== -1) {
+            const next = state.notes.filter((n) => n.id !== normalized.id);
+            return { notes: [normalized, ...next] };
+          }
+          return { notes: [normalized, ...state.notes] };
+        }),
       updateNote: (id, summary) =>
         set((state) => ({
           notes: state.notes.map((n) => (n.id === id ? { ...n, summary } : n)),
         })),
-      deleteNote: (id) => set((state) => ({ notes: state.notes.filter(n => n.id !== id) })),
+      deleteNote: (id) =>
+        set((state) => ({
+          notes: state.notes.filter((n) => n.id !== id),
+          activeChatSessionId:
+            state.activeChatSessionId === id ? null : state.activeChatSessionId,
+        })),
       restoreNote: (note, index) =>
         set((state) => {
           if (state.notes.some((n) => n.id === note.id)) {
@@ -150,6 +303,7 @@ export const useStore = create<AppState>()(
           flashcardSets: [],
           quizSets: [],
           pendingSummaries: [],
+          activeChatSessionId: null,
         }),
       addFlashcardSet: (flashcardSet) => set((state) => ({ flashcardSets: [flashcardSet, ...state.flashcardSets] })),
       addQuizSet: (quizSet) => set((state) => ({ quizSets: [quizSet, ...state.quizSets] })),
@@ -194,35 +348,70 @@ export const useStore = create<AppState>()(
     {
       name: 'ai-summary-storage',
       partialize: (state) => ({
-        notes: state.notes,
+        notes: state.notes.map((n) => ({
+          ...n,
+          ...(n.chatMessages ? { chatMessages: sanitizeChatMessagesForStorage(n.chatMessages) } : {}),
+        })),
         flashcardSets: state.flashcardSets,
         quizSets: state.quizSets,
         pendingSummaries: state.pendingSummaries,
-        studyChatMessages: state.studyChatMessages.slice(-40).map((msg) => ({
-          ...msg,
-          attachments: msg.attachments?.map((att) => ({
-            kind: att.kind,
-            name: att.name,
-            ...(att.textContent ? { textContent: att.textContent.slice(0, 4000) } : {}),
-          })),
-        })),
+        studyChatMessages: sanitizeChatMessagesForStorage(state.studyChatMessages),
         studyRoadmap: state.studyRoadmap,
+        activeChatSessionId: state.activeChatSessionId,
         theme: state.theme,
       }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<AppState>;
+        const sanitizeMessages = (rawMsgs: unknown): StudyChatMessage[] =>
+          Array.isArray(rawMsgs)
+            ? rawMsgs
+                .filter((m): m is StudyChatMessage => Boolean(m && typeof m === 'object'))
+                .map((m, index) => ({
+                  id: typeof m.id === 'string' && m.id ? m.id : `msg-${index}`,
+                  role: m.role === 'model' ? 'model' : 'user',
+                  text: typeof m.text === 'string' ? m.text : '',
+                  attachments: Array.isArray(m.attachments)
+                    ? m.attachments
+                        .filter(
+                          (a): a is StudyChatAttachment =>
+                            Boolean(a && typeof a === 'object' && (a.kind === 'image' || a.kind === 'pdf' || a.kind === 'text'))
+                        )
+                        .map((a) => ({
+                          kind: a.kind,
+                          name: typeof a.name === 'string' ? a.name : undefined,
+                          textContent: typeof a.textContent === 'string' ? a.textContent : undefined,
+                        }))
+                    : undefined,
+                  images: Array.isArray(m.images)
+                    ? m.images.filter(
+                        (img): img is RetrievedImage =>
+                          Boolean(img && typeof img === 'object' && typeof img.url === 'string')
+                      )
+                    : undefined,
+                  toolMode: m.toolMode,
+                  createdAt: typeof m.createdAt === 'number' ? m.createdAt : Date.now(),
+                }))
+            : [];
+
         const safeNotes: Note[] = Array.isArray(persisted.notes)
           ? persisted.notes
               .filter((n): n is Note => Boolean(n && typeof n === 'object'))
-              .map((n, index) => ({
-                id: typeof n.id === 'string' && n.id ? n.id : `note-${index}`,
-                title: typeof n.title === 'string' ? n.title : 'Untitled Note',
-                originalText: typeof n.originalText === 'string' ? n.originalText : '',
-                summary: typeof n.summary === 'string' ? n.summary : '',
-                date: typeof n.date === 'string' && n.date ? n.date : new Date().toISOString(),
-                folder: typeof n.folder === 'string' && n.folder ? n.folder : 'Uncategorized',
-                syncSource: n.syncSource,
-              }))
+              .map((n, index) => {
+                const origin = inferHistoryOrigin(n);
+                return {
+                  id: typeof n.id === 'string' && n.id ? n.id : `note-${index}`,
+                  title: typeof n.title === 'string' ? n.title : 'Untitled Entry',
+                  originalText: typeof n.originalText === 'string' ? n.originalText : '',
+                  summary: typeof n.summary === 'string' ? n.summary : '',
+                  date: typeof n.date === 'string' && n.date ? n.date : new Date().toISOString(),
+                  folder: typeof n.folder === 'string' && n.folder ? n.folder : 'Uncategorized',
+                  origin,
+                  originDetail: typeof n.originDetail === 'string' ? n.originDetail : undefined,
+                  syncSource: n.syncSource,
+                  ...(Array.isArray(n.chatMessages) ? { chatMessages: sanitizeMessages(n.chatMessages) } : {}),
+                  ...(n.roadmap ? { roadmap: n.roadmap } : {}),
+                };
+              })
           : [];
         const safeFlashcardSets: FlashcardSet[] = Array.isArray(persisted.flashcardSets)
           ? persisted.flashcardSets
@@ -244,28 +433,7 @@ export const useStore = create<AppState>()(
                 questions: Array.isArray(q.questions) ? q.questions : [],
               }))
           : [];
-        const safeStudyChatMessages: StudyChatMessage[] = Array.isArray(persisted.studyChatMessages)
-          ? persisted.studyChatMessages
-              .filter((m): m is StudyChatMessage => Boolean(m && typeof m === 'object'))
-              .map((m, index) => ({
-                id: typeof m.id === 'string' && m.id ? m.id : `msg-${index}`,
-                role: m.role === 'model' ? 'model' : 'user',
-                text: typeof m.text === 'string' ? m.text : '',
-                attachments: Array.isArray(m.attachments)
-                  ? m.attachments
-                      .filter(
-                        (a): a is StudyChatAttachment =>
-                          Boolean(a && typeof a === 'object' && (a.kind === 'image' || a.kind === 'pdf' || a.kind === 'text'))
-                      )
-                      .map((a) => ({
-                        kind: a.kind,
-                        name: typeof a.name === 'string' ? a.name : undefined,
-                        textContent: typeof a.textContent === 'string' ? a.textContent : undefined,
-                      }))
-                  : undefined,
-                createdAt: typeof m.createdAt === 'number' ? m.createdAt : Date.now(),
-              }))
-          : [];
+        const safeStudyChatMessages = sanitizeMessages(persisted.studyChatMessages);
         const rawRoadmap = persisted.studyRoadmap;
         const safeStudyRoadmap: StudyRoadmap | null =
           rawRoadmap &&
@@ -294,6 +462,28 @@ export const useStore = create<AppState>()(
                     : 0,
               }
             : null;
+        let safeActiveChatSessionId =
+          typeof persisted.activeChatSessionId === 'string' && persisted.activeChatSessionId
+            ? persisted.activeChatSessionId
+            : null;
+
+        // Ensure an active pre-existing Study Mode session also appears in History
+        let mergedNotes = safeNotes;
+        if (safeStudyChatMessages.length > 0 && !safeActiveChatSessionId) {
+          const seededId = `chat-${safeStudyChatMessages[0]?.createdAt || Date.now()}`;
+          safeActiveChatSessionId = seededId;
+          if (!mergedNotes.some((n) => n.id === seededId)) {
+            mergedNotes = [
+              buildChatHistoryEntry({
+                sessionId: seededId,
+                messages: safeStudyChatMessages,
+                roadmap: safeStudyRoadmap,
+              }),
+              ...mergedNotes,
+            ];
+          }
+        }
+
         const safeTheme: ThemeMode =
           persisted.theme === 'dark' || persisted.theme === 'system' || persisted.theme === 'light'
             ? persisted.theme
@@ -301,12 +491,13 @@ export const useStore = create<AppState>()(
         return {
           ...currentState,
           ...persisted,
-          notes: safeNotes,
+          notes: mergedNotes,
           flashcardSets: safeFlashcardSets,
           quizSets: safeQuizSets,
           pendingSummaries: Array.isArray(persisted.pendingSummaries) ? persisted.pendingSummaries : [],
           studyChatMessages: safeStudyChatMessages,
           studyRoadmap: safeStudyRoadmap && safeStudyRoadmap.steps.length > 0 ? safeStudyRoadmap : null,
+          activeChatSessionId: safeActiveChatSessionId,
           theme: safeTheme,
           toasts: [],
         };
@@ -314,3 +505,4 @@ export const useStore = create<AppState>()(
     }
   )
 );
+

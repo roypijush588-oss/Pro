@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { HISTORY_ORIGIN_META, inferHistoryOrigin } from '../lib/historyUtils';
 import { PrimaryButton, SecondaryButton } from './ui/Button';
 import { Surface } from './ui/Surface';
 import { SectionHeader } from './ui/Typography';
@@ -106,7 +107,7 @@ export function HomeDashboard({ onNavigate, onSelectNote }: HomeDashboardProps) 
               className="text-left p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#E5E7EB] hover:border-[#BFDBFE] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
             >
               <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#64748B] block">
-                Notes
+                History
               </span>
               <span className="font-display text-2xl font-bold text-[#111827] tabular-nums mt-1 block">
                 {notes.length}
@@ -203,8 +204,8 @@ export function HomeDashboard({ onNavigate, onSelectNote }: HomeDashboardProps) 
             onClick={() => onNavigate('revision')}
           />
           <ToolShortcut
-            title="My Notes"
-            description="Search, edit, listen, and export saved notes"
+            title="History"
+            description="Search, resume, listen, and export saved chats & notes"
             icon={<Folder className="w-5 h-5" />}
             tone="ink"
             meta={`${notes.length}`}
@@ -229,11 +230,11 @@ export function HomeDashboard({ onNavigate, onSelectNote }: HomeDashboardProps) 
         </motion.div>
       </section>
 
-      {/* Recent Notes + Quick Start Split */}
+      {/* Recent History + Quick Start Split */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <section className="lg:col-span-2 space-y-3.5">
           <SectionHeader
-            title="Recent Notes"
+            title="Recent History"
             meta={notes.length > 0 ? `${notes.length} saved` : undefined}
             action={
               notes.length > 0 ? (
@@ -252,8 +253,8 @@ export function HomeDashboard({ onNavigate, onSelectNote }: HomeDashboardProps) 
           {recentNotes.length === 0 ? (
             <EmptyState
               icon={<FileText className="w-6 h-6" />}
-              title="No saved notes yet"
-              description="Summarize a textbook page, paste chapter text, or save a Study Mode lesson to build your offline Madhyamik library."
+              title="No history yet"
+              description="Summarize a textbook page, ask Study Mode, or generate questions to build your History."
               action={
                 <PrimaryButton
                   variant="brand"
@@ -266,32 +267,38 @@ export function HomeDashboard({ onNavigate, onSelectNote }: HomeDashboardProps) 
             />
           ) : (
             <Surface variant="flat" padding="none" className="divide-y divide-[#E5E7EB] overflow-hidden">
-              {recentNotes.map((note) => (
-                <button
-                  key={note.id}
-                  type="button"
-                  onClick={() => onSelectNote(note.id)}
-                  className="w-full text-left px-4 sm:px-5 py-4 hover:bg-[#F8FAFC] transition-colors flex items-start justify-between gap-4 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB]/40"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <h3 className="font-display text-sm sm:text-[15px] font-semibold text-[#111827] group-hover:text-[#2563EB] transition-colors truncate">
-                      {note.title || 'Untitled Note'}
-                    </h3>
-                    <p className="text-xs text-[#64748B] line-clamp-1">
-                      {(note.summary ?? '').replace(/[*#`]/g, '').trim() || 'No summary preview'}
-                    </p>
-                    <div className="flex items-center gap-2 text-[11px] text-[#64748B] pt-0.5 tabular-nums">
-                      <span>{note.folder || 'Uncategorized'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        {note.date ? new Date(note.date).toLocaleDateString() : 'Saved'}
-                      </span>
+              {recentNotes.map((note) => {
+                const origin = inferHistoryOrigin(note);
+                const originMeta = HISTORY_ORIGIN_META[origin];
+                return (
+                  <button
+                    key={note.id}
+                    type="button"
+                    onClick={() => onSelectNote(note.id)}
+                    className="w-full text-left px-4 sm:px-5 py-4 hover:bg-[#F8FAFC] transition-colors flex items-start justify-between gap-4 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB]/40"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <h3 className="font-display text-sm sm:text-[15px] font-semibold text-[#111827] group-hover:text-[#2563EB] transition-colors truncate">
+                        {note.title || 'Untitled Entry'}
+                      </h3>
+                      <p className="text-xs text-[#64748B] line-clamp-1">
+                        {(note.summary ?? '').replace(/[*#`]/g, '').trim() || 'No preview available'}
+                      </p>
+                      <div className="flex items-center gap-2 text-[11px] text-[#64748B] pt-0.5 tabular-nums">
+                        <span className={`font-semibold ${originMeta.textClass}`}>
+                          {originMeta.label}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {note.date ? new Date(note.date).toLocaleDateString() : 'Saved'}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-[#94A3B8] group-hover:text-[#2563EB] group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
-                </button>
-              ))}
+                    <ArrowRight className="w-4 h-4 text-[#94A3B8] group-hover:text-[#2563EB] group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
+                  </button>
+                );
+              })}
             </Surface>
           )}
         </section>

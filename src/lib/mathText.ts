@@ -25,7 +25,24 @@ export function normalizeMathText(input: string): string {
         return segment;
       }
 
-      let text = segment;
+      let text = segment
+        // Recover single-backslashed LaTeX commands corrupted into control characters
+        .replace(/\u000c([a-zA-Z])/g, '\\f$1')
+        .replace(/\u0008([a-zA-Z])/g, '\\b$1')
+        .replace(/\u000d(ight|ho|angle|ceil|floor|m\b|arrow)/g, '\\r$1')
+        .replace(/\t(an|heta|ext|imes|au|o\b|riangle|op|frac|ilde|iny|anh|herefore)/g, '\\t$1');
+
+      // Repair accidental double-backslashed LaTeX commands inside math spans (e.g. \\frac -> \frac)
+      text = text.replace(
+        /(\$\$[\s\S]*?\$\$|\$(?!\$)[^$\n]+?\$(?!\$))/g,
+        (mathSpan) =>
+          mathSpan
+            .replace(/\n(eq|otin|ot\b|abla|ewline)/g, '\\n$1')
+            .replace(
+              /(?<!\\)\\\\(d?frac|tfrac|cfrac|sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|log|ln|sqrt|theta|alpha|beta|gamma|delta|epsilon|phi|psi|omega|pi|sigma|lambda|mu|pm|mp|times|div|cdot|approx|neq|leq|geq|equiv|implies|iff|text|left|right|sum|prod|int|lim|infty|partial|nabla|vec|hat|bar|binom)\b/g,
+              '\\$1'
+            )
+      );
 
       // Promote single-line $$ ... $$ display equations onto separate block lines
       // (remark-math v6 parses single-line $$...$$ as inline math rather than centered display math).

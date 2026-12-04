@@ -13,9 +13,14 @@ import {
   Download,
   Send,
   ArrowLeft,
+  RotateCcw,
 } from 'lucide-react';
 import { MathContent } from './MathContent';
 import { chatWithSummary, formatGeminiErrorMessage, generateSpeech } from '../lib/gemini';
+import {
+  HISTORY_ORIGIN_META,
+  inferHistoryOrigin,
+} from '../lib/historyUtils';
 import {
   base64WavToObjectUrl,
   prepareTextForSpeech,
@@ -24,14 +29,15 @@ import {
 import html2pdf from 'html2pdf.js';
 import { Surface } from './ui/Surface';
 import { IconButton } from './ui/Button';
-import { StatusPill } from './ui/StatusIndicator';
+import { renderOriginIcon } from './HistoryView';
 
 interface NoteViewProps {
   noteId: string;
   onBack?: () => void;
+  onResumeChat?: (noteId: string) => void;
 }
 
-export function NoteView({ noteId, onBack }: NoteViewProps) {
+export function NoteView({ noteId, onBack, onResumeChat }: NoteViewProps) {
   const note = useStore((state) => state.notes.find((n) => n.id === noteId));
   const updateNote = useStore((state) => state.updateNote);
   const [isComparing, setIsComparing] = useState(false);
@@ -94,19 +100,27 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
   if (!note) {
     return (
       <div className="max-w-3xl mx-auto p-8 text-center space-y-3">
-        <p className="text-base font-medium text-[#111827]">Note not found</p>
+        <p className="text-base font-medium text-[#111827]">History item not found</p>
         {onBack && (
           <button
             type="button"
             onClick={onBack}
             className="text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]"
           >
-            ← Back to My Notes
+            ← Back to History
           </button>
         )}
       </div>
     );
   }
+
+  const origin = inferHistoryOrigin(note);
+  const originMeta = HISTORY_ORIGIN_META[origin];
+  const originDetail =
+    note.originDetail &&
+    note.originDetail.toLowerCase() !== originMeta.label.toLowerCase()
+      ? note.originDetail
+      : null;
 
   const handleToggleEdit = () => {
     if (isEditing) {
@@ -266,24 +280,45 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[#64748B] hover:text-[#111827] transition-colors print:hidden"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>My Notes</span>
+              <span>History</span>
             </button>
           )}
           <h1 className="font-display text-xl sm:text-2xl font-bold text-[#111827] tracking-tight break-words">
             {note.title}
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B] tabular-nums">
+            <span className={`inline-flex items-center gap-1 font-semibold ${originMeta.textClass}`}>
+              {renderOriginIcon(origin, 'w-3.5 h-3.5 shrink-0')}
+              <span>{originMeta.label}</span>
+            </span>
+            {originDetail && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[#475569]">{originDetail}</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
             <span>{note.date ? new Date(note.date).toLocaleDateString() : 'Saved'}</span>
-            <span aria-hidden="true">·</span>
-            <span>{note.folder || 'Uncategorized'}</span>
-            <span aria-hidden="true">·</span>
-            <StatusPill tone={note.syncSource === 'synced' ? 'success' : 'neutral'}>
-              {note.syncSource === 'synced' ? 'Synced from Queue' : 'Saved Locally'}
-            </StatusPill>
+            {note.syncSource === 'synced' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[#15803D] font-medium">Synced from Queue</span>
+              </>
+            )}
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap print:hidden">
+          {origin === 'chat' && onResumeChat && (
+            <button
+              type="button"
+              onClick={() => onResumeChat(note.id)}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Resume Chat</span>
+            </button>
+          )}
           <IconButton label="Download PDF" onClick={downloadPDF}>
             <Download className="w-4 h-4" />
           </IconButton>
@@ -378,7 +413,7 @@ export function NoteView({ noteId, onBack }: NoteViewProps) {
           {isComparing && (
             <Surface variant="inset" padding="lg" className="flex-1 overflow-y-auto">
               <h3 className="text-xs font-semibold text-[#64748B] mb-3">
-                Source
+                {origin === 'summary' ? 'Source' : 'Prompt / Source'}
               </h3>
               <div className="text-sm text-[#334155] leading-relaxed whitespace-pre-wrap">
                 {note.originalText}
