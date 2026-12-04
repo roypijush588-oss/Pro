@@ -10,6 +10,7 @@ import type {
 import {
   formatChatTranscriptMarkdown,
   inferHistoryOrigin,
+  parseLegacyChatTranscript,
   type HistoryOrigin,
 } from '../lib/historyUtils';
 
@@ -229,6 +230,14 @@ export const useStore = create<AppState>()(
           syncSource,
         });
         set((state) => {
+          const existing = state.notes.find((n) => n.id === sessionId);
+          if (
+            existing &&
+            existing.summary === entry.summary &&
+            (existing.chatMessages?.length ?? 0) === (entry.chatMessages?.length ?? 0)
+          ) {
+            return { activeChatSessionId: sessionId };
+          }
           const rest = state.notes.filter((n) => n.id !== sessionId);
           return {
             activeChatSessionId: sessionId,
@@ -243,15 +252,22 @@ export const useStore = create<AppState>()(
         if (origin !== 'chat' && !target.chatMessages?.length) {
           return false;
         }
+        const baseTs = Date.parse(target.date) || Date.now();
+        const legacyMessages =
+          !target.chatMessages?.length && target.summary
+            ? parseLegacyChatTranscript(target.summary, baseTs)
+            : [];
         const restoredMessages: StudyChatMessage[] =
           target.chatMessages && target.chatMessages.length > 0
             ? target.chatMessages
+            : legacyMessages.length > 0
+            ? legacyMessages
             : [
                 {
                   id: `m-${Date.now()}`,
                   role: 'model',
                   text: target.summary,
-                  createdAt: Date.parse(target.date) || Date.now(),
+                  createdAt: baseTs,
                 },
               ];
         set({

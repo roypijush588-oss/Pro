@@ -463,8 +463,16 @@ export function StudyMode(_props: StudyModeProps) {
     });
   }, [messages, roadmap, activeChatSessionId, upsertChatHistory]);
 
+  const isInitialScrollRef = useRef(true);
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    isInitialScrollRef.current = true;
+  }, [activeChatSessionId]);
+
+  useEffect(() => {
+    const behavior: ScrollBehavior = isInitialScrollRef.current ? 'auto' : 'smooth';
+    isInitialScrollRef.current = false;
+    messagesEndRef.current?.scrollIntoView({ behavior });
   }, [messages, isSending]);
 
   useEffect(() => {

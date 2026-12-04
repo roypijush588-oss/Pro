@@ -354,7 +354,9 @@ import {
   formatChatTranscriptMarkdown,
   formatStructuredQuestionsMarkdown,
   getHistoryDateGroup,
+  getHistoryPreview,
   inferHistoryOrigin,
+  parseLegacyChatTranscript,
 } from '../src/lib/historyUtils.ts';
 
 test('historyUtils: infers origins, derives titles, formats chat & question markdown, and groups dates', () => {
@@ -397,6 +399,23 @@ test('historyUtils: infers origins, derives titles, formats chat & question mark
   assert.match(chatMd, /_Attached: notes\.pdf_/);
   assert.match(chatMd, /_Visual: Chloroplast \(Wikimedia\)_/);
   assert.equal(chatMd.includes('[[VISUAL_IMAGE_1]]'), false);
+
+  // Legacy transcript parser strips roadmap block and recovers user/model turns cleanly
+  const parsedTurns = parseLegacyChatTranscript(chatMd, 1000);
+  assert.equal(parsedTurns.length, 2);
+  assert.equal(parsedTurns[0].role, 'user');
+  assert.equal(parsedTurns[0].text, 'Explain photosynthesis');
+  assert.equal(parsedTurns[1].role, 'model');
+  assert.match(parsedTurns[1].text, /Plants convert light\./);
+
+  // Chat preview avoids leaking roadmap checkboxes and markdown speaker prefixes
+  const chatPreview = getHistoryPreview({
+    origin: 'chat',
+    summary: chatMd,
+  });
+  assert.equal(chatPreview.includes('[>]'), false);
+  assert.equal(chatPreview.includes('Roadmap:'), false);
+  assert.match(chatPreview, /Plants convert light\./);
 
   // Structured questions markdown formats options A/B/C/D, answers, and explanations
   const qMd = formatStructuredQuestionsMarkdown([

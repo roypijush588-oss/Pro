@@ -20,6 +20,7 @@ import { chatWithSummary, formatGeminiErrorMessage, generateSpeech } from '../li
 import {
   HISTORY_ORIGIN_META,
   inferHistoryOrigin,
+  parseLegacyChatTranscript,
 } from '../lib/historyUtils';
 import {
   base64WavToObjectUrl,
@@ -436,6 +437,71 @@ export function NoteView({ noteId, onBack, onResumeChat }: NoteViewProps) {
                 onChange={(e) => setEditedSummary(e.target.value)}
                 className="w-full min-h-[360px] p-4 bg-[#F8FAFC] border border-[#BFDBFE] rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-[#2563EB]/25 resize-y text-[15px] leading-relaxed"
               />
+            ) : origin === 'chat' ? (
+              (() => {
+                const threadMessages =
+                  note.chatMessages && note.chatMessages.length > 0
+                    ? note.chatMessages
+                    : parseLegacyChatTranscript(editedSummary);
+                if (threadMessages.length === 0) {
+                  return (
+                    <div className="prose prose-blue max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827]">
+                      <MathContent>{editedSummary}</MathContent>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-4">
+                    {note.roadmap && note.roadmap.steps.length > 0 && (
+                      <div className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] px-4 py-3 space-y-2">
+                        <p className="text-xs font-semibold text-[#111827]">
+                          Roadmap: {note.roadmap.topic}
+                        </p>
+                        <ol className="space-y-1 text-xs text-[#475569]">
+                          {note.roadmap.steps.map((step, sIdx) => (
+                            <li key={step.id} className="flex items-center gap-2">
+                              <span
+                                className={`font-semibold tabular-nums ${
+                                  step.status === 'completed'
+                                    ? 'text-[#15803D]'
+                                    : step.status === 'in_progress'
+                                    ? 'text-[#2563EB]'
+                                    : 'text-[#94A3B8]'
+                                }`}
+                              >
+                                {sIdx + 1}.
+                              </span>
+                              <span className={step.status === 'in_progress' ? 'font-semibold text-[#111827]' : ''}>
+                                {step.title}
+                              </span>
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+                    {threadMessages.map((msg) => {
+                      const isUser = msg.role === 'user';
+                      const cleanMsgText = msg.text.replace(/\n*\[\[VISUAL_IMAGE(?:_\d+)?\]\]\n*/g, '\n\n').trim();
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
+                        >
+                          {isUser ? (
+                            <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-[#2563EB] text-white px-4 py-2.5 text-sm sm:text-[15px] leading-relaxed">
+                              <MathContent variant="inline">{cleanMsgText}</MathContent>
+                            </div>
+                          ) : (
+                            <div className="w-full prose prose-blue max-w-none text-sm sm:text-[15px] text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827]">
+                              <MathContent>{cleanMsgText}</MathContent>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()
             ) : (
               <div className="prose prose-blue max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827]">
                 <MathContent>{editedSummary}</MathContent>

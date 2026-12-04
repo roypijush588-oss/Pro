@@ -118,6 +118,101 @@ export function stripMarkdownPreview(raw: string): string {
     .trim();
 }
 
+export interface ParsedLegacyChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  createdAt: number;
+}
+
+export function parseLegacyChatTranscript(
+  markdown: string,
+  baseTimestamp = Date.now()
+): ParsedLegacyChatMessage[] {
+  const withoutRoadmap = markdown
+    .replace(/^###\s+Roadmap:[^\n]*(?:\n\d+\.\s+\[[ x>]\][^\n]*)*(?:\n+---)?\s*/i, '')
+    .trim();
+
+  if (!withoutRoadmap) return [];
+
+  const blocks = withoutRoadmap.split(/\n+---\n+/);
+  const parsed: ParsedLegacyChatMessage[] = [];
+
+  blocks.forEach((block, idx) => {
+    const trimmed = block.trim();
+    if (!trimmed) return;
+
+    const userMatch = trimmed.match(/^###\s+You\b[^\n]*\n+([\s\S]*)$/i);
+    if (userMatch) {
+      const content = userMatch[1].replace(/^_Attached:[^\n]*_\n*/im, '').trim();
+      if (content) {
+        parsed.push({
+          id: `legacy-u-${idx}`,
+          role: 'user',
+          text: content,
+          createdAt: baseTimestamp + idx * 1000,
+        });
+      }
+      return;
+    }
+
+    const tutorMatch = trimmed.match(/^###\s+Tutor\b[^\n]*\n+([\s\S]*)$/i);
+    if (tutorMatch) {
+      const content = tutorMatch[1].replace(/^_Visual:[^\n]*_\n*/gim, '').trim();
+      if (content) {
+        parsed.push({
+          id: `legacy-m-${idx}`,
+          role: 'model',
+          text: content,
+          createdAt: baseTimestamp + idx * 1000,
+        });
+      }
+      return;
+    }
+
+    parsed.push({
+      id: `legacy-m-${idx}`,
+      role: 'model',
+      text: trimmed,
+      createdAt: baseTimestamp + idx * 1000,
+    });
+  });
+
+  return parsed;
+}
+
+export interface PreviewableHistoryItem extends OriginLike {
+  summary?: string;
+  chatMessages?: Array<{
+    role: 'user' | 'model';
+    text: string;
+  }>;
+}
+
+export function getHistoryPreview(item: PreviewableHistoryItem): string {
+  const origin = inferHistoryOrigin(item);
+  if (origin === 'chat') {
+    if (item.chatMessages && item.chatMessages.length > 0) {
+      const latestModel = [...item.chatMessages]
+        .reverse()
+        .find((m) => m.role === 'model' && m.text.trim());
+      const firstUser = item.chatMessages.find((m) => m.role === 'user' && m.text.trim());
+      const sourceText = latestModel?.text || firstUser?.text || '';
+      const cleaned = stripMarkdownPreview(sourceText);
+      if (cleaned) return cleaned;
+    }
+
+    const parsed = parseLegacyChatTranscript(item.summary ?? '');
+    if (parsed.length > 0) {
+      const latestModel = [...parsed].reverse().find((m) => m.role === 'model');
+      const cleaned = stripMarkdownPreview(latestModel?.text || parsed[0].text);
+      if (cleaned) return cleaned;
+    }
+  }
+
+  return stripMarkdownPreview(item.summary ?? '');
+}
+
 export function formatChatTranscriptMarkdown(
   messages: Array<{
     role: 'user' | 'model';

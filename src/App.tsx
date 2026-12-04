@@ -15,6 +15,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
 import { OfflineBanner } from './components/OfflineBanner';
 import { useStore, Note } from './store/useStore';
+import { inferHistoryOrigin } from './lib/historyUtils';
 import { Menu, BookOpen, PlusCircle, Zap, ListChecks, HelpCircle } from 'lucide-react';
 
 const VALID_TABS = new Set([
@@ -73,6 +74,22 @@ function App() {
     setIsSidebarOpen(false);
   };
 
+  const handleOpenHistoryItem = (id: string) => {
+    const target = useStore.getState().notes.find((n) => n.id === id);
+    if (
+      target &&
+      (inferHistoryOrigin(target) === 'chat' || (target.chatMessages && target.chatMessages.length > 0)) &&
+      resumeChatSession(id)
+    ) {
+      setActiveTab('study');
+      setIsSidebarOpen(false);
+      return;
+    }
+    setSelectedNoteId(id);
+    setActiveTab('note-view');
+    setIsSidebarOpen(false);
+  };
+
   return (
     <div className="flex h-screen bg-white text-gray-900 font-sans overflow-hidden">
       {isSidebarOpen && (
@@ -84,11 +101,7 @@ function App() {
       <Sidebar
         activeTab={activeTab}
         setActiveTab={handleTabChange}
-        onSelectNote={(id) => {
-          setSelectedNoteId(id);
-          setActiveTab('note-view');
-          setIsSidebarOpen(false);
-        }}
+        onSelectNote={(id) => handleOpenHistoryItem(id)}
         isOpen={isSidebarOpen}
         setIsOpen={setIsSidebarOpen}
       />
@@ -121,15 +134,8 @@ function App() {
           {activeTab === 'homework' && <HomeworkSolver />}
           {activeTab === 'notes' && (
             <HistoryView
-              onSelectNote={(id) => {
-                setSelectedNoteId(id);
-                setActiveTab('note-view');
-              }}
-              onResumeChat={(id) => {
-                if (resumeChatSession(id)) {
-                  handleTabChange('study');
-                }
-              }}
+              onSelectNote={(id) => handleOpenHistoryItem(id)}
+              onResumeChat={(id) => handleOpenHistoryItem(id)}
               onCreateNew={() => handleTabChange('new')}
               onStartChat={() => handleTabChange('study')}
             />
@@ -138,11 +144,7 @@ function App() {
             <NoteView
               noteId={selectedNoteId}
               onBack={() => handleTabChange('notes')}
-              onResumeChat={(id) => {
-                if (resumeChatSession(id)) {
-                  handleTabChange('study');
-                }
-              }}
+              onResumeChat={(id) => handleOpenHistoryItem(id)}
             />
           )}
           {activeTab === 'flashcards' && <FlashcardsView />}

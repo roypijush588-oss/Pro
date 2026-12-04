@@ -18,9 +18,9 @@ import { useStore, type Note } from '../store/useStore';
 import {
   formatHistoryTimestamp,
   getHistoryDateGroup,
+  getHistoryPreview,
   HISTORY_ORIGIN_META,
   inferHistoryOrigin,
-  stripMarkdownPreview,
   type HistoryDateGroup,
   type HistoryOrigin,
 } from '../lib/historyUtils';
@@ -301,100 +301,99 @@ export function HistoryView({
                     item.originDetail.toLowerCase() !== originMeta.label.toLowerCase()
                       ? item.originDetail
                       : null;
-                  const preview = stripMarkdownPreview(item.summary ?? '');
-                  const canResumeChat =
-                    origin === 'chat' && Boolean(onResumeChat);
+                  const preview = getHistoryPreview(item);
+                  const isChatItem = origin === 'chat' || Boolean(item.chatMessages?.length);
+                  const handleOpenItem = () => {
+                    if (isChatItem && onResumeChat) {
+                      onResumeChat(item.id);
+                    } else {
+                      onSelectNote(item.id);
+                    }
+                  };
 
                   return (
                     <article
                       key={item.id}
-                      className="px-4 sm:px-5 py-4 hover:bg-[#F8FAFC]/80 transition-colors flex items-start gap-3.5"
+                      className="px-4 sm:px-5 py-3.5 hover:bg-[#F8FAFC] transition-colors flex items-center gap-3.5 group"
                     >
                       {/* Origin Icon Indicator */}
                       <button
                         type="button"
-                        onClick={() => onSelectNote(item.id)}
+                        onClick={handleOpenItem}
                         aria-label={`Open ${originMeta.label}: ${item.title || 'Untitled'}`}
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 mt-0.5 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 ${originMeta.iconBgClass}`}
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 ${originMeta.iconBgClass}`}
                         title={`Origin: ${originMeta.label}${detailText ? ` (${detailText})` : ''}`}
                       >
-                        {renderOriginIcon(origin, 'w-[18px] h-[18px]')}
+                        {renderOriginIcon(origin, 'w-[17px] h-[17px]')}
                       </button>
 
-                      {/* Main Title, Origin Metadata Line & Content Preview */}
-                      <div className="flex-1 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => onSelectNote(item.id)}
-                          className="w-full text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 rounded-lg"
-                        >
-                          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                            <h3 className="font-display font-semibold text-sm sm:text-[15px] text-[#111827] group-hover:text-[#2563EB] transition-colors truncate max-w-full">
-                              {item.title || 'Untitled Entry'}
-                            </h3>
-                          </div>
+                      {/* Main Title, Preview & Unboxed Origin Line */}
+                      <button
+                        type="button"
+                        onClick={handleOpenItem}
+                        className="flex-1 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 rounded-lg"
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <h3 className="font-display font-semibold text-sm sm:text-[15px] text-[#111827] group-hover:text-[#2563EB] transition-colors truncate">
+                            {item.title || 'Untitled Entry'}
+                          </h3>
+                          <span className="hidden sm:inline-flex items-center gap-1 text-xs text-[#64748B] tabular-nums shrink-0">
+                            <Clock className="w-3 h-3 shrink-0" />
+                            {formatHistoryTimestamp(item.date)}
+                          </span>
+                        </div>
 
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums">
-                            <span
-                              className={`inline-flex items-center gap-1 font-semibold ${originMeta.textClass}`}
-                              data-testid="history-origin-indicator"
-                            >
-                              {renderOriginIcon(origin, 'w-3 h-3 shrink-0')}
-                              <span>{originMeta.label}</span>
-                            </span>
-                            {detailText && (
-                              <>
-                                <span className="text-[#CBD5E1]" aria-hidden="true">
-                                  ·
-                                </span>
-                                <span className="text-[#475569] truncate max-w-[180px]">
-                                  {detailText}
-                                </span>
-                              </>
-                            )}
-                            <span className="text-[#CBD5E1]" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="inline-flex items-center gap-1 text-[#64748B]">
-                              <Clock className="w-3 h-3 shrink-0" />
-                              {formatHistoryTimestamp(item.date)}
-                            </span>
-                          </div>
-
-                          <p className="mt-1.5 text-xs sm:text-[13px] text-[#475569] line-clamp-2 leading-relaxed">
-                            {preview || 'No preview available'}
+                        {preview && (
+                          <p className="mt-0.5 text-xs sm:text-[13px] text-[#475569] line-clamp-1 leading-relaxed">
+                            {preview}
                           </p>
-                        </button>
-                      </div>
-
-                      {/* Row Actions */}
-                      <div className="flex items-center gap-1 shrink-0 pt-0.5">
-                        {canResumeChat && onResumeChat && (
-                          <button
-                            type="button"
-                            onClick={() => onResumeChat(item.id)}
-                            className="min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
-                          >
-                            Resume
-                          </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onSelectNote(item.id)}
-                          aria-label={`Open ${item.title || 'entry'}`}
-                          className="hidden sm:inline-flex min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-medium text-[#475569] hover:text-[#111827] hover:bg-[#F1F5F9] items-center gap-1 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
-                        >
-                          <span>View</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
+
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums">
+                          <span
+                            className={`inline-flex items-center gap-1 font-semibold ${originMeta.textClass}`}
+                            data-testid="history-origin-indicator"
+                          >
+                            {renderOriginIcon(origin, 'w-3 h-3 shrink-0')}
+                            <span>{originMeta.label}</span>
+                          </span>
+                          {detailText && (
+                            <>
+                              <span className="text-[#CBD5E1]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-[#64748B] truncate max-w-[180px]">
+                                {detailText}
+                              </span>
+                            </>
+                          )}
+                          <span className="sm:hidden text-[#CBD5E1]" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="sm:hidden inline-flex items-center gap-1 text-[#64748B]">
+                            {formatHistoryTimestamp(item.date)}
+                          </span>
+                        </div>
+                      </button>
+
+                      {/* Clean Trailing Actions */}
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => setItemPendingDelete(item)}
                           aria-label={`Delete ${item.title || 'history item'}`}
                           title="Delete item"
-                          className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl text-[#94A3B8] hover:text-rose-600 hover:bg-rose-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35 shrink-0"
+                          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-[#94A3B8] hover:text-rose-600 hover:bg-rose-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35 shrink-0"
                         >
                           <Trash2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleOpenItem}
+                          aria-label={`Open ${item.title || 'entry'}`}
+                          className="hidden sm:inline-flex min-w-[32px] min-h-[36px] items-center justify-center rounded-xl text-[#94A3B8] group-hover:text-[#2563EB] transition-colors shrink-0"
+                        >
+                          <ArrowRight className="w-4 h-4" />
                         </button>
                       </div>
                     </article>

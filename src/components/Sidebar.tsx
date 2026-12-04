@@ -87,8 +87,8 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
                 <button
                   key={note.id}
                   onClick={() => {
-                    setActiveTab('notes');
                     onSelectNote(note.id);
+                    setIsOpen(false);
                   }}
                   title={`${originMeta.label}: ${note.title || 'Untitled Entry'}`}
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm text-gray-600 hover:bg-gray-100 hover:text-gray-900 truncate"
