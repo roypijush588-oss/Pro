@@ -30,10 +30,13 @@ export interface Note {
   roadmap?: StudyRoadmap | null;
 }
 
+export type FlashcardMastery = 'unseen' | 'learning' | 'mastered';
+
 export interface Flashcard {
   id: string;
   question: string;
   answer: string;
+  mastery?: FlashcardMastery;
 }
 
 export interface FlashcardSet {
@@ -41,6 +44,7 @@ export interface FlashcardSet {
   noteId: string;
   title: string;
   cards: Flashcard[];
+  updatedAt?: string;
 }
 
 export interface MCQ {
@@ -55,7 +59,83 @@ export interface QuizSet {
   noteId: string;
   title: string;
   questions: MCQ[];
+  updatedAt?: string;
 }
+
+export interface StudyActivity {
+  dailyGoalTarget: number;
+  lastActiveDate: string;
+  todayCount: number;
+  streakDays: number;
+}
+
+export function getLocalDateKey(now = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getYesterdayDateKey(now = new Date()): string {
+  const prev = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  return getLocalDateKey(prev);
+}
+
+export function getEffectiveStudyActivity(
+  activity: StudyActivity,
+  now = new Date()
+): StudyActivity {
+  const today = getLocalDateKey(now);
+  const yesterday = getYesterdayDateKey(now);
+  if (activity.lastActiveDate === today) {
+    return activity;
+  }
+  return {
+    dailyGoalTarget: activity.dailyGoalTarget,
+    lastActiveDate: activity.lastActiveDate,
+    todayCount: 0,
+    streakDays: activity.lastActiveDate === yesterday ? activity.streakDays : 0,
+  };
+}
+
+export function applyStudyActivityUpdate(
+  activity: StudyActivity,
+  points = 1,
+  now = new Date()
+): StudyActivity {
+  const safePoints = Math.max(1, Math.round(points));
+  const today = getLocalDateKey(now);
+  const yesterday = getYesterdayDateKey(now);
+
+  if (activity.lastActiveDate === today) {
+    return {
+      ...activity,
+      todayCount: activity.todayCount + safePoints,
+      streakDays: Math.max(1, activity.streakDays),
+    };
+  }
+  if (activity.lastActiveDate === yesterday) {
+    return {
+      ...activity,
+      lastActiveDate: today,
+      todayCount: safePoints,
+      streakDays: Math.max(1, activity.streakDays + 1),
+    };
+  }
+  return {
+    ...activity,
+    lastActiveDate: today,
+    todayCount: safePoints,
+    streakDays: 1,
+  };
+}
+
+const DEFAULT_STUDY_ACTIVITY: StudyActivity = {
+  dailyGoalTarget: 15,
+  lastActiveDate: '',
+  todayCount: 0,
+  streakDays: 0,
+};
 
 export interface PendingSummary {
   id: string;
@@ -167,9 +247,16 @@ interface AppState {
   studyChatMessages: StudyChatMessage[];
   studyRoadmap: StudyRoadmap | null;
   activeChatSessionId: string | null;
+  activeFlashcardSetId: string | null;
+  activeQuizSetId: string | null;
+  studyActivity: StudyActivity;
   theme: ThemeMode;
   toasts: ToastItem[];
   setTheme: (theme: ThemeMode) => void;
+  setActiveFlashcardSetId: (id: string | null) => void;
+  setActiveQuizSetId: (id: string | null) => void;
+  recordStudyActivity: (points?: number) => void;
+  setDailyGoalTarget: (target: number) => void;
   setStudyChatMessages: (
     updater: StudyChatMessage[] | ((prev: StudyChatMessage[]) => StudyChatMessage[])
   ) => void;
@@ -190,6 +277,8 @@ interface AppState {
   restoreNote: (note: Note, index?: number) => void;
   clearLibrary: () => void;
   addFlashcardSet: (set: FlashcardSet) => void;
+  setFlashcardMastery: (setId: string, cardId: string, mastery: FlashcardMastery) => void;
+  resetFlashcardSetMastery: (setId: string) => void;
   addQuizSet: (set: QuizSet) => void;
   enqueueSummary: (item: Omit<PendingSummary, 'id' | 'status'>) => void;
   updateQueuedSummaryStatus: (id: string, status: PendingSummary['status'], error?: string) => void;
@@ -208,9 +297,25 @@ export const useStore = create<AppState>()(
       studyChatMessages: [],
       studyRoadmap: null,
       activeChatSessionId: null,
-      theme: 'light',
+      activeFlashcardSetId: null,
+      activeQuizSetId: null,
+      studyActivity: DEFAULT_STUDY_ACTIVITY,
+      theme: 'dark',
       toasts: [],
       setTheme: (theme) => set({ theme }),
+      setActiveFlashcardSetId: (id) => set({ activeFlashcardSetId: id }),
+      setActiveQuizSetId: (id) => set({ activeQuizSetId: id }),
+      recordStudyActivity: (points = 1) =>
+        set((state) => ({
+          studyActivity: applyStudyActivityUpdate(state.studyActivity, points),
+        })),
+      setDailyGoalTarget: (target) =>
+        set((state) => ({
+          studyActivity: {
+            ...state.studyActivity,
+            dailyGoalTarget: Math.min(100, Math.max(5, Math.round(target) || 15)),
+          },
+        })),
       setStudyChatMessages: (updater) =>
         set((state) => ({
           studyChatMessages:
@@ -320,9 +425,59 @@ export const useStore = create<AppState>()(
           quizSets: [],
           pendingSummaries: [],
           activeChatSessionId: null,
+          activeFlashcardSetId: null,
+          activeQuizSetId: null,
         }),
-      addFlashcardSet: (flashcardSet) => set((state) => ({ flashcardSets: [flashcardSet, ...state.flashcardSets] })),
-      addQuizSet: (quizSet) => set((state) => ({ quizSets: [quizSet, ...state.quizSets] })),
+      addFlashcardSet: (flashcardSet) =>
+        set((state) => ({
+          flashcardSets: [
+            {
+              ...flashcardSet,
+              updatedAt: flashcardSet.updatedAt ?? new Date().toISOString(),
+              cards: flashcardSet.cards.map((card) => ({
+                ...card,
+                mastery: card.mastery ?? 'unseen',
+              })),
+            },
+            ...state.flashcardSets,
+          ],
+          activeFlashcardSetId: flashcardSet.id,
+        })),
+      setFlashcardMastery: (setId, cardId, mastery) =>
+        set((state) => ({
+          flashcardSets: state.flashcardSets.map((s) =>
+            s.id === setId
+              ? {
+                  ...s,
+                  updatedAt: new Date().toISOString(),
+                  cards: s.cards.map((c) => (c.id === cardId ? { ...c, mastery } : c)),
+                }
+              : s
+          ),
+        })),
+      resetFlashcardSetMastery: (setId) =>
+        set((state) => ({
+          flashcardSets: state.flashcardSets.map((s) =>
+            s.id === setId
+              ? {
+                  ...s,
+                  updatedAt: new Date().toISOString(),
+                  cards: s.cards.map((c) => ({ ...c, mastery: 'unseen' })),
+                }
+              : s
+          ),
+        })),
+      addQuizSet: (quizSet) =>
+        set((state) => ({
+          quizSets: [
+            {
+              ...quizSet,
+              updatedAt: quizSet.updatedAt ?? new Date().toISOString(),
+            },
+            ...state.quizSets,
+          ],
+          activeQuizSetId: quizSet.id,
+        })),
       enqueueSummary: (item) =>
         set((state) => ({
           pendingSummaries: [
@@ -374,6 +529,7 @@ export const useStore = create<AppState>()(
         studyChatMessages: sanitizeChatMessagesForStorage(state.studyChatMessages),
         studyRoadmap: state.studyRoadmap,
         activeChatSessionId: state.activeChatSessionId,
+        studyActivity: state.studyActivity,
         theme: state.theme,
       }),
       merge: (persistedState, currentState) => {
@@ -436,7 +592,20 @@ export const useStore = create<AppState>()(
                 id: typeof s.id === 'string' && s.id ? s.id : `fc-${index}`,
                 noteId: typeof s.noteId === 'string' ? s.noteId : '',
                 title: typeof s.title === 'string' ? s.title : 'Flashcards',
-                cards: Array.isArray(s.cards) ? s.cards : [],
+                updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : undefined,
+                cards: Array.isArray(s.cards)
+                  ? s.cards
+                      .filter((c): c is Flashcard => Boolean(c && typeof c === 'object'))
+                      .map((c, cIdx) => ({
+                        id: typeof c.id === 'string' && c.id ? c.id : `card-${index}-${cIdx}`,
+                        question: typeof c.question === 'string' ? c.question : '',
+                        answer: typeof c.answer === 'string' ? c.answer : '',
+                        mastery:
+                          c.mastery === 'learning' || c.mastery === 'mastered'
+                            ? c.mastery
+                            : 'unseen',
+                      }))
+                  : [],
               }))
           : [];
         const safeQuizSets: QuizSet[] = Array.isArray(persisted.quizSets)
@@ -446,6 +615,7 @@ export const useStore = create<AppState>()(
                 id: typeof q.id === 'string' && q.id ? q.id : `quiz-${index}`,
                 noteId: typeof q.noteId === 'string' ? q.noteId : '',
                 title: typeof q.title === 'string' ? q.title : 'Practice Quiz',
+                updatedAt: typeof q.updatedAt === 'string' ? q.updatedAt : undefined,
                 questions: Array.isArray(q.questions) ? q.questions : [],
               }))
           : [];
@@ -500,10 +670,31 @@ export const useStore = create<AppState>()(
           }
         }
 
+        const rawActivity = persisted.studyActivity;
+        const safeStudyActivity: StudyActivity =
+          rawActivity && typeof rawActivity === 'object'
+            ? {
+                dailyGoalTarget:
+                  typeof rawActivity.dailyGoalTarget === 'number' && rawActivity.dailyGoalTarget >= 5
+                    ? Math.min(100, Math.round(rawActivity.dailyGoalTarget))
+                    : 15,
+                lastActiveDate:
+                  typeof rawActivity.lastActiveDate === 'string' ? rawActivity.lastActiveDate : '',
+                todayCount:
+                  typeof rawActivity.todayCount === 'number' && rawActivity.todayCount >= 0
+                    ? Math.round(rawActivity.todayCount)
+                    : 0,
+                streakDays:
+                  typeof rawActivity.streakDays === 'number' && rawActivity.streakDays >= 0
+                    ? Math.round(rawActivity.streakDays)
+                    : 0,
+              }
+            : DEFAULT_STUDY_ACTIVITY;
+
         const safeTheme: ThemeMode =
           persisted.theme === 'dark' || persisted.theme === 'system' || persisted.theme === 'light'
             ? persisted.theme
-            : 'light';
+            : 'dark';
         return {
           ...currentState,
           ...persisted,
@@ -514,6 +705,9 @@ export const useStore = create<AppState>()(
           studyChatMessages: safeStudyChatMessages,
           studyRoadmap: safeStudyRoadmap && safeStudyRoadmap.steps.length > 0 ? safeStudyRoadmap : null,
           activeChatSessionId: safeActiveChatSessionId,
+          activeFlashcardSetId: null,
+          activeQuizSetId: null,
+          studyActivity: safeStudyActivity,
           theme: safeTheme,
           toasts: [],
         };
@@ -521,4 +715,5 @@ export const useStore = create<AppState>()(
     }
   )
 );
+
 

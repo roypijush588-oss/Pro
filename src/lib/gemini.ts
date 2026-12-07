@@ -55,6 +55,9 @@ export function formatGeminiErrorMessage(error: unknown, fallback: string): stri
     }
     return 'AI service rate limit reached (429). Please wait a moment and try again.';
   }
+  if (error instanceof GeminiRequestError && error.status === 503) {
+    return message || 'The AI model is experiencing temporary high demand. Please try again in a few seconds.';
+  }
   return message || fallback;
 }
 
@@ -100,80 +103,108 @@ async function postGemini<T>(endpoint: string, payload: Record<string, unknown>)
   }
 
   const requestPromise = (async () => {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
+    const startedAt = Date.now();
+    const maxAttempts = 2;
 
-    try {
-      const response = await fetch(`/api/gemini/${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
 
-      const rawText = await response.text();
-      let data: { result?: T; error?: string; code?: number; retryAfterSeconds?: number } = {};
-      if (rawText) {
-        try {
-          data = JSON.parse(rawText) as {
-            result?: T;
-            error?: string;
-            code?: number;
-            retryAfterSeconds?: number;
-          };
-        } catch {
-          // Non-JSON response (e.g. proxy/gateway error page)
+      try {
+        const response = await fetch(`/api/gemini/${endpoint}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        const rawText = await response.text();
+        let data: { result?: T; error?: string; code?: number; retryAfterSeconds?: number } = {};
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText) as {
+              result?: T;
+              error?: string;
+              code?: number;
+              retryAfterSeconds?: number;
+            };
+          } catch {
+            // Non-JSON response (e.g. proxy/gateway error page)
+          }
         }
-      }
 
-      if (!response.ok) {
-        const retryHeader = response.headers.get('Retry-After');
-        const retryAfterSeconds =
-          data.retryAfterSeconds ??
-          (retryHeader && /^\d+$/.test(retryHeader) ? Number(retryHeader) : undefined);
+        if (!response.ok) {
+          const retryHeader = response.headers.get('Retry-After');
+          const retryAfterSeconds =
+            data.retryAfterSeconds ??
+            (retryHeader && /^\d+$/.test(retryHeader) ? Number(retryHeader) : undefined);
 
-        if (data.error) {
-          throw new GeminiRequestError(data.error, response.status, retryAfterSeconds);
-        }
-        if (response.status === 429) {
+          // Automatically retry once on transient 503 spikes if plenty of client budget remains
+          const canRetry503 =
+            attempt === 0 &&
+            response.status === 503 &&
+            Date.now() - startedAt < 20_000 &&
+            (retryAfterSeconds === undefined || retryAfterSeconds <= 8);
+          if (canRetry503) {
+            await new Promise((resolve) => setTimeout(resolve, 1_200));
+            continue;
+          }
+
+          if (data.error) {
+            throw new GeminiRequestError(data.error, response.status, retryAfterSeconds);
+          }
+          if (response.status === 429) {
+            throw new GeminiRequestError(
+              'AI service rate limit reached (429). Please wait a moment and try again.',
+              429,
+              retryAfterSeconds
+            );
+          }
+          if (response.status === 503) {
+            throw new GeminiRequestError(
+              'The AI model is experiencing temporary high demand. Please try again in a few seconds.',
+              503,
+              retryAfterSeconds
+            );
+          }
+          if (response.status === 413) {
+            throw new GeminiRequestError(
+              'The uploaded image or text is too large. Please try a smaller file or shorter input.',
+              413
+            );
+          }
+          if (response.status === 504) {
+            throw new GeminiRequestError(
+              'The server timed out while waiting for the AI response. Please try again.',
+              504
+            );
+          }
           throw new GeminiRequestError(
-            'AI service rate limit reached (429). Please wait a moment and try again.',
-            429,
+            rawText.slice(0, 200) || `Request failed with status ${response.status}`,
+            response.status,
             retryAfterSeconds
           );
         }
-        if (response.status === 413) {
-          throw new GeminiRequestError(
-            'The uploaded image or text is too large. Please try a smaller file or shorter input.',
-            413
-          );
-        }
-        if (response.status === 504) {
-          throw new GeminiRequestError(
-            'The server timed out while waiting for the AI response. Please try again.',
-            504
-          );
-        }
-        throw new GeminiRequestError(
-          rawText.slice(0, 200) || `Request failed with status ${response.status}`,
-          response.status,
-          retryAfterSeconds
-        );
-      }
 
-      const result = data.result as T;
-      setClientCached(cacheKey, result);
-      return result;
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        throw new Error('Request timed out. Please check your connection and try again.');
+        const result = data.result as T;
+        setClientCached(cacheKey, result);
+        return result;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          throw new Error('Request timed out. Please check your connection and try again.');
+        }
+        throw error;
+      } finally {
+        clearTimeout(timeoutId);
       }
-      throw error;
-    } finally {
-      clearTimeout(timeoutId);
-      clientInFlightRequests.delete(cacheKey);
     }
-  })();
+    throw new GeminiRequestError(
+      'The AI model is experiencing temporary high demand. Please try again in a few seconds.',
+      503
+    );
+  })().finally(() => {
+    clientInFlightRequests.delete(cacheKey);
+  });
 
   clientInFlightRequests.set(cacheKey, requestPromise);
   return requestPromise;

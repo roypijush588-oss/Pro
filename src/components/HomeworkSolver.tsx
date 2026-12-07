@@ -16,6 +16,7 @@ import { deriveHistoryTitle } from '../lib/historyUtils';
 
 export function HomeworkSolver() {
   const addNote = useStore((state) => state.addNote);
+  const recordStudyActivity = useStore((state) => state.recordStudyActivity);
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -64,6 +65,7 @@ export function HomeworkSolver() {
           originDetail: imageUrl ? 'Photo Problem' : 'Step-by-Step',
           syncSource: 'online',
         });
+        recordStudyActivity(1);
       } else {
         setSolution('Could not generate a solution.');
       }
@@ -148,7 +150,7 @@ export function HomeworkSolver() {
           />
           <Surface variant="elevated" padding="lg">
             <div
-              className="prose prose-blue max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827] prose-ol:space-y-2"
+              className="prose prose-blue dark:prose-invert max-w-none text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] dark:prose-headings:text-white prose-ol:space-y-2"
               ref={contentRef}
             >
               <MathContent>{solution}</MathContent>

@@ -450,6 +450,24 @@ test('API error handling: masks raw internal errors and secret config details fr
   const deadlineBody = deadlineMock.getBodyJson<{ error: string }>();
   assert.match(deadlineBody.error, /timed out/i);
   assert.equal(deadlineBody.error.includes('DEADLINE_EXCEEDED'), false);
+
+  const highDemandMock = createMockRes();
+  sendGeminiError(
+    highDemandMock.res,
+    new Error(
+      '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}'
+    )
+  );
+  assert.equal(highDemandMock.res.statusCode, 503);
+  assert.equal(highDemandMock.headers.get('retry-after'), '5');
+  assert.match(highDemandMock.getBodyJson<{ error: string }>().error, /high demand/i);
+
+  const structuredErrMock = createMockRes();
+  sendGeminiError(
+    structuredErrMock.res,
+    new Error('Could not generate a valid structured response. Please try simplifying or shortening your request.')
+  );
+  assert.equal(structuredErrMock.res.statusCode, 422);
 });
 
 test('CORS protection: rejects disallowed cross-origin requests with 403 and allows same-origin', () => {
@@ -790,6 +808,48 @@ test('model failover: 504 DEADLINE_EXCEEDED on primary falls back to lite model 
       aiClient: fakeAi,
     });
     assert.equal(secondRes.text, 'Fallback answer succeeded');
+    assert.deepEqual(calledModels, [
+      'gemini-4-hydrogen',
+      'gemini-3.1-flash-lite',
+      'gemini-3.1-flash-lite',
+    ]);
+  } finally {
+    clearModelCooldownsForTesting();
+  }
+});
+
+test('model failover: retries transient 503 UNAVAILABLE spikes across fallback attempts', async () => {
+  clearModelCooldownsForTesting();
+  const calledModels: string[] = [];
+
+  try {
+    let liteCalls = 0;
+    const fakeAi = {
+      models: {
+        async generateContent(req: { model: string }) {
+          calledModels.push(req.model);
+          if (req.model === 'gemini-4-hydrogen') {
+            throw new Error(
+              '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+            );
+          }
+          liteCalls += 1;
+          if (liteCalls === 1) {
+            throw new Error(
+              '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+            );
+          }
+          return { text: 'Recovered on lite retry' } as never;
+        },
+      },
+    } as never;
+
+    const res = await generateContentWithFallback({
+      contents: 'Build a 5-question quiz',
+      aiClient: fakeAi,
+      budgetMs: 30_000,
+    });
+    assert.equal(res.text, 'Recovered on lite retry');
     assert.deepEqual(calledModels, [
       'gemini-4-hydrogen',
       'gemini-3.1-flash-lite',

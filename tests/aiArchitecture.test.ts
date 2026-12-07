@@ -234,6 +234,31 @@ test('validateOutput: parses fenced JSON, reconciles MCQ answer keys, deduplicat
   );
   assert.equal(quizLeaked.valid, false);
 
+  // Lite fallback object-wrapped arrays & missing explanation defaults
+  const wrappedQuiz = validateQuizOutput(
+    JSON.stringify({
+      questions: [
+        {
+          question: 'Unit of electric current?',
+          options: ['Ampere', 'Volt', 'Ohm', 'Watt'],
+          correctAnswer: 'Ampere',
+          explanation: '',
+        },
+      ],
+    })
+  );
+  assert.equal(wrappedQuiz.valid, true);
+  assert.equal(wrappedQuiz.data?.[0].correctAnswer, 'Ampere');
+  assert.match(wrappedQuiz.data?.[0].explanation ?? '', /Ampere/);
+
+  const wrappedFlashcards = validateFlashcardsOutput(
+    JSON.stringify({
+      flashcards: [{ front: 'SI unit of energy?', back: 'Joule ($J$)' }],
+    })
+  );
+  assert.equal(wrappedFlashcards.valid, true);
+  assert.equal(wrappedFlashcards.data?.length, 1);
+
   // Structured Practice validation enforces exactCount when specified & MCQ options
   const practiceBadCount = validateStructuredQuestionSet(
     JSON.stringify({
@@ -444,3 +469,53 @@ test('historyUtils: infers origins, derives titles, formats chat & question mark
   assert.equal(getHistoryDateGroup(new Date(2026, 10, 1, 12, 0, 0).toISOString(), now), 'Earlier');
 });
 
+import {
+  applyStudyActivityUpdate,
+  getEffectiveStudyActivity,
+  getLocalDateKey,
+  type StudyActivity,
+} from '../src/store/useStore.ts';
+
+test('studyActivity: increments same-day counts, extends consecutive streaks, and resets missed streaks', () => {
+  const day1 = new Date(2026, 11, 1, 10, 0, 0);
+  const day2 = new Date(2026, 11, 2, 10, 0, 0);
+  const day4 = new Date(2026, 11, 4, 10, 0, 0);
+
+  const initial: StudyActivity = {
+    dailyGoalTarget: 15,
+    lastActiveDate: '',
+    todayCount: 0,
+    streakDays: 0,
+  };
+
+  // First activity starts streak at 1
+  const afterFirst = applyStudyActivityUpdate(initial, 3, day1);
+  assert.equal(afterFirst.lastActiveDate, getLocalDateKey(day1));
+  assert.equal(afterFirst.todayCount, 3);
+  assert.equal(afterFirst.streakDays, 1);
+
+  // Same-day activity accumulates points without inflating streak
+  const afterSameDay = applyStudyActivityUpdate(afterFirst, 2, day1);
+  assert.equal(afterSameDay.todayCount, 5);
+  assert.equal(afterSameDay.streakDays, 1);
+
+  // Next consecutive day preserves existing streak before updating and increments on activity
+  const effectiveDay2 = getEffectiveStudyActivity(afterSameDay, day2);
+  assert.equal(effectiveDay2.todayCount, 0);
+  assert.equal(effectiveDay2.streakDays, 1);
+
+  const afterDay2 = applyStudyActivityUpdate(afterSameDay, 4, day2);
+  assert.equal(afterDay2.lastActiveDate, getLocalDateKey(day2));
+  assert.equal(afterDay2.todayCount, 4);
+  assert.equal(afterDay2.streakDays, 2);
+
+  // Missed day resets effective streak to 0 and restarts at 1 upon new activity
+  const effectiveDay4 = getEffectiveStudyActivity(afterDay2, day4);
+  assert.equal(effectiveDay4.todayCount, 0);
+  assert.equal(effectiveDay4.streakDays, 0);
+
+  const afterDay4 = applyStudyActivityUpdate(afterDay2, 1, day4);
+  assert.equal(afterDay4.lastActiveDate, getLocalDateKey(day4));
+  assert.equal(afterDay4.todayCount, 1);
+  assert.equal(afterDay4.streakDays, 1);
+});

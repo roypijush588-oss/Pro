@@ -1,50 +1,101 @@
 import React, { useState } from 'react';
-import { FileText, BookOpen, BrainCircuit, GraduationCap, Settings, History, Plus, X, Zap, ListChecks, HelpCircle, Lightbulb, Wifi, WifiOff, Trash2 } from 'lucide-react';
+import {
+  FileText,
+  BookOpen,
+  BrainCircuit,
+  GraduationCap,
+  Settings,
+  History,
+  Plus,
+  X,
+  Zap,
+  ListChecks,
+  HelpCircle,
+  Home,
+  MessageSquare,
+  Wifi,
+  WifiOff,
+  Trash2,
+} from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useStore } from '../store/useStore';
 import { inferHistoryOrigin, HISTORY_ORIGIN_META } from '../lib/historyUtils';
 import { renderOriginIcon } from './HistoryView';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import type { PracticeSubTab } from './PracticeHub';
 
 interface SidebarProps {
   activeTab: string;
+  practiceSubTab?: PracticeSubTab;
   setActiveTab: (tab: string) => void;
   onSelectNote: (noteId: string) => void;
   isOpen: boolean;
   setIsOpen: (isOpen: boolean) => void;
 }
 
-export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOpen }: SidebarProps) {
+export function Sidebar({
+  activeTab,
+  practiceSubTab = 'practice',
+  setActiveTab,
+  onSelectNote,
+  isOpen,
+  setIsOpen,
+}: SidebarProps) {
   const { notes, flashcardSets, quizSets, pendingSummaries } = useStore();
   const isOnline = useOnlineStatus();
   const [showSettings, setShowSettings] = useState(false);
   const [clearedNotice, setClearedNotice] = useState(false);
 
   const navItems = [
+    { id: 'home', label: 'Home', icon: Home },
+    { id: 'study', label: 'Study Chat', icon: MessageSquare },
+    { id: 'practice', label: 'Practice Mode', icon: ListChecks },
+    { id: 'exam', label: 'Quiz', icon: GraduationCap },
+    { id: 'flashcards', label: 'Flashcards', icon: BrainCircuit },
     { id: 'new', label: 'Summary', icon: Plus },
-    { id: 'study', label: 'Study Mode', icon: Lightbulb },
     { id: 'notemaker', label: 'Create Notes', icon: FileText },
     { id: 'questions', label: 'Question Bank', icon: HelpCircle },
-    { id: 'practice', label: 'Practice', icon: ListChecks },
     { id: 'revision', label: 'Revision', icon: Zap },
     { id: 'homework', label: 'Homework', icon: BookOpen },
     { id: 'notes', label: 'History', icon: History },
-    { id: 'flashcards', label: 'Flashcards', icon: BrainCircuit },
-    { id: 'exam', label: 'Exam Quiz', icon: GraduationCap },
   ];
 
+  const isNavItemActive = (id: string) => {
+    if (activeTab === 'practice') {
+      if (id === 'practice') return practiceSubTab === 'practice';
+      if (id === 'exam') return practiceSubTab === 'quiz';
+      if (id === 'flashcards') return practiceSubTab === 'flashcards';
+      return false;
+    }
+    if (id === 'notes' && activeTab === 'note-view') return true;
+    return activeTab === id;
+  };
+
   return (
-    <div className={cn(
-      "fixed inset-y-0 left-0 z-50 w-64 bg-gray-50 border-r border-gray-200 flex flex-col transform transition-transform duration-300 ease-in-out md:relative md:translate-x-0",
-      isOpen ? "translate-x-0" : "-translate-x-full"
-    )}>
+    <div
+      className={cn(
+        'fixed inset-y-0 left-0 z-50 w-64 bg-gray-50 border-r border-gray-200 flex flex-col transform transition-transform duration-300 ease-in-out md:relative md:translate-x-0',
+        isOpen ? 'translate-x-0' : '-translate-x-full'
+      )}
+    >
       <div className="p-6 flex items-center justify-between">
-        <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('home');
+            setIsOpen(false);
+          }}
+          className="text-xl font-bold text-gray-900 flex items-center gap-2"
+        >
           <BookOpen className="w-6 h-6 text-blue-600" />
           PRO
-        </h1>
-        <button className="md:hidden p-2 text-gray-500 hover:bg-gray-200 rounded-lg" onClick={() => setIsOpen(false)} aria-label="Close menu">
+        </button>
+        <button
+          className="md:hidden p-2 text-gray-500 hover:bg-gray-200 rounded-lg"
+          onClick={() => setIsOpen(false)}
+          aria-label="Close menu"
+        >
           <X className="w-5 h-5" />
         </button>
       </div>
@@ -52,8 +103,9 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
       <nav className="flex-1 px-4 space-y-1 overflow-y-auto mt-4">
         {navItems.map((item) => {
           const Icon = item.icon;
-          // Hide tabs already represented in the mobile bottom bar
-          const isMainTab = ['new', 'questions', 'practice', 'revision'].includes(item.id);
+          // Hide tabs already represented directly in the mobile bottom bar
+          const isMainTab = ['home', 'study', 'practice', 'notes'].includes(item.id);
+          const isActive = isNavItemActive(item.id);
           return (
             <button
               key={item.id}
@@ -62,11 +114,11 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
                 setIsOpen(false);
               }}
               className={cn(
-                "w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-                activeTab === item.id
-                  ? "bg-blue-50 text-blue-700"
-                  : "text-gray-600 hover:bg-gray-100 hover:text-gray-900",
-                isMainTab ? "hidden md:flex" : "flex"
+                'w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors',
+                isActive
+                  ? 'bg-blue-50 text-blue-700'
+                  : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900',
+                isMainTab ? 'hidden md:flex' : 'flex'
               )}
             >
               <Icon className="w-5 h-5" />
@@ -93,8 +145,8 @@ export function Sidebar({ activeTab, setActiveTab, onSelectNote, isOpen, setIsOp
                   title={`${originMeta.label}: ${note.title || 'Untitled Entry'}`}
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm text-gray-600 hover:bg-gray-100 hover:text-gray-900 truncate"
                 >
-                  <span className={cn("flex-shrink-0", originMeta.textClass)}>
-                    {renderOriginIcon(origin, "w-4 h-4")}
+                  <span className={cn('flex-shrink-0', originMeta.textClass)}>
+                    {renderOriginIcon(origin, 'w-4 h-4')}
                   </span>
                   <span className="truncate flex-1 text-left">{note.title || 'Untitled Entry'}</span>
                 </button>

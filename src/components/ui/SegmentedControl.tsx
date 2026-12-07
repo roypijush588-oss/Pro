@@ -34,7 +34,7 @@ export function SegmentedControl<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       className={cn(
-        'inline-flex items-center p-1 rounded-xl bg-[#F1F5F9] border border-[#E2E8F0]',
+        'inline-flex items-center p-1 rounded-xl bg-[#F1F5F9] dark:bg-[#0E1628] border border-[#E2E8F0] dark:border-[#24324D]',
         fullWidth && 'w-full',
         className
       )}
@@ -49,23 +49,25 @@ export function SegmentedControl<T extends string>({
             aria-selected={isActive}
             onClick={() => onChange(option.value)}
             className={cn(
-              'relative flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/40',
+              'relative flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40',
               fullWidth && 'flex-1',
               size === 'sm' ? 'min-h-[36px] px-3 py-1.5 text-xs' : 'min-h-[42px] px-4 py-2 text-sm',
-              isActive ? 'text-[#111827]' : 'text-[#64748B] hover:text-[#111827]'
+              isActive
+                ? 'text-[#111827] dark:text-white'
+                : 'text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-slate-200'
             )}
           >
             {isActive && (
               <motion.span
                 layoutId={layoutId}
                 transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                className="absolute inset-0 bg-white rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.07)] border border-[#E5E7EB]/80"
+                className="absolute inset-0 bg-white dark:bg-[#1E2C4A] rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.07)] border border-[#E5E7EB]/80 dark:border-[#334A75]"
                 aria-hidden="true"
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5">
               {option.icon && (
-                <span className={cn('shrink-0', isActive ? 'text-[#2563EB]' : 'text-current')}>
+                <span className={cn('shrink-0', isActive ? 'text-[#2563EB] dark:text-blue-400' : 'text-current')}>
                   {option.icon}
                 </span>
               )}

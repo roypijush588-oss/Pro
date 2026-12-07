@@ -85,7 +85,7 @@ export function SourceWorkspace({
   return (
     <div className="space-y-4">
       <Surface variant="elevated" padding="none" className="overflow-hidden">
-        <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-[#E5E7EB] bg-[#F8FAFC]/60 flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC]/60 dark:bg-[#0E1628]/70 flex items-center justify-between gap-3">
           <SegmentedControl
             options={segmentOptions}
             value={inputType}
@@ -108,7 +108,7 @@ export function SourceWorkspace({
                 value={textValue}
                 onChange={(e) => onTextChange(e.target.value)}
                 placeholder={textPlaceholder}
-                className="w-full min-h-[160px] sm:min-h-[200px] p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[15px] sm:text-base leading-relaxed text-[#111827] placeholder:text-[#94A3B8] resize-y outline-none transition-all focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20"
+                className="w-full min-h-[160px] sm:min-h-[200px] p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] text-[15px] sm:text-base leading-relaxed text-[#111827] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 resize-y outline-none transition-all focus:bg-white dark:focus:bg-[#131C31] focus:border-[#2563EB] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#2563EB]/20"
               />
             </div>
           )}
@@ -128,15 +128,15 @@ export function SourceWorkspace({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="w-full min-h-[160px] sm:min-h-[200px] flex flex-col items-center justify-center text-center px-6 py-6 rounded-2xl border-2 border-dashed border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#EFF6FF]/45 hover:border-[#93C5FD] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/40"
+                  className="w-full min-h-[160px] sm:min-h-[200px] flex flex-col items-center justify-center text-center px-6 py-6 rounded-2xl border-2 border-dashed border-[#CBD5E1] dark:border-[#2E4068] bg-[#F8FAFC] dark:bg-[#0E1628] hover:bg-[#EFF6FF]/45 dark:hover:bg-[#16233F] hover:border-[#93C5FD] dark:hover:border-[#3B82F6] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
                 >
-                  <div className="w-12 h-12 rounded-2xl bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center mb-3 border border-[#DBEAFE]">
+                  <div className="w-12 h-12 rounded-2xl bg-[#EFF6FF] dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-400 flex items-center justify-center mb-3 border border-[#DBEAFE] dark:border-blue-500/30">
                     <Upload className="w-5 h-5" />
                   </div>
-                  <span className="font-display text-sm sm:text-base font-semibold text-[#111827]">
+                  <span className="font-display text-sm sm:text-base font-semibold text-[#111827] dark:text-slate-100">
                     Upload photo
                   </span>
-                  <span className="text-xs text-[#64748B] mt-1">
+                  <span className="text-xs text-[#64748B] dark:text-slate-400 mt-1">
                     JPG, PNG, or WebP
                   </span>
                 </button>
@@ -150,7 +150,7 @@ export function SourceWorkspace({
                     transition={{ duration: 0.22 }}
                     className="space-y-3"
                   >
-                    <div className="relative rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] overflow-hidden p-2">
+                    <div className="relative rounded-2xl border border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC] dark:bg-[#0E1628] overflow-hidden p-2">
                       <img
                         src={imageUrl}
                         alt="Uploaded study page preview"
@@ -161,7 +161,7 @@ export function SourceWorkspace({
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#111827] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
+                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#162038] hover:bg-[#F8FAFC] dark:hover:bg-[#1C2946] text-xs font-semibold text-[#111827] dark:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/35"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         Replace
@@ -169,7 +169,7 @@ export function SourceWorkspace({
                       <button
                         type="button"
                         onClick={onClearImage}
-                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35"
+                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-500/35 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 text-xs font-semibold text-rose-700 dark:text-rose-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35"
                       >
                         <X className="w-3.5 h-3.5" />
                         Remove
@@ -189,7 +189,7 @@ export function SourceWorkspace({
                     value={textValue}
                     onChange={(e) => onTextChange(e.target.value)}
                     placeholder={imageContextPlaceholder}
-                    className="w-full h-20 p-3 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-sm text-[#111827] placeholder:text-[#94A3B8] resize-none outline-none transition-all focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20"
+                    className="w-full h-20 p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] text-sm text-[#111827] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 resize-none outline-none transition-all focus:bg-white dark:focus:bg-[#131C31] focus:border-[#2563EB] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#2563EB]/20"
                   />
                 </div>
               )}
@@ -202,17 +202,17 @@ export function SourceWorkspace({
                 Web link
               </label>
               <div className="relative">
-                <LinkIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B] w-4 h-4 pointer-events-none" />
+                <LinkIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B] dark:text-slate-400 w-4 h-4 pointer-events-none" />
                 <input
                   id={urlInputId}
                   type="url"
                   value={urlValue}
                   onChange={(e) => onUrlChange(e.target.value)}
                   placeholder="https://example.com"
-                  className="w-full min-h-[48px] pl-10 pr-4 py-3 bg-[#F8FAFC] border border-[#E5E7EB] rounded-xl outline-none focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20 transition-all text-[15px] text-[#111827] placeholder:text-[#94A3B8]"
+                  className="w-full min-h-[48px] pl-10 pr-4 py-3 bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] rounded-xl outline-none focus:bg-white dark:focus:bg-[#131C31] focus:border-[#2563EB] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#2563EB]/20 transition-all text-[15px] text-[#111827] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500"
                 />
               </div>
-              {urlError && <p className="text-xs text-rose-600">{urlError}</p>}
+              {urlError && <p className="text-xs text-rose-600 dark:text-rose-400">{urlError}</p>}
             </div>
           )}
         </div>
@@ -220,7 +220,7 @@ export function SourceWorkspace({
         {children}
 
         <div
-          className={`px-4 sm:px-5 py-3 border-t border-[#E5E7EB] bg-[#F8FAFC]/80 flex flex-col sm:flex-row sm:items-center gap-3 ${
+          className={`px-4 sm:px-5 py-3 border-t border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC]/80 dark:bg-[#0E1628]/80 flex flex-col sm:flex-row sm:items-center gap-3 ${
             showFooterLeft ? 'justify-between' : 'justify-end'
           }`}
         >
@@ -229,7 +229,7 @@ export function SourceWorkspace({
               {footerLeft ? (
                 footerLeft
               ) : (
-                <span className="text-xs text-[#C2410C] flex items-center gap-1.5 font-medium">
+                <span className="text-xs text-[#C2410C] dark:text-amber-400 flex items-center gap-1.5 font-medium">
                   <WifiOff className="w-3.5 h-3.5 shrink-0" />
                   <span>{offlineNotice}</span>
                 </span>

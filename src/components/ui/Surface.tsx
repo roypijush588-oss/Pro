@@ -9,10 +9,12 @@ interface SurfaceProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 const variantClasses: Record<SurfaceVariant, string> = {
-  elevated: 'bg-white border border-[#E5E7EB] shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
-  flat: 'bg-white border border-[#E5E7EB]',
-  tinted: 'bg-[#EFF6FF]/65 border border-[#BFDBFE]/70',
-  inset: 'bg-[#F8FAFC] border border-[#E5E7EB]',
+  elevated:
+    'bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-[0_8px_24px_rgba(2,6,23,0.35)]',
+  flat: 'bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D]',
+  tinted:
+    'bg-[#EFF6FF]/75 dark:bg-[#16233F] border border-[#BFDBFE]/80 dark:border-[#2E4878]',
+  inset: 'bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D]',
 };
 
 const paddingClasses: Record<'none' | 'sm' | 'md' | 'lg', string> = {
@@ -45,5 +47,5 @@ export function Surface({
 }
 
 export function SectionDivider({ className }: { className?: string }) {
-  return <hr className={cn('border-0 border-t border-[#E5E7EB]', className)} />;
+  return <hr className={cn('border-0 border-t border-[#E5E7EB] dark:border-[#24324D]', className)} />;
 }

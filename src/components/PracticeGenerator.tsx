@@ -51,6 +51,7 @@ interface StructuredData {
 
 export function PracticeGenerator() {
   const addNote = useStore((state) => state.addNote);
+  const recordStudyActivity = useStore((state) => state.recordStudyActivity);
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -218,6 +219,7 @@ export function PracticeGenerator() {
       setIsSubmitted(false);
     } else {
       setIsFinished(true);
+      recordStudyActivity(Math.max(1, questions.length));
     }
   };
 
@@ -275,39 +277,46 @@ export function PracticeGenerator() {
           className="w-full"
         >
           <Surface variant="elevated" padding="lg" className="text-center space-y-6">
-            <div className="w-16 h-16 bg-[#EFF6FF] border border-[#DBEAFE] rounded-2xl flex items-center justify-center mx-auto">
-              <Trophy className="w-8 h-8 text-[#2563EB]" />
+            <div className="w-16 h-16 bg-[#EFF6FF] dark:bg-blue-500/15 border border-[#DBEAFE] dark:border-blue-500/30 rounded-2xl flex items-center justify-center mx-auto">
+              <Trophy className="w-8 h-8 text-[#2563EB] dark:text-blue-400" />
             </div>
             <div className="space-y-1.5">
-              <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#111827]">
+              <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#111827] dark:text-white">
                 Complete
               </h2>
             </div>
 
-            <div className="bg-[#F8FAFC] border border-[#E5E7EB] rounded-2xl p-6 space-y-4">
+            <div className="bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] rounded-2xl p-6 space-y-4">
               <div>
-                <div className="text-xs font-semibold text-[#64748B] mb-1">
+                <div className="text-xs font-semibold text-[#64748B] dark:text-slate-400 mb-1">
                   MCQ Score
                 </div>
-                <div className="font-display text-4xl sm:text-5xl font-extrabold text-[#2563EB] tabular-nums">
-                  {score} <span className="text-2xl text-[#94A3B8] font-semibold">/ {mcqTotal}</span>
+                <div className="font-display text-4xl sm:text-5xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums">
+                  {score}{' '}
+                  <span className="text-2xl text-[#94A3B8] dark:text-slate-500 font-semibold">
+                    / {mcqTotal}
+                  </span>
                 </div>
               </div>
 
               {(strongTopics.length > 0 || reviewTopics.length > 0) && (
-                <div className="pt-4 border-t border-[#E5E7EB] text-left space-y-2.5 text-xs">
+                <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#24324D] text-left space-y-2.5 text-xs">
                   {strongTopics.length > 0 && (
                     <div>
-                      <span className="font-semibold text-[#15803D]">Strengths: </span>
-                      <span className="text-[#334155]">
+                      <span className="font-semibold text-[#15803D] dark:text-emerald-400">
+                        Strengths:{' '}
+                      </span>
+                      <span className="text-[#334155] dark:text-slate-300">
                         <MathContent variant="inline">{strongTopics.join(', ')}</MathContent>
                       </span>
                     </div>
                   )}
                   {reviewTopics.length > 0 && (
                     <div>
-                      <span className="font-semibold text-rose-700">Topics to Review: </span>
-                      <span className="text-[#334155]">
+                      <span className="font-semibold text-rose-700 dark:text-rose-400">
+                        Topics to Review:{' '}
+                      </span>
+                      <span className="text-[#334155] dark:text-slate-300">
                         <MathContent variant="inline">{reviewTopics.join(', ')}</MathContent>
                       </span>
                     </div>
@@ -375,7 +384,7 @@ export function PracticeGenerator() {
             <X className="w-5 h-5" />
           </IconButton>
 
-          <span className="text-sm font-semibold text-[#111827] tabular-nums">
+          <span className="text-sm font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
             {currentIndex + 1} / {questions.length}
           </span>
 
@@ -404,12 +413,12 @@ export function PracticeGenerator() {
           <Surface variant="elevated" padding="lg" className="space-y-6">
             <div className="flex flex-wrap items-center gap-2.5">
               <StatusPill tone={difficultyTone}>{currentQ.difficulty}</StatusPill>
-              <span className="text-xs font-medium text-[#64748B]">
+              <span className="text-xs font-medium text-[#64748B] dark:text-slate-400">
                 <MathContent variant="inline">{currentQ.topic}</MathContent>
               </span>
             </div>
 
-            <h3 className="font-display text-lg sm:text-xl font-semibold text-[#111827] leading-relaxed">
+            <h3 className="font-display text-lg sm:text-xl font-semibold text-[#111827] dark:text-slate-100 leading-relaxed">
               <MathContent variant="inline">{currentQ.text}</MathContent>
             </h3>
 
@@ -420,22 +429,27 @@ export function PracticeGenerator() {
                   const isCorrect = isMcqOptionMatch(opt, currentQ.answer, i);
 
                   let optionClass =
-                    'bg-white border-[#E5E7EB] text-[#111827] hover:bg-[#F8FAFC] hover:border-[#CBD5E1]';
-                  let letterClass = 'bg-[#F1F5F9] text-[#475569]';
+                    'bg-white dark:bg-[#0E1628] border-[#E5E7EB] dark:border-[#24324D] text-[#111827] dark:text-slate-200 hover:bg-[#F8FAFC] dark:hover:bg-[#18233E] hover:border-[#CBD5E1] dark:hover:border-[#3B82F6]/60';
+                  let letterClass = 'bg-[#F1F5F9] dark:bg-[#162038] text-[#475569] dark:text-slate-300';
 
                   if (isSubmitted) {
                     if (isCorrect) {
-                      optionClass = 'bg-[#F0FDF4] border-[#16A34A] text-[#14532D] ring-1 ring-[#16A34A]/30';
-                      letterClass = 'bg-[#DCFCE7] text-[#15803D]';
+                      optionClass =
+                        'bg-[#F0FDF4] dark:bg-emerald-500/15 border-[#16A34A] dark:border-emerald-500/60 text-[#14532D] dark:text-emerald-200 ring-1 ring-emerald-500/30';
+                      letterClass =
+                        'bg-[#DCFCE7] dark:bg-emerald-500/25 text-[#15803D] dark:text-emerald-300';
                     } else if (isSelected && !isCorrect) {
-                      optionClass = 'bg-rose-50 border-rose-500 text-rose-900 ring-1 ring-rose-500/30';
-                      letterClass = 'bg-rose-100 text-rose-800';
+                      optionClass =
+                        'bg-rose-50 dark:bg-rose-500/15 border-rose-500 dark:border-rose-500/60 text-rose-900 dark:text-rose-200 ring-1 ring-rose-500/30';
+                      letterClass = 'bg-rose-100 dark:bg-rose-500/25 text-rose-800 dark:text-rose-300';
                     } else {
-                      optionClass = 'bg-[#F8FAFC] border-[#E5E7EB] text-[#94A3B8] opacity-75';
+                      optionClass =
+                        'bg-[#F8FAFC] dark:bg-[#0B1120] border-[#E5E7EB] dark:border-[#1E2B45] text-[#94A3B8] dark:text-slate-500 opacity-75';
                     }
                   } else if (isSelected) {
-                    optionClass = 'bg-[#EFF6FF] border-[#2563EB] text-[#1E3A8A] ring-1 ring-[#2563EB]/30';
-                    letterClass = 'bg-[#DBEAFE] text-[#1D4ED8]';
+                    optionClass =
+                      'bg-[#EFF6FF] dark:bg-[#1D325E] border-[#2563EB] dark:border-[#3B82F6] text-[#1E3A8A] dark:text-blue-200 ring-1 ring-[#3B82F6]/30';
+                    letterClass = 'bg-[#DBEAFE] dark:bg-blue-500/30 text-[#1D4ED8] dark:text-blue-200';
                   }
 
                   return (
@@ -447,7 +461,7 @@ export function PracticeGenerator() {
                       onClick={() => handleOptionSelect(opt)}
                       disabled={isSubmitted}
                       whileTap={isSubmitted ? undefined : { scale: 0.99 }}
-                      className={`w-full text-left px-4 py-3.5 min-h-[52px] rounded-2xl border transition-all duration-150 flex items-center justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/40 ${optionClass}`}
+                      className={`w-full text-left px-4 py-3.5 min-h-[52px] rounded-2xl border transition-all duration-150 flex items-center justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40 ${optionClass}`}
                     >
                       <div className="flex items-center gap-3.5 min-w-0">
                         <span
@@ -461,14 +475,14 @@ export function PracticeGenerator() {
                       </div>
 
                       {isSubmitted && isCorrect && (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D] shrink-0">
-                          <CheckCircle2 className="w-5 h-5 text-[#16A34A]" />
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D] dark:text-emerald-400 shrink-0">
+                          <CheckCircle2 className="w-5 h-5 text-[#16A34A] dark:text-emerald-400" />
                           <span className="hidden sm:inline">Correct</span>
                         </span>
                       )}
                       {isSubmitted && isSelected && !isCorrect && (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 shrink-0">
-                          <XCircle className="w-5 h-5 text-rose-600" />
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 dark:text-rose-400 shrink-0">
+                          <XCircle className="w-5 h-5 text-rose-600 dark:text-rose-400" />
                           <span className="hidden sm:inline">Incorrect</span>
                         </span>
                       )}
@@ -489,7 +503,7 @@ export function PracticeGenerator() {
                   }}
                   disabled={isSubmitted}
                   placeholder="Type your answer here..."
-                  className="w-full p-4 bg-[#F8FAFC] border border-[#E5E7EB] rounded-2xl text-[15px] text-[#111827] placeholder:text-[#94A3B8] focus:bg-white focus:outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20 transition-all disabled:opacity-75 resize-none h-32"
+                  className="w-full p-4 bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] rounded-2xl text-[15px] text-[#111827] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-[#131C31] focus:outline-none focus:border-[#2563EB] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#3B82F6]/20 transition-all disabled:opacity-75 resize-none h-32"
                 />
               </div>
             )}
@@ -505,20 +519,20 @@ export function PracticeGenerator() {
               >
                 <Surface variant="tinted" padding="lg" className="space-y-4">
                   <div>
-                    <h4 className="text-xs font-bold text-[#1D4ED8] uppercase tracking-[0.06em] mb-2">
+                    <h4 className="text-xs font-bold text-[#1D4ED8] dark:text-blue-400 uppercase tracking-[0.06em] mb-2">
                       Explanation
                     </h4>
-                    <div className="prose prose-blue prose-sm sm:prose-base max-w-none text-[#1E293B]">
+                    <div className="prose prose-blue dark:prose-invert prose-sm sm:prose-base max-w-none text-[#1E293B] dark:text-slate-200">
                       <MathContent>{currentQ.explanation}</MathContent>
                     </div>
                   </div>
 
                   {(!currentQ.options || currentQ.options.length === 0) && (
-                    <div className="pt-4 border-t border-[#BFDBFE]">
-                      <h4 className="text-xs font-bold text-[#475569] uppercase tracking-[0.06em] mb-2">
+                    <div className="pt-4 border-t border-[#BFDBFE] dark:border-[#2E4878]">
+                      <h4 className="text-xs font-bold text-[#475569] dark:text-slate-300 uppercase tracking-[0.06em] mb-2">
                         Model Answer
                       </h4>
-                      <div className="prose prose-sm max-w-none text-[#1E293B]">
+                      <div className="prose dark:prose-invert prose-sm max-w-none text-[#1E293B] dark:text-slate-200">
                         <MathContent>{currentQ.answer}</MathContent>
                       </div>
                     </div>

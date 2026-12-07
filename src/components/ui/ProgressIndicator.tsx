@@ -17,9 +17,9 @@ export function ProgressIndicator({ current, total, label, className }: Progress
   return (
     <div className={cn('space-y-2', className)}>
       {label && (
-        <div className="flex items-center justify-between text-xs font-medium text-[#64748B]">
+        <div className="flex items-center justify-between text-xs font-medium text-[#64748B] dark:text-slate-400">
           <span>{label}</span>
-          <span className="tabular-nums text-[#111827] font-semibold">
+          <span className="tabular-nums text-[#111827] dark:text-slate-100 font-semibold">
             {clampedCurrent} / {safeTotal}
           </span>
         </div>
@@ -29,10 +29,10 @@ export function ProgressIndicator({ current, total, label, className }: Progress
         aria-valuemin={0}
         aria-valuemax={safeTotal}
         aria-valuenow={clampedCurrent}
-        className="w-full h-2 bg-[#E2E8F0] rounded-full overflow-hidden"
+        className="w-full h-2 bg-[#E2E8F0] dark:bg-[#1E2C4A] rounded-full overflow-hidden"
       >
         <motion.div
-          className="h-full bg-[#2563EB] rounded-full"
+          className="h-full bg-[#2563EB] dark:bg-[#3B82F6] rounded-full"
           initial={false}
           animate={{ width: `${percentage}%` }}
           transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}

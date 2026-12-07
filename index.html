@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#2563eb" />
+    <meta name="theme-color" content="#0B1120" />
     <meta name="description" content="Snap a picture of a textbook page or notes, and PRO will act as your personal AI tutor. It summarizes the topic, explains concepts, and generates flashcards, quizzes, and study guides." />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="PRO" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
@@ -15,15 +15,40 @@
     <title>PRO</title>
     <meta property="og:title" content="PRO" />
     <meta property="og:description" content="Snap a picture of a textbook page or notes, and PRO will act as your personal AI tutor. It summarizes the topic, explains concepts, and generates flashcards, quizzes, and study guides." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
     <script src="https://cdn.tailwindcss.com?plugins=typography"></script>
     <script>
-      tailwind.config = { darkMode: 'class' };
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            fontFamily: {
+              display: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
+              sans: ['"DM Sans"', 'system-ui', 'sans-serif'],
+              mono: ['"IBM Plex Mono"', 'monospace'],
+            },
+          },
+        },
+      };
     </script>
     <style>
       html,
       body {
         overscroll-behavior-y: contain;
         overflow-x: hidden;
+        font-family: "DM Sans", system-ui, sans-serif;
+      }
+      .hide-scrollbar {
+        -ms-overflow-style: none;
+        scrollbar-width: none;
+      }
+      .hide-scrollbar::-webkit-scrollbar {
+        display: none;
       }
       .pb-safe {
         padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
@@ -65,40 +90,40 @@
     <style>
         .formula-box {
             background-color: #f0fdf4;
-            border-left: 5px solid #22c55e;
+            border: 1px solid #bbf7d0;
             padding: 15px;
-            margin: 20px 0;
-            border-radius: 4px;
+            margin: 18px 0;
+            border-radius: 12px;
             color: #1f2937;
         }
         .key-concept {
             background-color: #eff6ff;
-            border-left: 5px solid #3b82f6;
+            border: 1px solid #bfdbfe;
             padding: 15px;
-            margin: 20px 0;
-            border-radius: 4px;
+            margin: 18px 0;
+            border-radius: 12px;
             color: #1f2937;
         }
         .exam-tips {
             background-color: #fff7ed;
-            border-left: 5px solid #f97316;
+            border: 1px solid #fed7aa;
             padding: 15px;
-            margin: 20px 0;
-            border-radius: 4px;
+            margin: 18px 0;
+            border-radius: 12px;
             color: #1f2937;
         }
         .example {
-            background-color: #f3f4f6;
-            border: 1px solid #e5e7eb;
+            background-color: #f8fafc;
+            border: 1px solid #e2e8f0;
             padding: 15px;
-            margin: 20px 0;
-            border-radius: 8px;
+            margin: 18px 0;
+            border-radius: 12px;
             color: #1f2937;
         }
         .practice-questions {
-            margin-top: 30px;
+            margin-top: 28px;
             padding-top: 20px;
-            border-top: 2px solid #e5e7eb;
+            border-top: 1px solid #e5e7eb;
             color: #1f2937;
         }
         html.dark {
@@ -108,59 +133,28 @@
             background-color: #0b1120;
             color: #f1f5f9;
         }
-        html.dark .bg-white {
-            background-color: #111827 !important;
-        }
-        html.dark .bg-gray-50,
-        html.dark .bg-gray-50\/50,
-        html.dark .bg-\[\#F8FAFC\],
-        html.dark .bg-\[\#F8FAFC\]\/70 {
-            background-color: #0f172a !important;
-        }
-        html.dark .bg-gray-100,
-        html.dark .bg-\[\#F1F5F9\] {
-            background-color: #1e293b !important;
-        }
-        html.dark .border-gray-200,
-        html.dark .border-gray-100,
-        html.dark .border-\[\#E5E7EB\],
-        html.dark .border-\[\#E2E8F0\],
-        html.dark .border-\[\#F1F5F9\] {
-            border-color: #1e293b !important;
-        }
-        html.dark .text-gray-900,
-        html.dark .text-gray-800,
-        html.dark .text-\[\#111827\] {
-            color: #f1f5f9 !important;
-        }
-        html.dark .text-gray-700,
-        html.dark .text-gray-600,
-        html.dark .text-\[\#475569\] {
-            color: #cbd5e1 !important;
-        }
-        html.dark .text-gray-500,
-        html.dark .text-\[\#64748B\] {
-            color: #94a3b8 !important;
-        }
         html.dark .formula-box {
-            background-color: rgba(22, 163, 74, 0.14);
-            color: #dcfce7;
+            background-color: rgba(16, 185, 129, 0.12);
+            border-color: rgba(16, 185, 129, 0.28);
+            color: #d1fae5;
         }
         html.dark .key-concept {
-            background-color: rgba(37, 99, 235, 0.16);
+            background-color: rgba(59, 130, 246, 0.14);
+            border-color: rgba(59, 130, 246, 0.3);
             color: #dbeafe;
         }
         html.dark .exam-tips {
-            background-color: rgba(249, 115, 22, 0.16);
-            color: #ffedd5;
+            background-color: rgba(245, 158, 11, 0.14);
+            border-color: rgba(245, 158, 11, 0.28);
+            color: #fef3c7;
         }
         html.dark .example {
-            background-color: #1e293b;
-            border-color: #334155;
+            background-color: #131c31;
+            border-color: #24324d;
             color: #e2e8f0;
         }
         html.dark .practice-questions {
-            border-top-color: #334155;
+            border-top-color: #24324d;
             color: #e2e8f0;
         }
         html.dark .prose {
@@ -175,6 +169,9 @@
         }
         html.dark .prose code {
             color: #93c5fd;
+        }
+        html.dark .prose a {
+            color: #60a5fa;
         }
     </style>
   <script type="importmap">
@@ -191,7 +188,7 @@
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
 </head>
-  <body class="bg-white dark:bg-[#0B1120] text-gray-900 dark:text-slate-100">
+  <body class="bg-[#F8FAFC] dark:bg-[#0B1120] text-[#111827] dark:text-slate-100 antialiased">
     <div id="root"></div>
   <script type="module" src="/index.tsx"></script>
 </body>

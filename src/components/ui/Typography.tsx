@@ -27,7 +27,7 @@ export function PageHeader({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 min-h-[36px] text-sm font-medium text-[#64748B] hover:text-[#111827] transition-colors rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/30"
+          className="inline-flex items-center gap-1.5 min-h-[36px] text-sm font-medium text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white transition-colors rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/35"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>{backLabel}</span>
@@ -35,11 +35,11 @@ export function PageHeader({
       )}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="space-y-1 min-w-0">
-          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#111827] leading-tight text-balance">
+          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#111827] dark:text-slate-50 leading-tight text-balance">
             {title}
           </h1>
           {description && (
-            <p className="text-xs text-[#64748B] leading-snug">
+            <p className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400 leading-snug">
               {description}
             </p>
           )}
@@ -65,11 +65,11 @@ export function SectionHeader({ title, meta, action, className }: SectionHeaderP
   return (
     <div className={cn('flex items-baseline justify-between gap-3', className)}>
       <div className="flex items-baseline gap-2.5 min-w-0">
-        <h2 className="font-display text-base sm:text-lg font-semibold text-[#111827] tracking-tight truncate">
+        <h2 className="font-display text-base sm:text-lg font-semibold text-[#111827] dark:text-slate-100 tracking-tight truncate">
           {title}
         </h2>
         {meta && (
-          <span className="text-xs font-medium text-[#64748B] tabular-nums shrink-0">
+          <span className="text-xs font-medium text-[#64748B] dark:text-slate-400 tabular-nums shrink-0">
             {meta}
           </span>
         )}

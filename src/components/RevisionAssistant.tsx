@@ -15,6 +15,7 @@ import { deriveHistoryTitle } from '../lib/historyUtils';
 
 export function RevisionAssistant() {
   const addNote = useStore((state) => state.addNote);
+  const recordStudyActivity = useStore((state) => state.recordStudyActivity);
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -63,6 +64,7 @@ export function RevisionAssistant() {
           originDetail: imageUrl ? 'Image Recap' : 'Quick Revision',
           syncSource: 'online',
         });
+        recordStudyActivity(1);
       } else {
         setRevisionContent('Could not generate revision content.');
       }
@@ -137,7 +139,7 @@ export function RevisionAssistant() {
             }
           />
           <Surface variant="elevated" padding="lg">
-            <div className="prose prose-blue max-w-none text-[#1F2937] prose-headings:font-display prose-headings:text-[#111827]" ref={contentRef}>
+            <div className="prose prose-blue dark:prose-invert max-w-none text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] dark:prose-headings:text-white" ref={contentRef}>
               <MathContent>{revisionContent}</MathContent>
             </div>
           </Surface>

@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Check, ChevronRight, Map as MapIcon, X } from 'lucide-react';
+import { Check, Map as MapIcon, X } from 'lucide-react';
 import type { StudyRoadmap, StudyRoadmapStep } from '../lib/gemini';
 import { MathContent } from './MathContent';
 
@@ -51,48 +51,56 @@ export function RoadmapProgress({
 
   return (
     <>
-      {/* Single-Row Compact Roadmap Button */}
-      <div className="shrink-0 flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={onToggleExpand}
-          aria-expanded={isExpanded}
-          aria-haspopup="dialog"
-          className="flex-1 min-w-0 flex items-center justify-between gap-2 bg-white border border-[#E5E7EB] hover:border-[#2563EB]/50 rounded-xl px-3 py-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors text-left"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#EFF6FF] text-[#2563EB] text-xs font-semibold shrink-0">
-              <MapIcon className="w-3.5 h-3.5" />
-              <span>Roadmap</span>
-            </span>
-            <span className="text-xs font-semibold text-[#111827] tabular-nums shrink-0">
-              {isFinished ? `${totalSteps}/${totalSteps}` : `${resolvedActiveIndex + 1}/${totalSteps}`}
-            </span>
-            <span className="text-xs text-[#475569] truncate">
+      {/* Full-Width Inline Roadmap Progress Strip matching Study Chat Mockup */}
+      <div className="shrink-0 border-b border-[#E5E7EB] dark:border-[#1E2B45] pb-2.5 pt-0.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            aria-expanded={isExpanded}
+            aria-haspopup="dialog"
+            className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40 rounded-lg py-0.5"
+          >
+            <span className="min-w-0 flex-1 text-[13px] font-medium text-[#111827] dark:text-slate-100 truncate group-hover:text-[#2563EB] dark:group-hover:text-blue-400 transition-colors">
+              {roadmap.topic}
+              <span className="text-[#64748B] dark:text-slate-400"> · </span>
+              <span>
+                Step {isFinished ? `${totalSteps}/${totalSteps}` : `${resolvedActiveIndex + 1}/${totalSteps}`}:{' '}
+              </span>
               {isFinished ? (
                 'Completed'
               ) : (
                 <MathContent variant="inline">{activeStep?.title}</MathContent>
               )}
             </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="hidden sm:inline text-[11px] font-medium text-[#64748B] tabular-nums">
+            <span className="text-[13px] font-semibold text-[#2563EB] dark:text-[#3B82F6] tabular-nums shrink-0">
               {progressPercent}%
             </span>
-            <ChevronRight className="w-4 h-4 text-[#64748B]" />
-          </div>
-        </button>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Clear roadmap"
+            title="Clear roadmap"
+            className="w-6 h-6 inline-flex items-center justify-center rounded-md text-[#94A3B8] dark:text-slate-500 hover:text-[#111827] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1C2946] transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
         <button
           type="button"
-          onClick={onClose}
-          aria-label="Clear roadmap"
-          title="Clear roadmap"
-          className="w-9 h-9 inline-flex items-center justify-center rounded-xl bg-white border border-[#E5E7EB] text-[#94A3B8] hover:text-[#111827] hover:bg-[#F8FAFC] transition-colors shrink-0"
+          onClick={onToggleExpand}
+          aria-label="Open learning roadmap steps"
+          className="mt-1.5 block w-full h-1.5 rounded-full bg-[#E2E8F0] dark:bg-[#1E2B45] overflow-hidden text-left"
         >
-          <X className="w-4 h-4" />
+          <span
+            className={`block h-full rounded-full transition-all duration-300 ${
+              isFinished ? 'bg-emerald-500' : 'bg-[#2563EB] dark:bg-[#3B82F6]'
+            }`}
+            style={{ width: `${progressPercent}%` }}
+          />
         </button>
       </div>
 
@@ -102,18 +110,18 @@ export function RoadmapProgress({
           role="dialog"
           aria-modal="true"
           aria-label={`Learning roadmap: ${roadmap.topic}`}
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-[#020617]/70 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={onToggleExpand}
         >
           <div
-            className="w-full sm:max-w-lg max-h-[85vh] bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-t-2xl sm:rounded-2xl shadow-xl flex flex-col overflow-hidden"
+            className="w-full sm:max-w-lg max-h-[85vh] bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] rounded-t-2xl sm:rounded-2xl shadow-xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="px-4 py-3.5 border-b border-[#F1F5F9] dark:border-slate-800 space-y-2.5 shrink-0">
+            <div className="px-4 py-3.5 border-b border-[#F1F5F9] dark:border-[#24324D] space-y-2.5 shrink-0">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#2563EB]">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] dark:text-blue-400">
                     <MapIcon className="w-3.5 h-3.5 shrink-0" />
                     <span>Learning Roadmap</span>
                   </div>
@@ -125,14 +133,14 @@ export function RoadmapProgress({
                   type="button"
                   onClick={onToggleExpand}
                   aria-label="Close roadmap dialog"
-                  className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#64748B] hover:text-[#111827] hover:bg-[#F1F5F9] transition-colors shrink-0"
+                  className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1C2946] transition-colors shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-[#64748B] tabular-nums">
+                <div className="flex items-center justify-between text-xs text-[#64748B] dark:text-slate-400 tabular-nums">
                   <span>
                     {completedSteps} of {totalSteps} completed · {remainingSteps} left
                   </span>
@@ -145,11 +153,11 @@ export function RoadmapProgress({
                   aria-valuenow={progressPercent}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  className="w-full h-2 rounded-full bg-[#E2E8F0] dark:bg-slate-800 overflow-hidden"
+                  className="w-full h-2 rounded-full bg-[#E2E8F0] dark:bg-[#1E2C4A] overflow-hidden"
                 >
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${
-                      isFinished ? 'bg-emerald-600' : 'bg-[#2563EB]'
+                      isFinished ? 'bg-emerald-500' : 'bg-[#2563EB] dark:bg-[#3B82F6]'
                     }`}
                     style={{ width: `${progressPercent}%` }}
                   />
@@ -173,8 +181,8 @@ export function RoadmapProgress({
                     aria-current={isCurrent ? 'step' : undefined}
                     className={`w-full text-left flex items-stretch gap-3 px-3 py-2.5 rounded-xl transition-colors disabled:opacity-60 ${
                       isCurrent
-                        ? 'bg-[#EFF6FF] dark:bg-blue-950/40 border border-[#BFDBFE] dark:border-blue-800/60'
-                        : 'hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 border border-transparent'
+                        ? 'bg-[#EFF6FF] dark:bg-[#16233F] border border-[#BFDBFE] dark:border-[#3B82F6]/45'
+                        : 'hover:bg-[#F8FAFC] dark:hover:bg-[#18233E] border border-transparent'
                     }`}
                   >
                     <div className="flex flex-col items-center shrink-0 pt-0.5">
@@ -183,8 +191,8 @@ export function RoadmapProgress({
                           isDone
                             ? 'bg-emerald-600 text-white'
                             : isCurrent
-                            ? 'bg-[#2563EB] text-white ring-2 ring-[#DBEAFE] font-bold'
-                            : 'bg-white dark:bg-slate-800 border border-[#CBD5E1] dark:border-slate-600 text-[#64748B] font-semibold'
+                            ? 'bg-[#2563EB] dark:bg-[#3B82F6] text-white ring-2 ring-[#DBEAFE] dark:ring-blue-500/30 font-bold'
+                            : 'bg-white dark:bg-[#0E1628] border border-[#CBD5E1] dark:border-[#2C3D61] text-[#64748B] dark:text-slate-400 font-semibold'
                         }`}
                       >
                         {isDone ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : idx + 1}
@@ -193,7 +201,7 @@ export function RoadmapProgress({
                         <span
                           aria-hidden="true"
                           className={`w-[2px] flex-1 mt-1 rounded-full ${
-                            isDone ? 'bg-emerald-300' : 'bg-[#E2E8F0] dark:bg-slate-700'
+                            isDone ? 'bg-emerald-400 dark:bg-emerald-500/50' : 'bg-[#E2E8F0] dark:bg-[#24324D]'
                           }`}
                         />
                       )}
@@ -213,12 +221,12 @@ export function RoadmapProgress({
                           {idx + 1}. <MathContent variant="inline">{step.title}</MathContent>
                         </span>
                         <span
-                          className={`text-[11px] font-semibold shrink-0 px-2 py-0.5 rounded-full ${
+                          className={`text-[11px] font-semibold shrink-0 ${
                             isDone
-                              ? 'bg-emerald-50 text-emerald-700'
+                              ? 'text-emerald-700 dark:text-emerald-400'
                               : isCurrent
-                              ? 'bg-white text-[#2563EB]'
-                              : 'text-[#94A3B8]'
+                              ? 'text-[#2563EB] dark:text-blue-400'
+                              : 'text-[#94A3B8] dark:text-slate-500'
                           }`}
                         >
                           {isDone ? 'Done' : isCurrent ? 'Current' : 'Upcoming'}
@@ -236,18 +244,18 @@ export function RoadmapProgress({
             </div>
 
             {/* Modal Footer */}
-            <div className="px-4 py-3 border-t border-[#F1F5F9] dark:border-slate-800 flex items-center justify-between gap-2 bg-[#F8FAFC]/70 dark:bg-slate-900 shrink-0">
+            <div className="px-4 py-3 border-t border-[#F1F5F9] dark:border-[#24324D] flex items-center justify-between gap-2 bg-[#F8FAFC]/70 dark:bg-[#0E1628] shrink-0">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium text-[#64748B] hover:text-red-600 hover:bg-red-50 transition-colors"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-[#64748B] dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors"
               >
                 Clear roadmap
               </button>
               <button
                 type="button"
                 onClick={onToggleExpand}
-                className="px-4 py-1.5 rounded-lg bg-[#2563EB] text-white text-xs font-semibold hover:bg-[#1D4ED8] transition-colors"
+                className="px-4 py-1.5 rounded-lg bg-[#2563EB] dark:bg-[#3B82F6] text-white text-xs font-semibold hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] transition-colors"
               >
                 Done
               </button>

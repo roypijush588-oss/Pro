@@ -35,10 +35,10 @@ export function PrimaryButton({
       whileTap={isDisabled ? undefined : { scale: 0.985 }}
       transition={{ duration: 0.14 }}
       className={cn(
-        'inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition-colors shadow-[0_1px_2px_rgba(15,23,42,0.06)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/40 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed',
+        'inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition-colors shadow-[0_1px_2px_rgba(15,23,42,0.06)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/50 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#0B1120] disabled:opacity-50 disabled:cursor-not-allowed',
         variant === 'brand'
-          ? 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
-          : 'bg-[#111827] text-white hover:bg-[#1F2937] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8]',
+          ? 'bg-[#2563EB] text-white hover:bg-[#1D4ED8] dark:bg-[#3B82F6] dark:hover:bg-[#2563EB]'
+          : 'bg-[#111827] text-white hover:bg-[#1F2937] dark:bg-[#3B82F6] dark:hover:bg-[#2563EB]',
         fullWidth && 'w-full',
         className
       )}
@@ -80,12 +80,12 @@ export function SecondaryButton({
 }: SecondaryButtonProps) {
   const toneClass =
     tone === 'danger'
-      ? 'border-rose-200 bg-white text-rose-700 hover:bg-rose-50'
+      ? 'border-rose-200 dark:border-rose-500/35 bg-white dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/20'
       : tone === 'success'
-        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+        ? 'border-emerald-200 dark:border-emerald-500/35 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
         : active
-          ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
-          : 'border-[#E5E7EB] bg-white text-[#111827] hover:bg-[#F8FAFC]';
+          ? 'border-[#BFDBFE] dark:border-[#3B82F6]/50 bg-[#EFF6FF] dark:bg-[#1D325E] text-[#1D4ED8] dark:text-blue-300'
+          : 'border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#111827] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-[#1C2946]';
 
   return (
     <motion.button
@@ -93,7 +93,7 @@ export function SecondaryButton({
       whileTap={props.disabled ? undefined : { scale: 0.985 }}
       transition={{ duration: 0.14 }}
       className={cn(
-        'inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/30 disabled:opacity-50 disabled:cursor-not-allowed',
+        'inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border text-sm font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40 disabled:opacity-50 disabled:cursor-not-allowed',
         toneClass,
         className
       )}
@@ -127,11 +127,11 @@ export function IconButton({
       aria-label={label}
       title={props.title ?? label}
       className={cn(
-        'inline-flex items-center justify-center rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 disabled:opacity-45 disabled:cursor-not-allowed',
+        'inline-flex items-center justify-center rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40 disabled:opacity-45 disabled:cursor-not-allowed',
         size === 'sm' ? 'min-w-[38px] min-h-[38px] p-2' : 'min-w-[44px] min-h-[44px] p-2.5',
         active
-          ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#2563EB]'
-          : 'bg-white border-[#E5E7EB] text-[#475569] hover:text-[#111827] hover:bg-[#F8FAFC]',
+          ? 'bg-[#EFF6FF] dark:bg-[#1D325E] border-[#BFDBFE] dark:border-[#3B82F6]/50 text-[#2563EB] dark:text-blue-300'
+          : 'bg-white dark:bg-[#162038] border-[#E5E7EB] dark:border-[#24324D] text-[#475569] dark:text-slate-300 hover:text-[#111827] dark:hover:text-white hover:bg-[#F8FAFC] dark:hover:bg-[#1C2946]',
         className
       )}
       {...props}

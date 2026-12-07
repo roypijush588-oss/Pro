@@ -467,7 +467,13 @@ export function validateFlashcardsOutput(raw: string): ValidationResult<Flashcar
   if (!parsed.ok) {
     return { valid: false, data: null, errors: [parsed.error ?? "Invalid JSON response."] };
   }
-  if (!Array.isArray(parsed.data)) {
+  const rawList = Array.isArray(parsed.data)
+    ? parsed.data
+    : parsed.data && typeof parsed.data === "object"
+      ? (parsed.data as Record<string, unknown>).flashcards ??
+        (parsed.data as Record<string, unknown>).cards
+      : undefined;
+  if (!Array.isArray(rawList)) {
     return { valid: false, data: null, errors: ["Flashcards response must be a JSON array."] };
   }
 
@@ -475,8 +481,8 @@ export function validateFlashcardsOutput(raw: string): ValidationResult<Flashcar
   const cards: FlashcardOutput[] = [];
   const errors: string[] = [];
 
-  for (let i = 0; i < parsed.data.length; i++) {
-    const item = parsed.data[i] as Record<string, unknown> | null;
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i] as Record<string, unknown> | null;
     if (!item || typeof item !== "object") continue;
     const question = String(item.question ?? item.front ?? "").trim();
     const answer = String(item.answer ?? item.back ?? "").trim();
@@ -506,7 +512,13 @@ export function validateQuizOutput(raw: string): ValidationResult<QuizOutputItem
   if (!parsed.ok) {
     return { valid: false, data: null, errors: [parsed.error ?? "Invalid JSON response."] };
   }
-  if (!Array.isArray(parsed.data)) {
+  const rawList = Array.isArray(parsed.data)
+    ? parsed.data
+    : parsed.data && typeof parsed.data === "object"
+      ? (parsed.data as Record<string, unknown>).questions ??
+        (parsed.data as Record<string, unknown>).quiz
+      : undefined;
+  if (!Array.isArray(rawList)) {
     return { valid: false, data: null, errors: ["Quiz response must be a JSON array."] };
   }
 
@@ -514,19 +526,19 @@ export function validateQuizOutput(raw: string): ValidationResult<QuizOutputItem
   const items: QuizOutputItem[] = [];
   const errors: string[] = [];
 
-  for (let i = 0; i < parsed.data.length; i++) {
-    const rawItem = parsed.data[i] as Record<string, unknown> | null;
+  for (let i = 0; i < rawList.length; i++) {
+    const rawItem = rawList[i] as Record<string, unknown> | null;
     if (!rawItem || typeof rawItem !== "object") {
       errors.push(`Question ${i + 1} is not an object.`);
       continue;
     }
 
-    const question = String(rawItem.question ?? "").trim();
+    const question = String(rawItem.question ?? rawItem.text ?? "").trim();
     const rawOptions = Array.isArray(rawItem.options)
       ? rawItem.options.map((o) => String(o ?? "").trim()).filter(Boolean)
       : [];
     const explanation = String(rawItem.explanation ?? "").trim();
-    const rawCorrect = String(rawItem.correctAnswer ?? "").trim();
+    const rawCorrect = String(rawItem.correctAnswer ?? rawItem.answer ?? "").trim();
 
     if (!question || hasAnswerLeakInQuestionText(question)) {
       errors.push(`Question ${i + 1} is empty or leaks the answer in the question prompt.`);
@@ -543,11 +555,6 @@ export function validateQuizOutput(raw: string): ValidationResult<QuizOutputItem
       continue;
     }
 
-    if (!explanation) {
-      errors.push(`Question ${i + 1} is missing an explanation.`);
-      continue;
-    }
-
     const key = normalizeQuestionKey(question);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -556,11 +563,11 @@ export function validateQuizOutput(raw: string): ValidationResult<QuizOutputItem
       question,
       options: rawOptions,
       correctAnswer: resolvedAnswer,
-      explanation,
+      explanation: explanation || `The correct answer is ${resolvedAnswer}.`,
     });
   }
 
-  if (items.length === 0 || errors.length > Math.floor(parsed.data.length / 2)) {
+  if (items.length === 0 || errors.length > Math.floor(rawList.length / 2)) {
     return {
       valid: false,
       data: items.length > 0 ? items : null,

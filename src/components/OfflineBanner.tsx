@@ -90,9 +90,9 @@ export const OfflineBanner: React.FC = () => {
 
   if (!isOnline) {
     return (
-      <div className="bg-[#FFF7ED] border-b border-[#FED7AA] px-4 py-2.5 text-[#7C2D12] text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2">
+      <div className="bg-[#FFF7ED] dark:bg-amber-500/15 border-b border-[#FED7AA] dark:border-amber-500/30 px-4 py-2.5 text-[#7C2D12] dark:text-amber-200 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <WifiOff className="w-4 h-4 text-[#F97316] shrink-0" />
+          <WifiOff className="w-4 h-4 text-[#F97316] dark:text-amber-400 shrink-0" />
           <span>
             <strong className="font-semibold">Offline:</strong> Saved items work locally.
           </span>
@@ -106,8 +106,8 @@ export const OfflineBanner: React.FC = () => {
 
   if (pendingCount > 0) {
     return (
-      <div className="bg-[#EFF6FF] border-b border-[#BFDBFE] px-4 py-2 text-[#1E3A8A] text-xs sm:text-sm flex items-center gap-2">
-        <RefreshCw className="w-4 h-4 text-[#2563EB] animate-spin shrink-0" />
+      <div className="bg-[#EFF6FF] dark:bg-blue-500/15 border-b border-[#BFDBFE] dark:border-blue-500/30 px-4 py-2 text-[#1E3A8A] dark:text-blue-200 text-xs sm:text-sm flex items-center gap-2">
+        <RefreshCw className="w-4 h-4 text-[#2563EB] dark:text-blue-400 animate-spin shrink-0" />
         <span className="tabular-nums">
           Syncing {pendingCount} queued summary request{pendingCount > 1 ? 's' : ''}...
         </span>
@@ -117,8 +117,8 @@ export const OfflineBanner: React.FC = () => {
 
   if (syncMessage) {
     return (
-      <div className="bg-[#F0FDF4] border-b border-[#BBF7D0] px-4 py-2 text-[#14532D] text-xs sm:text-sm flex items-center gap-2">
-        <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0" />
+      <div className="bg-[#F0FDF4] dark:bg-emerald-500/15 border-b border-[#BBF7D0] dark:border-emerald-500/30 px-4 py-2 text-[#14532D] dark:text-emerald-200 text-xs sm:text-sm flex items-center gap-2">
+        <CheckCircle2 className="w-4 h-4 text-[#16A34A] dark:text-emerald-400 shrink-0" />
         <span>{syncMessage}</span>
       </div>
     );
@@ -127,9 +127,9 @@ export const OfflineBanner: React.FC = () => {
   if (failedCount > 0) {
     const firstFailedError = pendingSummaries.find((q) => q.status === 'failed' && q.error)?.error;
     return (
-      <div className="bg-rose-50 border-b border-rose-200 px-4 py-2 text-rose-900 text-xs sm:text-sm flex items-center justify-between gap-2">
+      <div className="bg-rose-50 dark:bg-rose-500/15 border-b border-rose-200 dark:border-rose-500/30 px-4 py-2 text-rose-900 dark:text-rose-200 text-xs sm:text-sm flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span className="truncate">
             {failedCount} queued summary request{failedCount > 1 ? 's' : ''} could not sync
             {firstFailedError ? `: ${firstFailedError}` : '.'}
@@ -142,7 +142,7 @@ export const OfflineBanner: React.FC = () => {
               .filter((q) => q.status === 'failed')
               .forEach((q) => updateQueuedSummaryStatus(q.id, 'pending'))
           }
-          className="px-3 py-1 rounded-lg bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 font-semibold text-xs shrink-0"
+          className="px-3 py-1 rounded-lg bg-white dark:bg-[#162038] border border-rose-200 dark:border-rose-500/35 hover:bg-rose-100 dark:hover:bg-rose-500/25 text-rose-800 dark:text-rose-200 font-semibold text-xs shrink-0"
         >
           Retry
         </button>

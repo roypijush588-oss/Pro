@@ -66,6 +66,7 @@ interface QuestionGeneratorProps {
 
 export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   const addNote = useStore((state) => state.addNote);
+  const recordStudyActivity = useStore((state) => state.recordStudyActivity);
   const historyEntryIdRef = useRef<string | null>(null);
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
@@ -242,6 +243,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
               originDetail: 'Question Bank',
               syncSource: 'online',
             });
+            recordStudyActivity(1);
           }
         } catch (parseError) {
           console.error('JSON Parse Error:', parseError, 'Raw Result:', result);
@@ -489,25 +491,25 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                   type="button"
                   aria-expanded={isCatExpanded}
                   onClick={() => setExpandedCategory(isCatExpanded ? null : category.id)}
-                  className="w-full flex items-center justify-between gap-3 px-4 sm:px-5 py-4 min-h-[60px] bg-white hover:bg-[#F8FAFC] transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB]/35"
+                  className="w-full flex items-center justify-between gap-3 px-4 sm:px-5 py-4 min-h-[60px] bg-white dark:bg-[#131C31] hover:bg-[#F8FAFC] dark:hover:bg-[#18233E] transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3B82F6]/40"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-[#EFF6FF] border border-[#DBEAFE] text-[#2563EB] flex items-center justify-center shrink-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#EFF6FF] dark:bg-blue-500/15 border border-[#DBEAFE] dark:border-blue-500/30 text-[#2563EB] dark:text-blue-400 flex items-center justify-center shrink-0">
                       {getCategoryIcon(category.id)}
                     </div>
                     <div className="min-w-0">
-                      <h3 className="font-display font-semibold text-base sm:text-lg text-[#111827] truncate">
+                      <h3 className="font-display font-semibold text-base sm:text-lg text-[#111827] dark:text-slate-100 truncate">
                         {category.title}
                       </h3>
-                      <span className="text-xs text-[#64748B] tabular-nums">
+                      <span className="text-xs text-[#64748B] dark:text-slate-400 tabular-nums">
                         {category.questions.length} question{category.questions.length === 1 ? '' : 's'}
                       </span>
                     </div>
                   </div>
                   {isCatExpanded ? (
-                    <ChevronUp className="w-5 h-5 text-[#64748B] shrink-0" />
+                    <ChevronUp className="w-5 h-5 text-[#64748B] dark:text-slate-400 shrink-0" />
                   ) : (
-                    <ChevronDown className="w-5 h-5 text-[#64748B] shrink-0" />
+                    <ChevronDown className="w-5 h-5 text-[#64748B] dark:text-slate-400 shrink-0" />
                   )}
                 </button>
 
@@ -518,7 +520,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                       animate={{ height: 'auto', opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
                       transition={{ duration: 0.22 }}
-                      className="overflow-hidden border-t border-[#E5E7EB] bg-[#F8FAFC]"
+                      className="overflow-hidden border-t border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC] dark:bg-[#0E1628]"
                     >
                       <div className="p-3 sm:p-4 space-y-3">
                         {category.questions.map((q, idx) => {
@@ -526,19 +528,19 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                           return (
                             <div
                               key={q.id}
-                              className="bg-white border border-[#E5E7EB] rounded-2xl overflow-hidden"
+                              className="bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] rounded-2xl overflow-hidden"
                             >
                               <button
                                 type="button"
                                 aria-expanded={isQExpanded}
                                 onClick={() => setExpandedQuestion(isQExpanded ? null : q.id)}
-                                className="w-full text-left p-4 hover:bg-[#F8FAFC] transition-colors flex gap-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB]/35"
+                                className="w-full text-left p-4 hover:bg-[#F8FAFC] dark:hover:bg-[#18233E] transition-colors flex gap-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3B82F6]/40"
                               >
-                                <span className="text-[#64748B] font-mono text-xs sm:text-sm font-semibold tabular-nums mt-0.5 shrink-0">
+                                <span className="text-[#64748B] dark:text-slate-400 font-mono text-xs sm:text-sm font-semibold tabular-nums mt-0.5 shrink-0">
                                   Q{idx + 1}
                                 </span>
                                 <div className="flex-1 min-w-0 space-y-2.5">
-                                  <p className="text-[#111827] font-medium text-[15px] leading-relaxed">
+                                  <p className="text-[#111827] dark:text-slate-100 font-medium text-[15px] leading-relaxed">
                                     <MathContent variant="inline">{q.text}</MathContent>
                                   </p>
 
@@ -547,9 +549,9 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                       {q.options.map((opt, i) => (
                                         <div
                                           key={i}
-                                          className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-xs sm:text-sm text-[#475569]"
+                                          className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] text-xs sm:text-sm text-[#475569] dark:text-slate-300"
                                         >
-                                          <span className="font-semibold text-[#111827] mr-1.5">
+                                          <span className="font-semibold text-[#111827] dark:text-white mr-1.5">
                                             {String.fromCharCode(65 + i)}.
                                           </span>
                                           <MathContent variant="inline">{opt}</MathContent>
@@ -562,10 +564,10 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                     <StatusPill tone={getDifficultyTone(q.difficulty)}>
                                       {q.difficulty}
                                     </StatusPill>
-                                    <span className="text-xs text-[#64748B]">
+                                    <span className="text-xs text-[#64748B] dark:text-slate-400">
                                       <MathContent variant="inline">{q.topic}</MathContent>
                                     </span>
-                                    <span className="text-xs text-[#2563EB] font-medium ml-auto">
+                                    <span className="text-xs text-[#2563EB] dark:text-blue-400 font-medium ml-auto">
                                       {isQExpanded ? 'Hide answer' : 'View answer'}
                                     </span>
                                   </div>
@@ -579,7 +581,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                     animate={{ height: 'auto', opacity: 1 }}
                                     exit={{ height: 0, opacity: 0 }}
                                     transition={{ duration: 0.2 }}
-                                    className="overflow-hidden border-t border-[#E5E7EB] bg-[#F8FAFC]/70"
+                                    className="overflow-hidden border-t border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC]/70 dark:bg-[#0E1628]"
                                   >
                                     <div className="p-4 sm:p-5 space-y-4">
                                       {q.options && q.options.length > 0 && (
@@ -596,8 +598,8 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                                 key={i}
                                                 className={`px-3.5 py-2.5 rounded-xl border text-sm flex items-center justify-between gap-2 ${
                                                   isCorrect
-                                                    ? 'bg-[#F0FDF4] border-[#86EFAC] text-[#14532D] font-medium'
-                                                    : 'bg-white border-[#E5E7EB] text-[#475569]'
+                                                    ? 'bg-[#F0FDF4] dark:bg-emerald-500/15 border-[#86EFAC] dark:border-emerald-500/50 text-[#14532D] dark:text-emerald-200 font-medium'
+                                                    : 'bg-white dark:bg-[#131C31] border-[#E5E7EB] dark:border-[#24324D] text-[#475569] dark:text-slate-300'
                                                 }`}
                                               >
                                                 <span>
@@ -607,7 +609,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                                   <MathContent variant="inline">{opt}</MathContent>
                                                 </span>
                                                 {isCorrect && (
-                                                  <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0" />
+                                                  <CheckCircle2 className="w-4 h-4 text-[#16A34A] dark:text-emerald-400 shrink-0" />
                                                 )}
                                               </div>
                                             );
@@ -616,31 +618,31 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                                       )}
 
                                       <div className="space-y-3">
-                                        <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl p-4">
-                                          <h4 className="text-[11px] font-bold text-[#1D4ED8] uppercase tracking-[0.06em] mb-1.5">
+                                        <div className="bg-[#EFF6FF] dark:bg-[#16233F] border border-[#BFDBFE] dark:border-[#2E4878] rounded-xl p-4">
+                                          <h4 className="text-[11px] font-bold text-[#1D4ED8] dark:text-blue-400 uppercase tracking-[0.06em] mb-1.5">
                                             Answer
                                           </h4>
-                                          <div className="prose prose-blue prose-sm max-w-none text-[#1E293B]">
+                                          <div className="prose prose-blue dark:prose-invert prose-sm max-w-none text-[#1E293B] dark:text-slate-200">
                                             <MathContent>{q.answer}</MathContent>
                                           </div>
                                         </div>
 
-                                        <div className="bg-white border border-[#E5E7EB] rounded-xl p-4">
-                                          <h4 className="text-[11px] font-bold text-[#64748B] uppercase tracking-[0.06em] mb-1.5">
+                                        <div className="bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] rounded-xl p-4">
+                                          <h4 className="text-[11px] font-bold text-[#64748B] dark:text-slate-400 uppercase tracking-[0.06em] mb-1.5">
                                             Explanation
                                           </h4>
-                                          <div className="prose prose-sm max-w-none text-[#334155]">
+                                          <div className="prose dark:prose-invert prose-sm max-w-none text-[#334155] dark:text-slate-300">
                                             <MathContent>{q.explanation}</MathContent>
                                           </div>
                                         </div>
                                       </div>
 
                                       {simplerExplanations[q.id] && (
-                                        <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-xl p-4">
-                                          <h4 className="text-[11px] font-bold text-[#15803D] uppercase tracking-[0.06em] mb-1">
+                                        <div className="bg-[#F0FDF4] dark:bg-emerald-500/15 border border-[#BBF7D0] dark:border-emerald-500/40 rounded-xl p-4">
+                                          <h4 className="text-[11px] font-bold text-[#15803D] dark:text-emerald-400 uppercase tracking-[0.06em] mb-1">
                                             Simpler Explanation
                                           </h4>
-                                          <div className="prose prose-sm max-w-none text-[#14532D] leading-relaxed">
+                                          <div className="prose dark:prose-invert prose-sm max-w-none text-[#14532D] dark:text-emerald-100 leading-relaxed">
                                             <MathContent>{simplerExplanations[q.id]}</MathContent>
                                           </div>
                                         </div>
@@ -699,7 +701,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
 
         {errorMessage && <ErrorBanner message={errorMessage} />}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-4 border-t border-[#E5E7EB] print:hidden">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-4 border-t border-[#E5E7EB] dark:border-[#24324D] print:hidden">
           <SecondaryButton
             onClick={handleGenerateMore}
             disabled={isGeneratingMore || !isOnline}

@@ -144,28 +144,59 @@ export function isTimeoutErrorMessage(message: string): boolean {
   );
 }
 
-function isTransientError(message: string): boolean {
+function extractErrorStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const typed = error as { status?: unknown; statusCode?: unknown };
+  if (typeof typed.status === "number") return typed.status;
+  if (typeof typed.statusCode === "number") return typed.statusCode;
+  return undefined;
+}
+
+function isTransientError(message: string, status?: number): boolean {
   const lower = message.toLowerCase();
   return (
+    status === 503 ||
+    status === 502 ||
+    status === 500 ||
+    status === 504 ||
     message.includes("503") ||
+    message.includes("502") ||
     message.includes("UNAVAILABLE") ||
+    message.includes("SERVICE_UNAVAILABLE") ||
+    message.includes("BAD_GATEWAY") ||
     message.includes("500") ||
     message.includes("ECONNRESET") ||
+    message.includes("ECONNREFUSED") ||
+    lower.includes("high demand") ||
+    lower.includes("overloaded") ||
+    lower.includes("temporarily unavailable") ||
+    lower.includes("socket hang up") ||
     lower.includes("fetch failed") ||
     isTimeoutErrorMessage(message)
   );
 }
 
-function isRetryableWithinAttempt(message: string): boolean {
+function isRetryableWithinAttempt(message: string, status?: number): boolean {
   const lower = message.toLowerCase();
-  if (isTimeoutErrorMessage(message)) {
+  if (isTimeoutErrorMessage(message) || status === 504) {
     return false;
   }
   return (
+    status === 503 ||
+    status === 502 ||
+    status === 500 ||
     message.includes("503") ||
+    message.includes("502") ||
     message.includes("UNAVAILABLE") ||
+    message.includes("SERVICE_UNAVAILABLE") ||
+    message.includes("BAD_GATEWAY") ||
     message.includes("500") ||
     message.includes("ECONNRESET") ||
+    message.includes("ECONNREFUSED") ||
+    lower.includes("high demand") ||
+    lower.includes("overloaded") ||
+    lower.includes("temporarily unavailable") ||
+    lower.includes("socket hang up") ||
     lower.includes("fetch failed")
   );
 }
@@ -182,14 +213,15 @@ async function withRetry<T>(
     } catch (error) {
       lastError = error;
       const msg = error instanceof Error ? error.message : String(error);
+      const status = extractErrorStatus(error);
       if (isQuotaErrorMessage(msg) || isNonFallbackAuthError(msg)) {
         throw error;
       }
-      const hasTimeForRetry = !deadlineAt || Date.now() + 14_000 < deadlineAt;
-      if (!isRetryableWithinAttempt(msg) || attempt === maxRetries || !hasTimeForRetry) {
+      const hasTimeForRetry = !deadlineAt || Date.now() + 8_000 < deadlineAt;
+      if (!isRetryableWithinAttempt(msg, status) || attempt === maxRetries || !hasTimeForRetry) {
         throw error;
       }
-      const delayMs = 350 * Math.pow(2, attempt);
+      const delayMs = 850 * Math.pow(2, attempt);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
@@ -294,6 +326,7 @@ export async function generateContentWithFallback(
   let lastError: unknown;
   let lastQuotaRetrySeconds: number | undefined;
   let lastQuotaRawMessage = "";
+  let sawNonTimeoutTransient = false;
 
   for (let idx = 0; idx < activeCandidates.length; idx++) {
     const model = activeCandidates[idx];
@@ -303,9 +336,9 @@ export async function generateContentWithFallback(
       break;
     }
 
-    // Reserve at least ~26-36s for the fast fallback model if the primary stalls.
+    // Reserve at least ~24s for the fallback model if the primary stalls.
     const attemptTimeoutMs = hasFallback
-      ? Math.min(16_000, Math.max(8_000, remainingMs - 26_000))
+      ? Math.min(20_000, Math.max(10_000, remainingMs - 24_000))
       : remainingMs;
 
     try {
@@ -337,12 +370,13 @@ export async function generateContentWithFallback(
             })
           );
         },
-        hasFallback ? 0 : 1,
+        hasFallback ? 0 : 2,
         deadlineAt
       );
     } catch (error) {
       lastError = error;
       const msg = error instanceof Error ? error.message : String(error);
+      const status = extractErrorStatus(error);
 
       if (isNonFallbackAuthError(msg)) {
         throw error;
@@ -354,15 +388,54 @@ export async function generateContentWithFallback(
         continue;
       }
 
-      if (isTransientError(msg)) {
+      if (isTransientError(msg, status)) {
+        const isTimeout = isTimeoutErrorMessage(msg) || status === 504;
+        if (!isTimeout) {
+          sawNonTimeoutTransient = true;
+        }
         if (hasFallback) {
-          const isTimeout = isTimeoutErrorMessage(msg);
-          recordTimeoutCooldown(model, isTimeout ? 60_000 : 15_000);
+          recordTimeoutCooldown(model, isTimeout ? 60_000 : 10_000);
         }
         continue;
       }
 
       throw error;
+    }
+  }
+
+  // If every candidate hit a transient non-timeout error (e.g. 503 high demand) and
+  // meaningful time remains in the request budget, make one recovery attempt on primary.
+  const recoveryRemaining = deadlineAt - Date.now();
+  if (
+    sawNonTimeoutTransient &&
+    !lastQuotaRawMessage &&
+    recoveryRemaining >= 12_000 &&
+    activeCandidates.length > 0
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const recoveryModel = activeCandidates[0];
+    const recoveryTimeoutMs = Math.max(6_000, deadlineAt - Date.now());
+    try {
+      const baseConfig = buildModelConfig(recoveryModel, params.config, {
+        omitResponseSchemaOnLite: params.omitResponseSchemaOnLite,
+        maxOutputTokensOnLite: params.maxOutputTokensOnLite,
+      });
+      return await runWithAbortTimeout(recoveryTimeoutMs, (abortSignal) =>
+        ai.models.generateContent({
+          model: recoveryModel,
+          contents: params.contents,
+          config: {
+            ...baseConfig,
+            abortSignal,
+            httpOptions: {
+              ...baseConfig?.httpOptions,
+              timeout: Math.min(58_000, recoveryTimeoutMs + 4_000),
+            },
+          },
+        })
+      );
+    } catch (recoveryError) {
+      lastError = recoveryError;
     }
   }
 
@@ -689,7 +762,7 @@ export async function generateQuiz(text: string) {
     feature: "exam",
     text,
   });
-  const count = classification.exactCount ? Math.min(classification.exactCount, 15) : 5;
+  const count = classification.exactCount ? Math.min(classification.exactCount, 10) : 5;
 
   return generateValidatedJson({
     contents: `<source_content>\n${text}\n</source_content>\n\nGenerate a ${count}-question multiple choice quiz strictly aligned with the content above. Return ONLY a JSON array of objects with keys "question", "options" (4 strings), "correctAnswer", and "explanation".`,

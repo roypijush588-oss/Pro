@@ -159,17 +159,17 @@ export function Summarizer({ onSummaryComplete }: SummarizerProps) {
             type="button"
             onClick={() => setShowOptions((prev) => !prev)}
             aria-expanded={showOptions}
-            className="inline-flex items-center gap-2 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#111827] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
+            className="inline-flex items-center gap-2 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#162038] hover:bg-[#F8FAFC] dark:hover:bg-[#1C2946] text-xs font-semibold text-[#111827] dark:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
           >
-            <Settings2 className="w-3.5 h-3.5 text-[#2563EB]" />
+            <Settings2 className="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400" />
             <span>Options</span>
-            <span className="text-[#64748B] font-normal hidden sm:inline">
+            <span className="text-[#64748B] dark:text-slate-400 font-normal hidden sm:inline">
               ({options.length} · {options.language})
             </span>
             {showOptions ? (
-              <ChevronUp className="w-3.5 h-3.5 text-[#64748B]" />
+              <ChevronUp className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400" />
             ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-[#64748B]" />
+              <ChevronDown className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400" />
             )}
           </button>
         }
@@ -181,7 +181,7 @@ export function Summarizer({ onSummaryComplete }: SummarizerProps) {
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
               transition={{ duration: 0.2 }}
-              className="overflow-hidden border-t border-[#E5E7EB] bg-[#F8FAFC]/60"
+              className="overflow-hidden border-t border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC]/60 dark:bg-[#0E1628]/80"
             >
               <div className="p-4 sm:p-6">
                 <Surface variant="flat" padding="sm">

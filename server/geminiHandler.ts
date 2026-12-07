@@ -312,6 +312,10 @@ function validatePreviousTopics(value: unknown): string[] {
 
 export function sendGeminiError(res: ApiResponse, error: unknown): void {
   const internalMessage = error instanceof Error ? error.message : 'Unknown error';
+  const errorStatus =
+    error && typeof error === 'object' && 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+      ? ((error as { status: number }).status)
+      : undefined;
 
   if (error instanceof QuotaExceededError) {
     console.warn(`Gemini rate limit (429): ${error.message}`);
@@ -363,12 +367,16 @@ export function sendGeminiError(res: ApiResponse, error: unknown): void {
     return;
   }
 
-  if (internalMessage.includes('Could not extract readable content')) {
+  if (
+    internalMessage.includes('Could not extract readable content') ||
+    internalMessage.includes('Could not generate a valid structured response')
+  ) {
     sendJson(res, 422, { error: internalMessage, code: 422 });
     return;
   }
 
   if (
+    errorStatus === 504 ||
     internalMessage.includes('timed out') ||
     internalMessage.includes('ETIMEDOUT') ||
     internalMessage.includes('DEADLINE_EXCEEDED') ||
@@ -391,6 +399,26 @@ export function sendGeminiError(res: ApiResponse, error: unknown): void {
       error: formatQuotaExceededMessage(internalMessage, retryAfterSeconds),
       code: 429,
       retryAfterSeconds,
+    });
+    return;
+  }
+
+  const lowerInternal = internalMessage.toLowerCase();
+  if (
+    errorStatus === 503 ||
+    internalMessage.includes('"status":"UNAVAILABLE"') ||
+    internalMessage.includes('"status": "UNAVAILABLE"') ||
+    internalMessage.includes('SERVICE_UNAVAILABLE') ||
+    lowerInternal.includes('high demand') ||
+    lowerInternal.includes('model is overloaded') ||
+    lowerInternal.includes('overloaded. please try again later')
+  ) {
+    console.warn('Gemini service temporarily unavailable (503):', internalMessage);
+    res.setHeader('Retry-After', '5');
+    sendJson(res, 503, {
+      error: 'The AI model is experiencing temporary high demand. Please try again in a few seconds.',
+      code: 503,
+      retryAfterSeconds: 5,
     });
     return;
   }

@@ -54,7 +54,7 @@ export function HomeDashboard({ onNavigate, onSelectNote }: HomeDashboardProps) 
           <div className="space-y-3 max-w-2xl">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="text-xs font-semibold uppercase tracking-[0.06em] text-[#2563EB]">
-                WBBSE Class 10 Madhyamik
+                Home · WBBSE Class 10 Madhyamik
               </span>
               <span className="text-[#CBD5E1]" aria-hidden="true">
                 ·
@@ -73,28 +73,28 @@ export function HomeDashboard({ onNavigate, onSelectNote }: HomeDashboardProps) 
             </div>
 
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111827]">
-              Ready for today?
+              Home
             </h1>
             <p className="text-sm sm:text-[15px] text-[#64748B] leading-relaxed">
-              Summarize textbook chapters or scanned pages, break down difficult concepts, and practice
-              Madhyamik questions in one focused workspace.
+              Summarize textbook chapters or scanned pages, study with AI chat, and test yourself
+              with Practice Mode and Quizzes in one focused workspace.
             </p>
 
             <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 pt-1">
               <PrimaryButton
                 variant="brand"
-                leftIcon={<Plus className="w-4 h-4" />}
-                onClick={() => onNavigate('new')}
+                leftIcon={<Lightbulb className="w-4 h-4" />}
+                onClick={() => onNavigate('study')}
                 className="w-full sm:w-auto"
               >
-                New Summary
+                Open Study Chat
               </PrimaryButton>
               <SecondaryButton
-                leftIcon={<BookOpen className="w-4 h-4 text-[#2563EB]" />}
-                onClick={() => onNavigate('homework')}
+                leftIcon={<ListChecks className="w-4 h-4 text-[#2563EB]" />}
+                onClick={() => onNavigate('practice')}
                 className="w-full sm:w-auto"
               >
-                Solve Homework
+                Practice Mode
               </SecondaryButton>
             </div>
           </div>

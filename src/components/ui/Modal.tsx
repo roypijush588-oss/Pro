@@ -49,7 +49,7 @@ export function BottomSheet({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
             onClick={onClose}
-            className="fixed inset-0 bg-[#0F172A]/45 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-[#020617]/70 backdrop-blur-[2px]"
             aria-hidden="true"
           />
 
@@ -59,28 +59,28 @@ export function BottomSheet({
             exit={{ opacity: 0, y: 18, scale: 0.98 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             className={cn(
-              'relative z-10 w-full bg-white rounded-t-3xl sm:rounded-2xl border border-[#E5E7EB] shadow-xl flex flex-col max-h-[88vh] overflow-hidden',
+              'relative z-10 w-full bg-white dark:bg-[#131C31] rounded-t-3xl sm:rounded-2xl border border-[#E5E7EB] dark:border-[#24324D] shadow-xl flex flex-col max-h-[88vh] overflow-hidden',
               maxWidthClass
             )}
           >
             <div className="sm:hidden pt-2.5 pb-1 flex justify-center" aria-hidden="true">
-              <div className="w-10 h-1 rounded-full bg-[#CBD5E1]" />
+              <div className="w-10 h-1 rounded-full bg-[#CBD5E1] dark:bg-[#334155]" />
             </div>
 
-            <div className="px-5 py-4 border-b border-[#E5E7EB] flex items-start justify-between gap-3">
+            <div className="px-5 py-4 border-b border-[#E5E7EB] dark:border-[#24324D] flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <h2 className="font-display text-base sm:text-lg font-bold text-[#111827] truncate">
+                <h2 className="font-display text-base sm:text-lg font-bold text-[#111827] dark:text-slate-100 truncate">
                   {title}
                 </h2>
                 {description && (
-                  <p className="text-xs sm:text-sm text-[#64748B] mt-0.5">{description}</p>
+                  <p className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400 mt-0.5">{description}</p>
                 )}
               </div>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Close"
-                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-[#64748B] hover:text-[#111827] hover:bg-[#F1F5F9] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/40"
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1C2946] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -89,7 +89,7 @@ export function BottomSheet({
             <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
 
             {footer && (
-              <div className="px-5 py-3.5 border-t border-[#E5E7EB] bg-[#F8FAFC] pb-safe">
+              <div className="px-5 py-3.5 border-t border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC] dark:bg-[#0E1628] pb-safe">
                 {footer}
               </div>
             )}
@@ -158,7 +158,7 @@ export function ConfirmDialog({
         </div>
       }
     >
-      <p className="text-sm text-[#475569] leading-relaxed">{description}</p>
+      <p className="text-sm text-[#475569] dark:text-slate-300 leading-relaxed">{description}</p>
     </BottomSheet>
   );
 }
