@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Plus, Settings, X } from 'lucide-react';
+import { Settings, X } from 'lucide-react';
 
 interface CreateSheetProps {
   isOpen: boolean;
@@ -189,19 +189,7 @@ export function CreateSheet({ isOpen, onClose, onSelectTab, onOpenSettings }: Cr
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             className="relative z-10 w-full sm:max-w-lg bg-white dark:bg-[#101829] rounded-t-3xl sm:rounded-3xl border border-gray-200 dark:border-[#24324D] shadow-2xl overflow-visible pb-safe"
           >
-            {/* Top Centered + Handle Badge matching Mockup 4 */}
-            <div className="flex justify-center -mt-6">
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close Create Quick Sheet"
-                className="w-12 h-12 rounded-2xl bg-white dark:bg-[#1B253A] border border-gray-200 dark:border-[#2C3D5E] text-gray-900 dark:text-white shadow-lg flex items-center justify-center hover:bg-gray-50 dark:hover:bg-[#23304A] transition-colors"
-              >
-                <Plus className="w-6 h-6" />
-              </button>
-            </div>
-
-            <div className="px-5 pt-3 pb-6 space-y-4">
+            <div className="px-5 pt-5 pb-6 space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="font-display text-xl font-bold text-gray-900 dark:text-white tracking-tight">
                   Create Quick Sheet
