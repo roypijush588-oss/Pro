@@ -40,6 +40,7 @@ import html2pdf from 'html2pdf.js';
 import { Surface } from './ui/Surface';
 import { IconButton } from './ui/Button';
 import { renderOriginIcon } from './HistoryView';
+import { cn } from '../lib/utils';
 
 interface NoteViewProps {
   noteId: string;
@@ -47,6 +48,7 @@ interface NoteViewProps {
   onResumeChat?: (noteId: string) => void;
   onOpenFlashcards?: () => void;
   onOpenQuiz?: () => void;
+  embedded?: boolean;
 }
 
 export function NoteView({
@@ -55,6 +57,7 @@ export function NoteView({
   onResumeChat,
   onOpenFlashcards,
   onOpenQuiz,
+  embedded = false,
 }: NoteViewProps) {
   const note = useStore((state) => state.notes.find((n) => n.id === noteId));
   const updateNote = useStore((state) => state.updateNote);
@@ -69,7 +72,9 @@ export function NoteView({
   const [isComparing, setIsComparing] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isFlatView, setIsFlatView] = useState(false);
+  const [editedTitle, setEditedTitle] = useState('');
   const [editedSummary, setEditedSummary] = useState('');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [showMenu, setShowMenu] = useState(false);
   const [convertingAction, setConvertingAction] = useState<'flashcards' | 'quiz' | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -108,9 +113,21 @@ export function NoteView({
 
   useEffect(() => {
     if (note) {
+      setEditedTitle(note.title ?? '');
       setEditedSummary(note.summary ?? '');
     }
   }, [note]);
+
+  useEffect(() => {
+    setIsEditing(false);
+    setIsComparing(false);
+    setIsChatOpen(false);
+    setMessages([]);
+    setLastSavedAt(null);
+    return () => {
+      stopAudioPlayback();
+    };
+  }, [noteId]);
 
   useEffect(() => {
     if (chatEndRef.current) {
@@ -118,25 +135,19 @@ export function NoteView({
     }
   }, [messages]);
 
-  useEffect(() => {
-    return () => {
-      stopAudioPlayback();
-    };
-  }, [noteId]);
-
   if (!note) {
     return (
       <div className="max-w-3xl mx-auto p-8 text-center space-y-3">
-        <p className="text-base font-medium text-[#111827] dark:text-slate-100">
-          History item not found
+        <p className="text-base font-bold text-[#172033] dark:text-slate-100">
+          Note not found
         </p>
         {onBack && (
           <button
             type="button"
             onClick={onBack}
-            className="text-sm font-semibold text-[#2563EB] dark:text-blue-400 hover:text-[#1D4ED8]"
+            className="text-sm font-bold text-[#315FE8] dark:text-blue-400 hover:underline"
           >
-            ← Back to History
+            ← Back to My notes
           </button>
         )}
       </div>
@@ -151,9 +162,21 @@ export function NoteView({
       ? note.originDetail
       : null;
 
+  const hasUnsavedChanges =
+    isEditing &&
+    (editedSummary !== (note.summary ?? '') || editedTitle !== (note.title ?? ''));
+
   const handleToggleEdit = () => {
     if (isEditing) {
-      updateNote(note.id, editedSummary);
+      const nextTitle = editedTitle.trim() || note.title || 'Untitled Study Note';
+      updateNote(note.id, editedSummary, nextTitle);
+      setEditedTitle(nextTitle);
+      setLastSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      addToast({
+        title: 'Note updated',
+        description: 'Changes saved locally to My Notes.',
+        tone: 'success',
+      });
     }
     setIsEditing(!isEditing);
   };
@@ -193,7 +216,6 @@ export function NoteView({
       const audio = new Audio(objectUrl);
       audioRef.current = audio;
 
-      // Pre-fetch the next chunk in the background if the note is long
       const nextPrefetch =
         index + 1 < chunks.length ? generateSpeech(chunks[index + 1], 'Kore') : undefined;
 
@@ -288,8 +310,8 @@ export function NoteView({
     if (!contentRef.current) return;
     const element = contentRef.current;
     const opt = {
-      margin: 1,
-      filename: `${note.title || 'summary'}.pdf`,
+      margin: 0.75,
+      filename: `${note.title || 'study-note'}.pdf`,
       image: { type: 'jpeg' as const, quality: 0.98 },
       html2canvas: { scale: 2 },
       jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
@@ -322,6 +344,9 @@ export function NoteView({
         title: 'Flashcards created',
         description: `${cards.length} cards ready for "${note.title}".`,
         tone: 'success',
+        ...(onOpenFlashcards
+          ? { actionLabel: 'Open deck', onAction: onOpenFlashcards }
+          : {}),
       });
       onOpenFlashcards?.();
     } catch (error: unknown) {
@@ -353,9 +378,10 @@ export function NoteView({
       setActiveQuizSetId(quizId);
       recordStudyActivity(1);
       addToast({
-        title: 'Quiz created',
+        title: 'Mock quiz created',
         description: `${questions.length} questions ready for "${note.title}".`,
         tone: 'success',
+        ...(onOpenQuiz ? { actionLabel: 'Open exam', onAction: onOpenQuiz } : {}),
       });
       onOpenQuiz?.();
     } catch (error: unknown) {
@@ -366,32 +392,58 @@ export function NoteView({
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 md:px-8 py-5 sm:py-7 min-h-full flex flex-col gap-5">
+    <div
+      className={cn(
+        'flex flex-col gap-4',
+        embedded
+          ? 'min-h-0'
+          : 'max-w-[1480px] mx-auto px-3.5 sm:px-6 md:px-8 py-5 sm:py-7 min-h-full'
+      )}
+    >
       {/* Header */}
-      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#E5E7EB] dark:border-[#24324D]">
-        <div className="space-y-2 min-w-0">
-          {onBack && (
+      <header className="flex flex-col xl:flex-row xl:items-center justify-between gap-3.5 pb-4 border-b border-[#E7EBF3] dark:border-[#24324D]">
+        <div className="space-y-1.5 min-w-0">
+          {!embedded && onBack && (
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white transition-colors print:hidden"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#748097] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white transition-colors print:hidden"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>History</span>
+              <span>My notes</span>
             </button>
           )}
-          <h1 className="font-display text-xl sm:text-2xl font-bold text-[#111827] dark:text-white tracking-tight break-words">
-            {note.title}
-          </h1>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B] dark:text-slate-400 tabular-nums">
-            <span className={`inline-flex items-center gap-1 font-semibold ${originMeta.textClass}`}>
+          {isEditing ? (
+            <input
+              type="text"
+              aria-label="Note title"
+              value={editedTitle}
+              onChange={(e) => setEditedTitle(e.target.value)}
+              placeholder="Note title..."
+              className="w-full border-0 border-b border-[#E7EBF3] dark:border-[#24324D] bg-transparent font-display text-[19px] sm:text-[20px] font-extrabold text-[#172033] dark:text-white tracking-tight pb-2 outline-none focus:border-[#315FE8]"
+            />
+          ) : (
+            <h1 className="font-display text-[19px] sm:text-[22px] font-extrabold text-[#172033] dark:text-white tracking-tight break-words">
+              {note.title}
+            </h1>
+          )}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#748097] dark:text-slate-400 tabular-nums">
+            <span className={cn('inline-flex items-center gap-1 font-bold', originMeta.textClass)}>
               {renderOriginIcon(origin, 'w-3.5 h-3.5 shrink-0')}
               <span>{originMeta.label}</span>
             </span>
+            {note.folder && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-semibold text-[#566177] dark:text-slate-300">
+                  {note.folder}
+                </span>
+              </>
+            )}
             {originDetail && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-[#475569] dark:text-slate-300">{originDetail}</span>
+                <span className="text-[#566177] dark:text-slate-300">{originDetail}</span>
               </>
             )}
             <span aria-hidden="true">·</span>
@@ -399,7 +451,7 @@ export function NoteView({
             {note.syncSource === 'synced' && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-[#15803D] dark:text-emerald-400 font-medium">
+                <span className="text-[#187B62] dark:text-emerald-400 font-bold">
                   Synced from Queue
                 </span>
               </>
@@ -412,22 +464,22 @@ export function NoteView({
             <button
               type="button"
               onClick={() => onResumeChat(note.id)}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-[10px] bg-[#315FE8] hover:bg-[#2448C7] text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Resume Chat</span>
+              <span>Resume chat</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => void handleTurnIntoFlashcards()}
             disabled={Boolean(convertingAction) || !isOnline}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#111827] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-[#1C2946] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#172033] dark:text-slate-100 hover:bg-[#F8FAFF] dark:hover:bg-[#1C2946] text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             {convertingAction === 'flashcards' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3B82F6]" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#315FE8]" />
             ) : (
-              <Layers className="w-3.5 h-3.5 text-[#3B82F6]" />
+              <Layers className="w-3.5 h-3.5 text-[#315FE8]" />
             )}
             <span>Flashcards</span>
           </button>
@@ -435,25 +487,26 @@ export function NoteView({
             type="button"
             onClick={() => void handleTurnIntoQuiz()}
             disabled={Boolean(convertingAction) || !isOnline}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#111827] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-[#1C2946] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#172033] dark:text-slate-100 hover:bg-[#F8FAFF] dark:hover:bg-[#1C2946] text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             {convertingAction === 'quiz' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7954C7]" />
             ) : (
-              <GraduationCap className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
+              <GraduationCap className="w-3.5 h-3.5 text-[#7954C7] dark:text-violet-400" />
             )}
-            <span>Quiz Me</span>
+            <span>Mock exam</span>
           </button>
-          <IconButton label="Download PDF" onClick={downloadPDF}>
+          <IconButton size="sm" label="Download PDF" onClick={downloadPDF}>
             <Download className="w-4 h-4" />
           </IconButton>
           <IconButton
+            size="sm"
             label={
               isGeneratingAudio
                 ? 'Preparing voice (click to cancel)'
                 : isPlaying
-                ? 'Stop reading aloud'
-                : 'Read aloud'
+                  ? 'Stop reading aloud'
+                  : 'Read aloud'
             }
             active={isPlaying || isGeneratingAudio}
             onClick={handleTTS}
@@ -467,6 +520,7 @@ export function NoteView({
             )}
           </IconButton>
           <IconButton
+            size="sm"
             label="Compare with original text"
             active={isComparing}
             onClick={() => setIsComparing(!isComparing)}
@@ -474,32 +528,40 @@ export function NoteView({
             <Columns className="w-4 h-4" />
           </IconButton>
           <IconButton
-            label="Chat with summary"
+            size="sm"
+            label="Ask AI about this note"
             active={isChatOpen}
             onClick={() => setIsChatOpen(!isChatOpen)}
           >
             <MessageSquare className="w-4 h-4" />
           </IconButton>
-          <IconButton
-            label={isEditing ? 'Save summary edits' : 'Edit summary'}
-            active={isEditing}
+          <button
+            type="button"
             onClick={handleToggleEdit}
+            className={cn(
+              'inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 rounded-[10px] text-xs font-bold transition-colors whitespace-nowrap shrink-0 border',
+              isEditing
+                ? 'bg-[#EDF2FF] dark:bg-[#1D325E] border-[#8AA4F1] dark:border-[#3B82F6] text-[#315FE8] dark:text-blue-200'
+                : 'bg-white dark:bg-[#162038] border-[#D9E0EC] dark:border-[#24324D] text-[#172033] dark:text-slate-100 hover:bg-[#F8FAFF]'
+            )}
           >
-            {isEditing ? <Save className="w-4 h-4" /> : <Edit3 className="w-4 h-4" />}
-          </IconButton>
+            {isEditing ? <Save className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
+            <span>{isEditing ? 'Save changes' : 'Edit'}</span>
+          </button>
 
           <div className="relative">
             <IconButton
+              size="sm"
               label="More view options"
               onClick={() => setShowMenu(!showMenu)}
             >
               <MoreVertical className="w-4 h-4" />
             </IconButton>
             {showMenu && (
-              <div className="absolute right-0 mt-2 w-48 bg-white dark:bg-[#162038] rounded-xl shadow-lg border border-[#E5E7EB] dark:border-[#24324D] py-1 z-20">
+              <div className="absolute right-0 mt-2 w-48 bg-white dark:bg-[#162038] rounded-xl shadow-lg border border-[#E7EBF3] dark:border-[#24324D] py-1 z-20">
                 <button
                   type="button"
-                  className="w-full text-left px-4 py-2.5 text-sm text-[#111827] dark:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-[#1E2B48]"
+                  className="w-full text-left px-4 py-2.5 text-xs font-semibold text-[#172033] dark:text-slate-100 hover:bg-[#F8FAFF] dark:hover:bg-[#1E2B48]"
                   onClick={() => {
                     setShowMenu(false);
                     setIsFlatView((prev) => !prev);
@@ -516,14 +578,14 @@ export function NoteView({
       {audioError && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 rounded-xl border border-red-200 dark:border-rose-500/35 bg-red-50 dark:bg-rose-500/10 px-4 py-2.5 text-sm text-red-700 dark:text-rose-300 print:hidden"
+          className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 dark:border-rose-500/35 bg-[#FFF0F2] dark:bg-rose-500/10 px-4 py-2.5 text-xs font-semibold text-[#C94D5B] dark:text-rose-300 print:hidden"
         >
           <span>{audioError}</span>
           <button
             type="button"
             onClick={() => setAudioError(null)}
-            aria-label="Dismiss audio error"
-            className="text-red-500 dark:text-rose-400 hover:text-red-700 p-1"
+            aria-label="Dismiss error"
+            className="text-[#C94D5B] dark:text-rose-400 p-1"
           >
             <X className="w-4 h-4" />
           </button>
@@ -531,16 +593,19 @@ export function NoteView({
       )}
 
       {/* Content Area */}
-      <div className="flex-1 flex flex-col lg:flex-row gap-5 min-h-0">
+      <div className="flex-1 flex flex-col lg:flex-row gap-4 min-h-0">
         <div
-          className={`flex-1 flex flex-col lg:flex-row gap-5 ${isChatOpen ? 'hidden lg:flex' : 'flex'}`}
+          className={cn(
+            'flex-1 flex flex-col lg:flex-row gap-4',
+            isChatOpen ? 'hidden lg:flex' : 'flex'
+          )}
         >
           {isComparing && (
-            <Surface variant="inset" padding="lg" className="flex-1 overflow-y-auto">
-              <h3 className="text-xs font-semibold text-[#64748B] dark:text-slate-400 mb-3">
-                {origin === 'summary' ? 'Source' : 'Prompt / Source'}
+            <Surface variant="inset" padding="md" className="flex-1 overflow-y-auto">
+              <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-[#748097] dark:text-slate-400 mb-3">
+                {origin === 'summary' ? 'Original Source' : 'Prompt / Source'}
               </h3>
-              <div className="text-sm text-[#334155] dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
+              <div className="text-xs sm:text-sm text-[#38465F] dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
                 {note.originalText}
               </div>
             </Surface>
@@ -548,19 +613,24 @@ export function NoteView({
 
           <div
             ref={contentRef}
-            className={`flex-1 overflow-y-auto ${
-              isFlatView
-                ? 'bg-transparent p-1'
-                : 'bg-white dark:bg-[#131C31] rounded-2xl border border-[#E5E7EB] dark:border-[#24324D] p-5 sm:p-8 shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
-            }`}
+            className={cn(
+              'flex-1 overflow-y-auto',
+              embedded
+                ? 'p-1'
+                : isFlatView
+                  ? 'bg-transparent p-1'
+                  : 'bg-white dark:bg-[#131C31] rounded-[18px] border border-[#E7EBF3] dark:border-[#24324D] p-5 sm:p-8 shadow-[0_4px_18px_rgba(25,41,74,0.045)]'
+            )}
           >
             {isEditing ? (
-              <textarea
-                aria-label="Edit note summary"
-                value={editedSummary}
-                onChange={(e) => setEditedSummary(e.target.value)}
-                className="w-full min-h-[360px] p-4 bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#BFDBFE] dark:border-[#2E4878] text-[#111827] dark:text-slate-100 rounded-xl outline-none focus:bg-white dark:focus:bg-[#131C31] focus:ring-2 focus:ring-[#3B82F6]/30 resize-y text-[15px] leading-relaxed"
-              />
+              <div className="space-y-3">
+                <textarea
+                  aria-label="Edit note content"
+                  value={editedSummary}
+                  onChange={(e) => setEditedSummary(e.target.value)}
+                  className="w-full min-h-[290px] sm:min-h-[340px] p-3.5 bg-[#FAFBFD] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#2E4878] text-[#3B4861] dark:text-slate-100 rounded-[12px] outline-none focus:border-[#315FE8] resize-y text-[12px] sm:text-[13px] leading-[1.8]"
+                />
+              </div>
             ) : origin === 'chat' ? (
               (() => {
                 const threadMessages =
@@ -569,7 +639,7 @@ export function NoteView({
                     : parseLegacyChatTranscript(editedSummary);
                 if (threadMessages.length === 0) {
                   return (
-                    <div className="prose prose-blue dark:prose-invert max-w-none text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] dark:prose-headings:text-white">
+                    <div className="prose prose-sm sm:prose-base prose-blue dark:prose-invert max-w-none text-[#172033] dark:text-slate-200 prose-headings:font-display">
                       <MathContent>{editedSummary}</MathContent>
                     </div>
                   );
@@ -577,28 +647,29 @@ export function NoteView({
                 return (
                   <div className="space-y-4">
                     {note.roadmap && note.roadmap.steps.length > 0 && (
-                      <div className="rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC] dark:bg-[#0E1628] px-4 py-3 space-y-2">
-                        <p className="text-xs font-semibold text-[#111827] dark:text-slate-100">
-                          Roadmap: {note.roadmap.topic}
+                      <div className="rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628] px-4 py-3 space-y-2">
+                        <p className="text-xs font-extrabold text-[#172033] dark:text-slate-100">
+                          Study Roadmap: {note.roadmap.topic}
                         </p>
-                        <ol className="space-y-1 text-xs text-[#475569] dark:text-slate-300">
+                        <ol className="space-y-1 text-xs text-[#566177] dark:text-slate-300">
                           {note.roadmap.steps.map((step, sIdx) => (
                             <li key={step.id} className="flex items-center gap-2">
                               <span
-                                className={`font-semibold tabular-nums ${
+                                className={cn(
+                                  'font-bold tabular-nums',
                                   step.status === 'completed'
-                                    ? 'text-[#15803D] dark:text-emerald-400'
+                                    ? 'text-[#187B62] dark:text-emerald-400'
                                     : step.status === 'in_progress'
-                                    ? 'text-[#2563EB] dark:text-blue-400'
-                                    : 'text-[#94A3B8] dark:text-slate-500'
-                                }`}
+                                      ? 'text-[#315FE8] dark:text-blue-400'
+                                      : 'text-[#94A3B8] dark:text-slate-500'
+                                )}
                               >
                                 {sIdx + 1}.
                               </span>
                               <span
                                 className={
                                   step.status === 'in_progress'
-                                    ? 'font-semibold text-[#111827] dark:text-white'
+                                    ? 'font-bold text-[#172033] dark:text-white'
                                     : ''
                                 }
                               >
@@ -611,18 +682,20 @@ export function NoteView({
                     )}
                     {threadMessages.map((msg) => {
                       const isUser = msg.role === 'user';
-                      const cleanMsgText = msg.text.replace(/\n*\[\[VISUAL_IMAGE(?:_\d+)?\]\]\n*/g, '\n\n').trim();
+                      const cleanMsgText = msg.text
+                        .replace(/\n*\[\[VISUAL_IMAGE(?:_\d+)?\]\]\n*/g, '\n\n')
+                        .trim();
                       return (
                         <div
                           key={msg.id}
                           className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
                         >
                           {isUser ? (
-                            <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-[#2563EB] text-white px-4 py-2.5 text-sm sm:text-[15px] leading-relaxed">
+                            <div className="max-w-[85%] rounded-[13px] rounded-tr-[3px] bg-[#EDF2FF] dark:bg-[#1D325E] border border-[#E0E8FF] dark:border-[#3B82F6]/40 text-[#30456F] dark:text-blue-100 px-4 py-2.5 text-xs sm:text-sm leading-relaxed">
                               <MathContent variant="inline">{cleanMsgText}</MathContent>
                             </div>
                           ) : (
-                            <div className="w-full prose prose-blue dark:prose-invert max-w-none text-sm sm:text-[15px] text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] dark:prose-headings:text-white">
+                            <div className="w-full prose prose-sm sm:prose-base prose-blue dark:prose-invert max-w-none text-[#172033] dark:text-slate-200 prose-headings:font-display">
                               <MathContent>{cleanMsgText}</MathContent>
                             </div>
                           )}
@@ -633,34 +706,34 @@ export function NoteView({
                 );
               })()
             ) : (
-              <div className="prose prose-blue dark:prose-invert max-w-none text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] dark:prose-headings:text-white">
+              <div className="prose prose-sm sm:prose-base prose-blue dark:prose-invert max-w-none text-[#172033] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#172033] dark:prose-headings:text-white">
                 <MathContent>{editedSummary}</MathContent>
               </div>
             )}
           </div>
         </div>
 
-        {/* AI Chat Drawer / Panel */}
+        {/* AI Ask Drawer */}
         {isChatOpen && (
           <Surface
             variant="elevated"
             padding="none"
-            className="w-full lg:w-96 flex flex-col overflow-hidden shrink-0 h-[520px] lg:h-[calc(100vh-220px)] print:hidden"
+            className="w-full lg:w-96 flex flex-col overflow-hidden shrink-0 h-[500px] lg:h-[580px] rounded-[18px] border-[#E7EBF3] dark:border-[#24324D] print:hidden"
           >
-            <div className="p-4 border-b border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC] dark:bg-[#0E1628] flex justify-between items-center">
-              <h3 className="font-display text-sm font-bold text-[#111827] dark:text-slate-100 flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-[#3B82F6]" />
-                <span>Ask</span>
+            <div className="p-4 border-b border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628] flex justify-between items-center">
+              <h3 className="font-display text-sm font-extrabold text-[#172033] dark:text-slate-100 flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-[#315FE8]" />
+                <span>Ask about this note</span>
               </h3>
               <IconButton label="Close chat" size="sm" onClick={() => setIsChatOpen(false)}>
                 <X className="w-4 h-4" />
               </IconButton>
             </div>
 
-            <div className="flex-1 p-4 overflow-y-auto space-y-3.5">
+            <div className="flex-1 p-4 overflow-y-auto space-y-3">
               {messages.length === 0 && (
-                <div className="text-center text-[#64748B] dark:text-slate-400 text-sm mt-10 px-4">
-                  Ask anything about this note.
+                <div className="text-center text-[#748097] dark:text-slate-400 text-xs mt-10 px-4">
+                  Ask follow-up questions, request simpler wording, or verify a formula from this note.
                 </div>
               )}
               {messages.map((msg, idx) => (
@@ -669,16 +742,18 @@ export function NoteView({
                   className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                    className={cn(
+                      'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed',
                       msg.role === 'user'
-                        ? 'bg-[#2563EB] text-white rounded-tr-sm'
-                        : 'bg-[#F1F5F9] dark:bg-[#18233E] text-[#111827] dark:text-slate-100 rounded-tl-sm'
-                    }`}
+                        ? 'bg-[#315FE8] text-white rounded-tr-sm'
+                        : 'bg-[#F5F7FB] dark:bg-[#18233E] text-[#172033] dark:text-slate-100 rounded-tl-sm border border-[#E7EBF3] dark:border-[#24324D]'
+                    )}
                   >
                     <div
-                      className={`prose dark:prose-invert prose-sm max-w-none prose-p:my-1 ${
+                      className={cn(
+                        'prose dark:prose-invert prose-xs sm:prose-sm max-w-none prose-p:my-1',
                         msg.role === 'user' ? 'prose-invert text-white' : ''
-                      }`}
+                      )}
                     >
                       <MathContent>{msg.content}</MathContent>
                     </div>
@@ -687,7 +762,7 @@ export function NoteView({
               ))}
               {isChatting && (
                 <div className="flex justify-start">
-                  <div className="bg-[#F1F5F9] dark:bg-[#18233E] text-[#475569] dark:text-slate-300 rounded-2xl rounded-tl-sm px-4 py-2.5 text-xs font-medium">
+                  <div className="bg-[#F5F7FB] dark:bg-[#18233E] text-[#566177] dark:text-slate-300 rounded-2xl rounded-tl-sm px-4 py-2 text-xs font-semibold">
                     Thinking...
                   </div>
                 </div>
@@ -697,27 +772,46 @@ export function NoteView({
 
             <form
               onSubmit={handleChatSubmit}
-              className="p-3 border-t border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#131C31] flex items-center gap-2"
+              className="p-3 border-t border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] flex items-center gap-2"
             >
               <input
                 type="text"
-                aria-label="Ask a question about this summary"
+                aria-label="Ask a question about this note"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder="Ask a question..."
-                className="flex-1 min-h-[42px] bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] text-[#111827] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 rounded-xl px-3.5 py-2 text-sm outline-none focus:bg-white dark:focus:bg-[#162038] focus:border-[#2563EB] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#3B82F6]/20"
+                className="flex-1 min-h-[40px] bg-[#FAFBFD] dark:bg-[#0E1628] border border-[#D9E0EC] dark:border-[#24324D] text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] rounded-[10px] px-3 py-2 text-xs outline-none focus:border-[#315FE8]"
               />
               <button
                 type="submit"
                 disabled={!chatInput.trim() || isChatting}
                 aria-label="Send question"
-                className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center rounded-xl bg-[#2563EB] text-white hover:bg-[#1D4ED8] disabled:opacity-45 transition-colors"
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[10px] bg-[#315FE8] text-white hover:bg-[#2448C7] disabled:opacity-45 transition-colors"
               >
                 <Send className="w-4 h-4" />
               </button>
             </form>
           </Surface>
         )}
+      </div>
+
+      {/* Editor / Library Footer matching pro_app_ui .note-editor-foot */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#E7EBF3] dark:border-[#24324D] pt-3 text-[10px] font-medium text-[#9AA4B5] dark:text-slate-400 print:hidden">
+        <span>
+          {hasUnsavedChanges
+            ? 'Unsaved changes — click Save changes when ready'
+            : lastSavedAt
+              ? `Saved locally at ${lastSavedAt}`
+              : 'All changes saved locally'}
+        </span>
+        <button
+          type="button"
+          onClick={handleToggleEdit}
+          className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-[9px] bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-200 text-[11px] font-bold hover:bg-[#DFE8FF] transition-colors"
+        >
+          {isEditing ? <Save className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
+          <span>{isEditing ? 'Save changes' : 'Edit note'}</span>
+        </button>
       </div>
     </div>
   );

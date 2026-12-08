@@ -28,21 +28,24 @@ export function InputField({
   return (
     <div className={cn('space-y-1.5', containerClassName)}>
       {label && (
-        <label htmlFor={fieldId} className="block text-sm font-medium text-[#111827] dark:text-slate-200">
+        <label
+          htmlFor={fieldId}
+          className="block text-xs font-bold text-[#566177] dark:text-slate-300"
+        >
           {label}
         </label>
       )}
       <div className="relative">
         {leftIcon && (
-          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B] dark:text-slate-400 pointer-events-none">
+          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#748097] dark:text-slate-400 pointer-events-none">
             {leftIcon}
           </span>
         )}
         <input
           id={fieldId}
           className={cn(
-            'w-full min-h-[44px] bg-white dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] rounded-xl text-sm text-[#111827] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 transition-all outline-none focus:border-[#2563EB] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#2563EB]/20 dark:focus:ring-[#3B82F6]/25 disabled:opacity-60 disabled:bg-[#F8FAFC] dark:disabled:bg-[#0B1120]',
-            leftIcon ? 'pl-10 pr-4' : 'px-3.5',
+            'w-full min-h-[42px] bg-white dark:bg-[#0E1628] border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] text-[13px] text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 transition-all outline-none focus:border-[#315FE8] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#B9CAFF]/60 dark:focus:ring-[#3B82F6]/25 disabled:opacity-60 disabled:bg-[#F5F7FB] dark:disabled:bg-[#0B1120]',
+            leftIcon ? 'pl-10 pr-3.5' : 'px-3.5',
             error && 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/20',
             className
           )}
@@ -52,7 +55,7 @@ export function InputField({
       {error ? (
         <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
       ) : hint ? (
-        <p className="text-xs text-[#64748B] dark:text-slate-400">{hint}</p>
+        <p className="text-xs text-[#748097] dark:text-slate-400">{hint}</p>
       ) : null}
     </div>
   );
@@ -75,14 +78,17 @@ export function TextArea({
   return (
     <div className={cn('space-y-1.5', containerClassName)}>
       {label && (
-        <label htmlFor={fieldId} className="block text-sm font-medium text-[#111827] dark:text-slate-200">
+        <label
+          htmlFor={fieldId}
+          className="block text-xs font-bold text-[#566177] dark:text-slate-300"
+        >
           {label}
         </label>
       )}
       <textarea
         id={fieldId}
         className={cn(
-          'w-full bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] rounded-xl p-4 text-[15px] leading-relaxed text-[#111827] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 transition-all outline-none focus:bg-white dark:focus:bg-[#131C31] focus:border-[#2563EB] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#2563EB]/20 disabled:opacity-60 resize-none',
+          'w-full bg-white dark:bg-[#0E1628] border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] p-3.5 text-[14px] leading-relaxed text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 transition-all outline-none focus:border-[#315FE8] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#B9CAFF]/60 disabled:opacity-60 resize-y',
           error && 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/20',
           className
         )}
@@ -91,7 +97,7 @@ export function TextArea({
       {error ? (
         <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
       ) : hint ? (
-        <p className="text-xs text-[#64748B] dark:text-slate-400">{hint}</p>
+        <p className="text-xs text-[#748097] dark:text-slate-400">{hint}</p>
       ) : null}
     </div>
   );
@@ -117,14 +123,17 @@ export function SelectField({
   return (
     <div className={cn('space-y-1.5', containerClassName)}>
       {label && (
-        <label htmlFor={fieldId} className="block text-xs font-semibold uppercase tracking-[0.04em] text-[#64748B] dark:text-slate-400">
+        <label
+          htmlFor={fieldId}
+          className="block text-xs font-bold text-[#566177] dark:text-slate-300"
+        >
           {label}
         </label>
       )}
       <select
         id={fieldId}
         className={cn(
-          'w-full min-h-[44px] px-3.5 py-2.5 bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] rounded-xl text-sm font-medium text-[#111827] dark:text-slate-100 outline-none transition-all focus:bg-white dark:focus:bg-[#131C31] focus:border-[#2563EB] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#2563EB]/20 disabled:opacity-60',
+          'w-full min-h-[42px] px-3 py-2 bg-white dark:bg-[#0E1628] border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] text-[13px] font-medium text-[#172033] dark:text-slate-100 outline-none transition-all focus:border-[#315FE8] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#B9CAFF]/60 disabled:opacity-60',
           className
         )}
         {...props}
@@ -134,7 +143,7 @@ export function SelectField({
       {error ? (
         <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
       ) : hint ? (
-        <p className="text-xs text-[#64748B] dark:text-slate-400">{hint}</p>
+        <p className="text-xs text-[#748097] dark:text-slate-400">{hint}</p>
       ) : null}
     </div>
   );

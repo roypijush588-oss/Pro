@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from '../../lib/utils';
 
-export type StatusTone = 'neutral' | 'blue' | 'success' | 'warning' | 'danger';
+export type StatusTone = 'neutral' | 'blue' | 'success' | 'warning' | 'danger' | 'purple';
 
 interface StatusPillProps {
   tone?: StatusTone;
@@ -12,22 +12,24 @@ interface StatusPillProps {
 
 const toneClasses: Record<StatusTone, string> = {
   neutral:
-    'text-[#475569] dark:text-slate-300 bg-[#F1F5F9] dark:bg-[#18233E] border-[#E2E8F0] dark:border-[#24324D]',
+    'text-[#566177] dark:text-slate-300 bg-[#F0F3F8] dark:bg-[#18233E] border-[#E7EBF3] dark:border-[#24324D]',
   blue:
-    'text-[#1D4ED8] dark:text-blue-300 bg-[#EFF6FF] dark:bg-blue-500/15 border-[#BFDBFE] dark:border-blue-500/35',
+    'text-[#315FE8] dark:text-blue-300 bg-[#EDF2FF] dark:bg-blue-500/15 border-[#D5E1FF] dark:border-blue-500/35',
   success:
-    'text-[#15803D] dark:text-emerald-300 bg-[#F0FDF4] dark:bg-emerald-500/15 border-[#BBF7D0] dark:border-emerald-500/35',
+    'text-[#187B62] dark:text-emerald-300 bg-[#E9F6F1] dark:bg-emerald-500/15 border-[#C8EAE0] dark:border-emerald-500/35',
   warning:
-    'text-[#C2410C] dark:text-amber-300 bg-[#FFF7ED] dark:bg-amber-500/15 border-[#FED7AA] dark:border-amber-500/35',
+    'text-[#C27A25] dark:text-amber-300 bg-[#FFF4E7] dark:bg-amber-500/15 border-[#F5DEC0] dark:border-amber-500/35',
   danger:
-    'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/35',
+    'text-[#C94D5B] dark:text-rose-300 bg-[#FFF0F2] dark:bg-rose-500/15 border-[#F7CDD2] dark:border-rose-500/35',
+  purple:
+    'text-[#7954C7] dark:text-purple-300 bg-[#F3EFFF] dark:bg-purple-500/15 border-[#DED3FA] dark:border-purple-500/35',
 };
 
 export function StatusPill({ tone = 'neutral', icon, children, className }: StatusPillProps) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium whitespace-nowrap tabular-nums',
+        'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap tabular-nums',
         toneClasses[tone],
         className
       )}

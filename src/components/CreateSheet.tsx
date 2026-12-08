@@ -121,32 +121,32 @@ function QuickRevisionArtwork() {
 const QUICK_CREATE_ITEMS = [
   {
     id: 'new',
-    label: 'Scan & Summarize',
+    label: 'New Summary',
     artwork: ScanSummarizeArtwork,
   },
   {
     id: 'study',
-    label: 'Ask Study Tutor',
+    label: 'AI Study Tutor',
     artwork: StudyTutorArtwork,
   },
   {
     id: 'homework',
-    label: 'Solve Homework',
+    label: 'Homework Helper',
     artwork: SolveHomeworkArtwork,
   },
   {
     id: 'notemaker',
-    label: 'Create Notes',
+    label: 'Note Maker',
     artwork: CreateNotesArtwork,
   },
   {
     id: 'questions',
-    label: 'Build Question Bank',
+    label: 'Question Bank',
     artwork: QuestionBankArtwork,
   },
   {
     id: 'revision',
-    label: 'Quick Revision',
+    label: 'Revision Plan',
     artwork: QuickRevisionArtwork,
   },
 ];
@@ -178,7 +178,7 @@ export function CreateSheet({ isOpen, onClose, onSelectTab, onOpenSettings }: Cr
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
             onClick={onClose}
-            className="fixed inset-0 bg-[#020617]/75 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-[#0D1730]/45 dark:bg-[#020617]/75 backdrop-blur-[2px]"
             aria-hidden="true"
           />
 
@@ -187,13 +187,18 @@ export function CreateSheet({ isOpen, onClose, onSelectTab, onOpenSettings }: Cr
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.98 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="relative z-10 w-full sm:max-w-lg bg-white dark:bg-[#101829] rounded-t-3xl sm:rounded-3xl border border-gray-200 dark:border-[#24324D] shadow-2xl overflow-visible pb-safe"
+            className="relative z-10 w-full sm:max-w-lg bg-white dark:bg-[#131C31] rounded-t-[22px] sm:rounded-[22px] border border-[#E7EBF3] dark:border-[#24324D] shadow-[0_-10px_35px_rgba(16,26,49,0.14)] overflow-visible pb-safe"
           >
             <div className="px-5 pt-5 pb-6 space-y-4">
               <div className="flex items-center justify-between gap-3">
-                <h2 className="font-display text-xl font-bold text-gray-900 dark:text-white tracking-tight">
-                  Create Quick Sheet
-                </h2>
+                <div>
+                  <span className="block text-[10px] font-extrabold uppercase tracking-[0.11em] text-[#315FE8] dark:text-[#60A5FA]">
+                    Quick Launch
+                  </span>
+                  <h2 className="font-display text-lg font-extrabold text-[#172033] dark:text-white tracking-tight">
+                    Create or start studying
+                  </h2>
+                </div>
                 <div className="flex items-center gap-1">
                   {onOpenSettings && (
                     <button
@@ -204,7 +209,7 @@ export function CreateSheet({ isOpen, onClose, onSelectTab, onOpenSettings }: Cr
                       }}
                       aria-label="App Settings and Daily Goal"
                       title="App Settings & Daily Goal"
-                      className="w-8 h-8 rounded-xl inline-flex items-center justify-center text-gray-400 dark:text-slate-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#1C2946] transition-colors"
+                      className="w-8 h-8 rounded-[10px] inline-flex items-center justify-center text-[#748097] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white hover:bg-[#F5F7FB] dark:hover:bg-[#1C2946] transition-colors"
                     >
                       <Settings className="w-4 h-4" />
                     </button>
@@ -213,7 +218,7 @@ export function CreateSheet({ isOpen, onClose, onSelectTab, onOpenSettings }: Cr
                     type="button"
                     onClick={onClose}
                     aria-label="Close"
-                    className="w-8 h-8 rounded-xl inline-flex items-center justify-center text-gray-400 dark:text-slate-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#1C2946] transition-colors"
+                    className="w-8 h-8 rounded-[10px] inline-flex items-center justify-center text-[#748097] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white hover:bg-[#F5F7FB] dark:hover:bg-[#1C2946] transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -231,12 +236,12 @@ export function CreateSheet({ isOpen, onClose, onSelectTab, onOpenSettings }: Cr
                         onSelectTab(item.id);
                         onClose();
                       }}
-                      className="flex flex-col items-start justify-between text-left gap-2.5 p-3 sm:p-3.5 rounded-2xl bg-[#F8FAFC] dark:bg-[#172236] border border-gray-200 dark:border-[#26344F] hover:border-blue-400 dark:hover:border-[#3B82F6]/70 hover:bg-white dark:hover:bg-[#1C2942] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/45"
+                      className="flex flex-col items-start justify-between text-left gap-2.5 p-3 sm:p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#172236] border border-[#E7EBF3] dark:border-[#26344F] hover:border-[#8DA6F0] dark:hover:border-[#3B82F6]/70 hover:bg-white dark:hover:bg-[#1C2942] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/45"
                     >
                       <div className="w-full flex items-center justify-center pt-0.5">
                         <Artwork />
                       </div>
-                      <span className="font-display text-[13px] sm:text-sm font-semibold text-gray-900 dark:text-white leading-snug">
+                      <span className="font-display text-[12px] sm:text-[13px] font-bold text-[#172033] dark:text-white leading-snug">
                         {item.label}
                       </span>
                     </button>

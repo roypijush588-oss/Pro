@@ -14,10 +14,10 @@ interface ToolShortcutProps {
 }
 
 const iconToneClasses: Record<NonNullable<ToolShortcutProps['tone']>, string> = {
-  blue: 'bg-[#EFF6FF] dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-400 border-[#DBEAFE] dark:border-blue-500/30',
-  ink: 'bg-[#F1F5F9] dark:bg-indigo-500/15 text-[#111827] dark:text-indigo-300 border-[#E2E8F0] dark:border-indigo-500/30',
-  success: 'bg-[#F0FDF4] dark:bg-emerald-500/15 text-[#16A34A] dark:text-emerald-400 border-[#DCFCE7] dark:border-emerald-500/30',
-  warning: 'bg-[#FFF7ED] dark:bg-amber-500/15 text-[#F97316] dark:text-amber-400 border-[#FFEDD5] dark:border-amber-500/30',
+  blue: 'bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-400 border-[#D4E0FF] dark:border-blue-500/30',
+  ink: 'bg-[#F4F6FA] dark:bg-indigo-500/15 text-[#172033] dark:text-indigo-300 border-[#E7EBF3] dark:border-indigo-500/30',
+  success: 'bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-400 border-[#BFE6D8] dark:border-emerald-500/30',
+  warning: 'bg-[#FFF4E7] dark:bg-amber-500/15 text-[#C27A25] dark:text-amber-400 border-[#F5DFC1] dark:border-amber-500/30',
 };
 
 export function ToolShortcut({
@@ -36,13 +36,13 @@ export function ToolShortcut({
       whileTap={{ scale: 0.985 }}
       transition={{ duration: 0.14 }}
       className={cn(
-        'w-full text-left flex items-center gap-3.5 p-4 min-h-[68px] rounded-2xl bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] hover:border-[#BFDBFE] dark:hover:border-[#3B82F6]/60 hover:bg-[#F8FAFC]/80 dark:hover:bg-[#18233E] transition-colors group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40',
+        'w-full text-left flex items-center gap-3 p-3.5 min-h-[60px] rounded-[14px] bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] hover:border-[#CBD6F6] dark:hover:border-[#3B82F6]/60 hover:bg-[#F8FAFF] dark:hover:bg-[#18233E] transition-colors group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40',
         className
       )}
     >
       <div
         className={cn(
-          'w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-[1.03]',
+          'w-9 h-9 rounded-[10px] border flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-[1.03]',
           iconToneClasses[tone]
         )}
       >
@@ -50,18 +50,18 @@ export function ToolShortcut({
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex items-baseline justify-between gap-2">
-          <span className="font-display text-sm font-semibold text-[#111827] dark:text-slate-100 truncate">
+          <span className="font-display text-[13px] font-bold text-[#172033] dark:text-slate-100 truncate">
             {title}
           </span>
           {meta && (
-            <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums shrink-0">
+            <span className="text-[11px] font-semibold text-[#748097] dark:text-slate-400 tabular-nums shrink-0">
               {meta}
             </span>
           )}
         </div>
-        <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5 line-clamp-1">{description}</p>
+        <p className="text-xs text-[#748097] dark:text-slate-400 mt-0.5 line-clamp-1">{description}</p>
       </div>
-      <ChevronRight className="w-4 h-4 text-[#94A3B8] dark:text-slate-500 group-hover:text-[#2563EB] dark:group-hover:text-blue-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+      <ChevronRight className="w-4 h-4 text-[#94A3B8] dark:text-slate-500 group-hover:text-[#315FE8] dark:group-hover:text-blue-400 group-hover:translate-x-0.5 transition-all shrink-0" />
     </motion.button>
   );
 }

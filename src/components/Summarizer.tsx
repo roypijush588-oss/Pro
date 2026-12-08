@@ -1,18 +1,44 @@
-import React, { useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
-import { Settings2, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
-import { generateSummary, formatGeminiErrorMessage, SummaryOptions } from '../lib/gemini';
+import React, { useRef, useState } from 'react';
+import {
+  ArrowRight,
+  Check,
+  Download,
+  ExternalLink,
+  FileText,
+  Layers,
+  Link as LinkIcon,
+  Upload,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import html2pdf from 'html2pdf.js';
+import {
+  formatGeminiErrorMessage,
+  generateFlashcards,
+  generateSummary,
+  studyChat,
+  SummaryOptions,
+} from '../lib/gemini';
 import { prepareImageDataUrl } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { Note } from '../store/useStore';
+import { Note, useStore } from '../store/useStore';
+import { MathContent } from './MathContent';
 import { PageHeader } from './ui/Typography';
-import { SourceWorkspace, SourceInputType } from './ui/SourceWorkspace';
-import { SelectField } from './ui/InputField';
-import { Surface } from './ui/Surface';
+import { PrimaryButton, SecondaryButton } from './ui/Button';
+import { LoadingState } from './ui/LoadingState';
+import { ErrorBanner } from './ErrorBanner';
+import { cn } from '../lib/utils';
 
 interface SummarizerProps {
-  onSummaryComplete: (note: Note) => void;
+  onSummaryComplete: (note: Note, options?: { stayOnPage?: boolean }) => void;
+  onOpenNote?: (noteId: string) => void;
+  onOpenFlashcards?: () => void;
 }
+
+type UploadKind = 'none' | 'image' | 'pdf' | 'textfile';
+type SourceTab = 'upload' | 'text' | 'url';
+
+const MAX_PDF_BYTES = 2_200_000;
 
 function isValidHttpUrl(value: string): boolean {
   try {
@@ -23,50 +49,126 @@ function isValidHttpUrl(value: string): boolean {
   }
 }
 
-export function Summarizer({ onSummaryComplete }: SummarizerProps) {
-  const [inputType, setInputType] = useState<SourceInputType>('text');
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not read the selected file.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Failed to read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function Summarizer({
+  onSummaryComplete,
+  onOpenNote,
+  onOpenFlashcards,
+}: SummarizerProps) {
+  const addFlashcardSet = useStore((state) => state.addFlashcardSet);
+  const addToast = useStore((state) => state.addToast);
+
+  const [sourceTab, setSourceTab] = useState<SourceTab>('upload');
   const [text, setText] = useState('');
   const [url, setUrl] = useState('');
+  const [subject, setSubject] = useState('Mathematics');
+
+  const [uploadKind, setUploadKind] = useState<UploadKind>('none');
+  const [uploadName, setUploadName] = useState('');
   const [imageUrl, setImageUrl] = useState('');
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [showOptions, setShowOptions] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const isOnline = useOnlineStatus();
+  const [pdfDataUrl, setPdfDataUrl] = useState('');
+  const [fileTextContent, setFileTextContent] = useState('');
+  const [fileContextNote, setFileContextNote] = useState('');
 
   const [options, setOptions] = useState<SummaryOptions>({
     length: '50%',
     format: 'Paragraph',
     mode: 'Study notes',
-    language: 'English',
+    language: 'Bengali',
   });
+
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [isMakingFlashcards, setIsMakingFlashcards] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [generatedNote, setGeneratedNote] = useState<Note | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewContentRef = useRef<HTMLDivElement>(null);
+  const isOnline = useOnlineStatus();
 
   const trimmedUrl = url.trim();
   const urlValidationError =
-    inputType === 'url' && trimmedUrl.length > 0 && !isValidHttpUrl(trimmedUrl)
+    sourceTab === 'url' && trimmedUrl.length > 0 && !isValidHttpUrl(trimmedUrl)
       ? 'Please enter a complete URL starting with https:// or http://'
       : null;
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const clearUploadedFile = () => {
+    setUploadKind('none');
+    setUploadName('');
+    setImageUrl('');
+    setPdfDataUrl('');
+    setFileTextContent('');
+    setFileContextNote('');
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
     setErrorMessage(null);
+    const lowerName = file.name.toLowerCase();
+
     try {
+      if (file.type === 'application/pdf' || lowerName.endsWith('.pdf')) {
+        if (file.size > MAX_PDF_BYTES) {
+          throw new Error('PDF file must be 2.2 MB or smaller.');
+        }
+        const dataUrl = await readAsDataUrl(file);
+        clearUploadedFile();
+        setUploadKind('pdf');
+        setUploadName(file.name);
+        setPdfDataUrl(dataUrl);
+        return;
+      }
+
+      if (
+        file.type.startsWith('text/') ||
+        lowerName.endsWith('.txt') ||
+        lowerName.endsWith('.md')
+      ) {
+        const raw = await file.text();
+        if (!raw.trim()) {
+          throw new Error('The selected text file appears to be empty.');
+        }
+        clearUploadedFile();
+        setUploadKind('textfile');
+        setUploadName(file.name);
+        setFileTextContent(raw.slice(0, 30000));
+        return;
+      }
+
       const prepared = await prepareImageDataUrl(file);
+      clearUploadedFile();
+      setUploadKind('image');
+      setUploadName(file.name);
       setImageUrl(prepared);
     } catch (error: unknown) {
       setErrorMessage(
-        error instanceof Error ? error.message : 'Failed to load the selected image.'
+        error instanceof Error ? error.message : 'Failed to read the selected file.'
       );
     }
   };
 
   const hasActiveInput =
-    inputType === 'text'
-      ? Boolean(text.trim())
-      : inputType === 'image'
-        ? Boolean(imageUrl)
+    sourceTab === 'upload'
+      ? uploadKind !== 'none'
+      : sourceTab === 'text'
+        ? Boolean(text.trim())
         : Boolean(trimmedUrl) && !urlValidationError;
 
   const handleSummarize = async () => {
@@ -76,164 +178,529 @@ export function Summarizer({ onSummaryComplete }: SummarizerProps) {
       return;
     }
 
-    const activeText = inputType === 'url' ? '' : text;
-    const activeImageUrl = inputType === 'image' ? imageUrl : undefined;
-    const activeUrl = inputType === 'url' ? trimmedUrl : undefined;
-
     setErrorMessage(null);
     setIsProcessing(true);
+
     try {
-      const summaryText = await generateSummary(
-        activeText,
-        options,
-        activeImageUrl,
-        activeUrl
-      );
+      let summaryText = '';
+      const subjectPrefix =
+        subject !== 'General' ? `Subject focus: ${subject} (Class 10 WBBSE Madhyamik). ` : '';
+      const langNote =
+        options.language === 'Same as source'
+          ? 'Match the language of the source material.'
+          : `Write the summary in ${options.language}.`;
+
+      if (sourceTab === 'upload' && uploadKind === 'pdf') {
+        const pdfPrompt = `${subjectPrefix}Create a structured ${options.mode} summary of the attached PDF document ("${uploadName}"). Length target: ${options.length} of source detail. Format: ${options.format}. ${langNote} Use clean headings, key formulas or definitions, and bullet takeaways.${fileContextNote.trim() ? ` Focus instructions: ${fileContextNote.trim()}` : ''}`;
+        const result = await studyChat(
+          [
+            {
+              role: 'user',
+              text: pdfPrompt,
+              attachments: [{ kind: 'pdf', name: uploadName, dataUrl: pdfDataUrl }],
+            },
+          ],
+          null,
+          'explain'
+        );
+        summaryText = result.reply;
+      } else {
+        const effectiveOptions: SummaryOptions = {
+          ...options,
+          language: options.language === 'Same as source' ? 'English' : options.language,
+        };
+
+        const rawText =
+          sourceTab === 'url'
+            ? subjectPrefix
+            : sourceTab === 'upload' && uploadKind === 'textfile'
+              ? `${subjectPrefix}${fileContextNote.trim() ? `${fileContextNote.trim()}\n\n` : ''}${fileTextContent}`
+              : sourceTab === 'upload' && uploadKind === 'image'
+                ? `${subjectPrefix}${fileContextNote.trim()}`.trim()
+                : `${subjectPrefix}${text.trim()}`;
+
+        summaryText = await generateSummary(
+          rawText,
+          effectiveOptions,
+          sourceTab === 'upload' && uploadKind === 'image' ? imageUrl : undefined,
+          sourceTab === 'url' ? trimmedUrl : undefined
+        );
+      }
+
+      if (!summaryText || !summaryText.trim()) {
+        throw new Error('Could not generate a summary from this input.');
+      }
 
       const derivedTitle =
-        (activeText.trim()
-          ? activeText.trim().slice(0, 48) + (activeText.trim().length > 48 ? '...' : '')
-          : '') ||
-        activeUrl ||
-        'Image Summary';
+        sourceTab === 'upload' && uploadName
+          ? uploadName.replace(/\.[^/.]+$/, '')
+          : sourceTab === 'url'
+            ? trimmedUrl.replace(/^https?:\/\//, '').slice(0, 48)
+            : text.trim().slice(0, 48) + (text.trim().length > 48 ? '...' : '');
 
       const newNote: Note = {
         id: `summary-${Date.now()}`,
-        title: derivedTitle,
-        originalText: activeText || activeUrl || 'Image content',
+        title: derivedTitle || `${subject} Summary`,
+        originalText:
+          sourceTab === 'url'
+            ? trimmedUrl
+            : sourceTab === 'upload'
+              ? fileTextContent || `${uploadKind.toUpperCase()}: ${uploadName}`
+              : text,
         summary: summaryText,
         date: new Date().toISOString(),
-        folder: 'Summaries',
+        folder: subject !== 'General' ? subject : 'Summaries',
         origin: 'summary',
         originDetail:
-          inputType === 'url'
+          sourceTab === 'url'
             ? 'Web Link'
-            : inputType === 'image'
-              ? 'Image Summary'
+            : sourceTab === 'upload'
+              ? uploadKind === 'pdf'
+                ? 'PDF Summary'
+                : uploadKind === 'image'
+                  ? 'Image Summary'
+                  : 'File Summary'
               : options.mode,
       };
 
-      onSummaryComplete(newNote);
+      setGeneratedNote(newNote);
+      onSummaryComplete(newNote, { stayOnPage: true });
     } catch (error: unknown) {
       console.error('Summarization failed:', error);
-      setErrorMessage(formatGeminiErrorMessage(error, 'Failed to generate summary. Please try again.'));
+      setErrorMessage(
+        formatGeminiErrorMessage(error, 'Failed to generate summary. Please try again.')
+      );
     } finally {
       setIsProcessing(false);
     }
   };
 
+  const handleCreateFlashcards = async () => {
+    if (!generatedNote || isMakingFlashcards) return;
+    setIsMakingFlashcards(true);
+    try {
+      const cards = await generateFlashcards(generatedNote.summary);
+      if (!cards || cards.length === 0) {
+        addToast({ title: 'Could not extract flashcards from this summary.', tone: 'warning' });
+        return;
+      }
+      addFlashcardSet({
+        id: `fc-${Date.now()}`,
+        noteId: generatedNote.id,
+        title: generatedNote.title,
+        cards: cards.map((c, idx) => ({
+          id: c.id || `card-${idx}-${Date.now()}`,
+          question: c.question,
+          answer: c.answer,
+          mastery: 'unseen',
+        })),
+      });
+      addToast({ title: `Created ${cards.length} flashcards`, tone: 'success' });
+      onOpenFlashcards?.();
+    } catch (err) {
+      addToast({
+        title: formatGeminiErrorMessage(err, 'Failed to create flashcards.'),
+        tone: 'danger',
+      });
+    } finally {
+      setIsMakingFlashcards(false);
+    }
+  };
+
+  const downloadPDF = () => {
+    if (!previewContentRef.current || !generatedNote) return;
+    html2pdf()
+      .set({
+        margin: 0.75,
+        filename: `${generatedNote.title.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.pdf`,
+        image: { type: 'jpeg' as const, quality: 0.98 },
+        html2canvas: { scale: 2 },
+        jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
+      })
+      .from(previewContentRef.current)
+      .save();
+  };
+
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-4 sm:py-8 space-y-4">
+    <div className="max-w-[1480px] mx-auto px-[14px] py-[18px] md:px-[24px] lg:px-[31px] md:py-[28px] space-y-[18px]">
       <PageHeader
-        title="Summary"
-        description="Turn text, photos, or links into notes."
+        eyebrow="Create learning material"
+        title="New summary"
+        description="Turn textbook pages, notes or a passage into structured study material."
+        actions={
+          <span className="inline-flex items-center rounded-[20px] px-[8px] py-[4px] text-[9px] font-extrabold bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-300">
+            Supports PDF · Image · Text
+          </span>
+        }
       />
 
-      <SourceWorkspace
-        inputType={inputType}
-        onInputTypeChange={setInputType}
-        allowUrl
-        textLabel="Text"
-        textValue={text}
-        onTextChange={setText}
-        textPlaceholder="Paste text or notes..."
-        imageUrl={imageUrl}
-        onImageFile={handleImageUpload}
-        onClearImage={() => setImageUrl('')}
-        imageContextPlaceholder="Optional instructions..."
-        urlValue={url}
-        onUrlChange={setUrl}
-        urlError={urlValidationError}
-        onSubmit={handleSummarize}
-        isProcessing={isProcessing}
-        canSubmit={hasActiveInput}
-        isOnline={isOnline}
-        offlineNotice="Offline — connect to summarize."
-        submitLabel="Summarize"
-        loadingLabel="Summarizing..."
-        submitIcon={<Sparkles className="w-4 h-4" />}
-        errorMessage={errorMessage}
-        layoutIdPrefix="summarizer"
-        footerLeft={
-          <button
-            type="button"
-            onClick={() => setShowOptions((prev) => !prev)}
-            aria-expanded={showOptions}
-            className="inline-flex items-center gap-2 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#162038] hover:bg-[#F8FAFC] dark:hover:bg-[#1C2946] text-xs font-semibold text-[#111827] dark:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35"
-          >
-            <Settings2 className="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400" />
-            <span>Options</span>
-            <span className="text-[#64748B] dark:text-slate-400 font-normal hidden sm:inline">
-              ({options.length} · {options.language})
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.1fr)_minmax(280px,0.9fr)] gap-[15px] items-stretch">
+        {/* Left: Input & Settings */}
+        <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[14px] sm:p-[18px] shadow-[0_4px_18px_rgba(25,41,74,0.045)] space-y-[14px]">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white tracking-[-0.25px]">
+              Choose your source
+            </h2>
+            <span className="inline-flex items-center rounded-[20px] px-[8px] py-[4px] text-[9px] font-extrabold bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-300">
+              Step 01
             </span>
-            {showOptions ? (
-              <ChevronUp className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400" />
-            )}
-          </button>
-        }
-      >
-        <AnimatePresence initial={false}>
-          {showOptions && (
-            <motion.div
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              className="overflow-hidden border-t border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC]/60 dark:bg-[#0E1628]/80"
-            >
-              <div className="p-4 sm:p-6">
-                <Surface variant="flat" padding="sm">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <SelectField
-                      label="Length"
-                      value={options.length}
-                      onChange={(e) => setOptions({ ...options, length: e.target.value })}
-                    >
-                      <option value="25%">Short (25%)</option>
-                      <option value="50%">Medium (50%)</option>
-                      <option value="75%">Detailed (75%)</option>
-                    </SelectField>
+          </div>
 
-                    <SelectField
-                      label="Format"
-                      value={options.format}
-                      onChange={(e) => setOptions({ ...options, format: e.target.value })}
-                    >
-                      <option value="Paragraph">Paragraph</option>
-                      <option value="Bullet points">Bullet Points</option>
-                    </SelectField>
+          {/* Segmented Source Tabs */}
+          <div className="flex gap-[6px] p-[4px] rounded-[11px] bg-[#F4F6FA] dark:bg-[#0E1628]">
+            {(
+              [
+                { id: 'upload', label: 'Upload file' },
+                { id: 'text', label: 'Paste text' },
+                { id: 'url', label: 'Web link' },
+              ] as const
+            ).map((tab) => {
+              const active = sourceTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSourceTab(tab.id)}
+                  className={cn(
+                    'flex-1 py-[8px] px-[6px] rounded-[8px] text-[10px] font-bold transition-all',
+                    active
+                      ? 'bg-white dark:bg-[#162038] text-[#315FE8] dark:text-blue-300 shadow-[0_2px_7px_rgba(30,45,74,0.07)]'
+                      : 'text-[#7A8599] dark:text-slate-400 hover:text-[#172033] dark:hover:text-slate-200'
+                  )}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
 
-                    <SelectField
-                      label="AI Mode"
-                      value={options.mode}
-                      onChange={(e) => setOptions({ ...options, mode: e.target.value })}
-                    >
-                      <option value="Simple explanation">Simple Explanation</option>
-                      <option value="Study notes">Study Notes</option>
-                      <option value="Key points only">Key Points Only</option>
-                      <option value="Exam revision mode">Exam Revision</option>
-                    </SelectField>
-
-                    <SelectField
-                      label="Language"
-                      value={options.language}
-                      onChange={(e) => setOptions({ ...options, language: e.target.value })}
-                    >
-                      <option value="English">English</option>
-                      <option value="Hindi">Hindi</option>
-                      <option value="Bengali">Bengali</option>
-                      <option value="Spanish">Spanish</option>
-                      <option value="French">French</option>
-                    </SelectField>
+          {/* Source Tab Body */}
+          {sourceTab === 'upload' && (
+            <div className="space-y-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,.pdf,.txt,.md"
+                onChange={handleFileChange}
+                className="sr-only"
+                aria-label="Upload textbook page, PDF, or text file"
+              />
+              {uploadKind === 'none' ? (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full min-h-[135px] flex flex-col items-center justify-center text-center p-[18px] rounded-[14px] border-[1.5px] border-dashed border-[#CBD5E6] dark:border-[#2E4068] bg-[#FBFCFF] dark:bg-[#0E1628] hover:border-[#829CE9] dark:hover:border-[#3B82F6] hover:bg-[#F8FAFF] dark:hover:bg-[#16233F] transition-colors"
+                >
+                  <div className="w-[38px] h-[38px] rounded-[12px] bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-400 grid place-items-center mb-[8px]">
+                    <Upload className="w-[19px] h-[19px]" />
                   </div>
-                </Surface>
-              </div>
-            </motion.div>
+                  <b className="text-[11px] font-bold text-[#172033] dark:text-slate-100">
+                    Drop a file here or browse
+                  </b>
+                  <span className="text-[9px] text-[#748097] dark:text-slate-400 mt-0.5">
+                    Upload a textbook page, PDF (up to 2.2 MB) or image
+                  </span>
+                </button>
+              ) : (
+                <div className="rounded-[14px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] p-3.5 space-y-3">
+                  {uploadKind === 'image' && imageUrl && (
+                    <img
+                      src={imageUrl}
+                      alt="Uploaded textbook preview"
+                      className="w-full max-h-[200px] object-contain rounded-[10px] bg-white dark:bg-[#131C31]"
+                    />
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-8 h-8 rounded-[9px] bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-400 flex items-center justify-center shrink-0">
+                        <FileText className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
+                          {uploadName}
+                        </p>
+                        <p className="text-[9px] text-[#748097] dark:text-slate-400">
+                          {uploadKind === 'pdf'
+                            ? 'PDF document attached'
+                            : uploadKind === 'image'
+                              ? 'Image ready for analysis'
+                              : `${fileTextContent.length.toLocaleString()} characters loaded`}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-2.5 py-1.5 rounded-[8px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[10px] font-bold text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB]"
+                      >
+                        Replace
+                      </button>
+                      <button
+                        type="button"
+                        onClick={clearUploadedFile}
+                        aria-label="Remove file"
+                        className="p-1.5 rounded-[8px] border border-[#F3CCD0] dark:border-rose-500/35 bg-[#FFF0F2] dark:bg-rose-500/15 text-[#C94D5B] dark:text-rose-300"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={fileContextNote}
+                    onChange={(e) => setFileContextNote(e.target.value)}
+                    placeholder="Optional focus (e.g., summarize formulas & definitions only)..."
+                    className="w-full px-3 py-2 rounded-[9px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[11px] text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] outline-none focus:border-[#315FE8]"
+                  />
+                </div>
+              )}
+            </div>
           )}
-        </AnimatePresence>
-      </SourceWorkspace>
+
+          {sourceTab === 'text' && (
+            <div className="grid gap-[6px]">
+              <label
+                htmlFor="summary-source-text"
+                className="text-[10px] font-bold text-[#566177] dark:text-slate-300"
+              >
+                Paste the content
+              </label>
+              <textarea
+                id="summary-source-text"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Paste a paragraph, textbook section or your class notes..."
+                className="w-full min-h-[135px] px-[11px] py-[10px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#0E1628] text-[11px] leading-[1.6] text-[#172033] dark:text-slate-100 placeholder:text-[#9AA4B5] resize-y outline-none focus:border-[#315FE8]"
+              />
+            </div>
+          )}
+
+          {sourceTab === 'url' && (
+            <div className="space-y-2 py-1">
+              <label
+                htmlFor="summary-source-url"
+                className="block text-[10px] font-bold text-[#566177] dark:text-slate-300"
+              >
+                Page URL
+              </label>
+              <div className="relative">
+                <LinkIcon className="w-4 h-4 text-[#748097] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="summary-source-url"
+                  type="url"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://example.com/lesson"
+                  className="w-full h-[38px] pl-9 pr-3 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#0E1628] text-[11px] text-[#172033] dark:text-slate-100 placeholder:text-[#9AA4B5] outline-none focus:border-[#315FE8]"
+                />
+              </div>
+              {urlValidationError && (
+                <p className="text-[10px] text-[#C94D5B] dark:text-rose-400">{urlValidationError}</p>
+              )}
+            </div>
+          )}
+
+          {/* Generation Settings matching .field-row */}
+          <div className="grid grid-cols-2 gap-[7px] sm:gap-[10px]">
+            <div className="grid gap-[6px]">
+              <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
+                Subject
+              </label>
+              <select
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+              >
+                <option value="Mathematics">Mathematics</option>
+                <option value="Physical Science">Physical Science</option>
+                <option value="Life Science">Life Science</option>
+                <option value="History">History</option>
+                <option value="Geography">Geography</option>
+                <option value="Bengali">Bengali</option>
+                <option value="English">English</option>
+                <option value="General">General</option>
+              </select>
+            </div>
+
+            <div className="grid gap-[6px]">
+              <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
+                Output language
+              </label>
+              <select
+                value={options.language}
+                onChange={(e) => setOptions({ ...options, language: e.target.value })}
+                className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+              >
+                <option value="Bengali">Bengali</option>
+                <option value="English">English</option>
+                <option value="Hindi">Hindi</option>
+                <option value="Same as source">Same as source</option>
+              </select>
+            </div>
+
+            <div className="grid gap-[6px]">
+              <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
+                Summary style
+              </label>
+              <select
+                value={options.mode}
+                onChange={(e) => setOptions({ ...options, mode: e.target.value })}
+                className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+              >
+                <option value="Study notes">Exam-ready notes</option>
+                <option value="Simple explanation">Detailed explanation</option>
+                <option value="Exam revision mode">Quick revision</option>
+                <option value="Key points only">Key points only</option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-[6px]">
+              <div className="grid gap-[6px]">
+                <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
+                  Length
+                </label>
+                <select
+                  value={options.length}
+                  onChange={(e) => setOptions({ ...options, length: e.target.value })}
+                  className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[8px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+                >
+                  <option value="25%">Short</option>
+                  <option value="50%">Medium</option>
+                  <option value="75%">Long</option>
+                </select>
+              </div>
+              <div className="grid gap-[6px]">
+                <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
+                  Format
+                </label>
+                <select
+                  value={options.format}
+                  onChange={(e) => setOptions({ ...options, format: e.target.value })}
+                  className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[8px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+                >
+                  <option value="Paragraph">Paragraph</option>
+                  <option value="Bullet points">Bullets</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {errorMessage && (
+            <ErrorBanner
+              message={errorMessage}
+              canRetry={Boolean(hasActiveInput && isOnline)}
+              isRetrying={isProcessing}
+              onRetry={handleSummarize}
+            />
+          )}
+
+          <PrimaryButton
+            variant="brand"
+            fullWidth
+            onClick={handleSummarize}
+            disabled={!hasActiveInput || !isOnline || isProcessing}
+            loading={isProcessing}
+            loadingText="Generating summary..."
+            leftIcon={!isOnline ? <WifiOff className="w-4 h-4" /> : undefined}
+            rightIcon={!isProcessing && isOnline ? <ArrowRight className="w-3.5 h-3.5" /> : undefined}
+            className="!min-h-[38px] !rounded-[10px] !text-[11px] !font-bold !bg-[#315FE8] hover:!bg-[#2448C7] shadow-[0_5px_13px_rgba(49,95,232,0.22)]"
+          >
+            {!isOnline ? 'Offline — connect to summarize' : 'Generate study summary'}
+          </PrimaryButton>
+          <p className="text-[10px] text-[#748097] dark:text-slate-400 text-center">
+            Your source is saved automatically to My Notes after generation.
+          </p>
+        </div>
+
+        {/* Right: Preview Workspace matching .summary-preview */}
+        <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] overflow-hidden shadow-[0_4px_18px_rgba(25,41,74,0.045)] flex flex-col">
+          <div className="px-[17px] py-[16px] bg-[linear-gradient(120deg,#eff3ff,#f9faff)] dark:from-[#17233F] dark:to-[#131C31] border-b border-[#E7EBF3] dark:border-[#24324D]">
+            <small className="block text-[9px] text-[#315FE8] dark:text-blue-400 font-extrabold uppercase tracking-[1px]">
+              Preview workspace
+            </small>
+            <h3 className="font-display text-[17px] font-extrabold text-[#172033] dark:text-white tracking-[-0.5px] mt-[5px] mb-[3px]">
+              {generatedNote ? generatedNote.title : 'Your summary will appear here'}
+            </h3>
+            <span className="text-[10px] text-[#748097] dark:text-slate-400">
+              {generatedNote
+                ? `${generatedNote.originDetail || 'Study Summary'} · Saved to My Notes`
+                : 'Choose a source to get started'}
+            </span>
+          </div>
+
+          <div className="p-[17px] flex-1 flex flex-col">
+            {isProcessing ? (
+              <div className="my-auto py-8">
+                <LoadingState
+                  title="Reading your source material..."
+                  description="Extracting core concepts, definitions, and exam-ready structure."
+                  className="border-0 shadow-none p-0 bg-transparent dark:bg-transparent"
+                />
+              </div>
+            ) : generatedNote ? (
+              <div className="flex-1 flex flex-col space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#EDF0F5] dark:border-[#24324D]">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-[#187B62] dark:text-emerald-400">
+                    <Check className="w-3.5 h-3.5" />
+                    Saved to library
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 print:hidden">
+                    <SecondaryButton
+                      onClick={downloadPDF}
+                      leftIcon={<Download className="w-3.5 h-3.5" />}
+                      className="!min-h-[32px] !px-2.5 !py-1 !text-[10px] !rounded-[9px]"
+                    >
+                      PDF
+                    </SecondaryButton>
+                    <SecondaryButton
+                      onClick={handleCreateFlashcards}
+                      disabled={isMakingFlashcards}
+                      leftIcon={<Layers className="w-3.5 h-3.5" />}
+                      className="!min-h-[32px] !px-2.5 !py-1 !text-[10px] !rounded-[9px]"
+                    >
+                      {isMakingFlashcards ? 'Creating...' : 'Flashcards'}
+                    </SecondaryButton>
+                    {onOpenNote && (
+                      <SecondaryButton
+                        active
+                        onClick={() => onOpenNote(generatedNote.id)}
+                        rightIcon={<ExternalLink className="w-3.5 h-3.5" />}
+                        className="!min-h-[32px] !px-2.5 !py-1 !text-[10px] !rounded-[9px]"
+                      >
+                        Open Note
+                      </SecondaryButton>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  ref={previewContentRef}
+                  className="prose prose-sm prose-blue dark:prose-invert max-w-none text-[#172033] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#172033] dark:prose-headings:text-white max-h-[480px] overflow-y-auto pr-1"
+                >
+                  <MathContent>{generatedNote.summary}</MathContent>
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col justify-between gap-4">
+                <div className="text-center py-[34px] px-[12px] text-[#9AA4B4] dark:text-slate-400">
+                  <div className="text-[28px] leading-none mb-[10px]">▤</div>
+                  <b className="block text-[11px] font-bold text-[#68758B] dark:text-slate-200">
+                    Ready when you are
+                  </b>
+                  <span className="text-[9px] block mt-1">
+                    A clean, organised preview will appear in this space.
+                  </span>
+                </div>
+
+                <div className="rounded-[10px] bg-[#F0F8F6] dark:bg-emerald-950/30 text-[#367C68] dark:text-emerald-300 p-[11px] text-[9px] leading-relaxed">
+                  Tip: Use a clear textbook photo with the full paragraph visible for better results.
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

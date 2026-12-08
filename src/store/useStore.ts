@@ -272,7 +272,7 @@ interface AppState {
   }) => void;
   resumeChatSession: (noteId: string) => boolean;
   addNote: (note: Note) => void;
-  updateNote: (id: string, summary: string) => void;
+  updateNote: (id: string, summary: string, title?: string) => void;
   deleteNote: (id: string) => void;
   restoreNote: (note: Note, index?: number) => void;
   clearLibrary: () => void;
@@ -300,7 +300,7 @@ export const useStore = create<AppState>()(
       activeFlashcardSetId: null,
       activeQuizSetId: null,
       studyActivity: DEFAULT_STUDY_ACTIVITY,
-      theme: 'dark',
+      theme: 'light',
       toasts: [],
       setTheme: (theme) => set({ theme }),
       setActiveFlashcardSetId: (id) => set({ activeFlashcardSetId: id }),
@@ -395,9 +395,13 @@ export const useStore = create<AppState>()(
           }
           return { notes: [normalized, ...state.notes] };
         }),
-      updateNote: (id, summary) =>
+      updateNote: (id, summary, title) =>
         set((state) => ({
-          notes: state.notes.map((n) => (n.id === id ? { ...n, summary } : n)),
+          notes: state.notes.map((n) =>
+            n.id === id
+              ? { ...n, summary, ...(title !== undefined ? { title } : {}) }
+              : n
+          ),
         })),
       deleteNote: (id) =>
         set((state) => ({
@@ -694,7 +698,7 @@ export const useStore = create<AppState>()(
         const safeTheme: ThemeMode =
           persisted.theme === 'dark' || persisted.theme === 'system' || persisted.theme === 'light'
             ? persisted.theme
-            : 'dark';
+            : 'light';
         return {
           ...currentState,
           ...persisted,

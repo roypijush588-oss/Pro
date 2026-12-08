@@ -5,7 +5,7 @@ import {
   Image as ImageIcon,
   Mic,
   Square,
-  Send,
+  ArrowUp,
   Volume2,
   VolumeX,
   Loader2,
@@ -24,6 +24,7 @@ import {
   Lightbulb,
   Layers,
   GraduationCap,
+  Plus,
 } from 'lucide-react';
 import { MathContent } from './MathContent';
 import {
@@ -48,6 +49,8 @@ import {
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useStore, type StudyChatMessage } from '../store/useStore';
 import { RoadmapProgress } from './RoadmapProgress';
+import { PageHeader } from './ui/Typography';
+import { SecondaryButton } from './ui/Button';
 
 interface StudyToolOption {
   id: StudyToolMode;
@@ -62,7 +65,7 @@ const STUDY_TOOL_OPTIONS: StudyToolOption[] = [
     id: 'roadmap',
     label: 'Guided Roadmap',
     shortLabel: 'Roadmap',
-    description: 'Step-by-step milestones & check-ins',
+    description: 'Teach -> Ask -> Evaluate -> Continue',
     placeholder: 'Topic to learn step by step...',
   },
   {
@@ -86,6 +89,16 @@ const STUDY_TOOL_OPTIONS: StudyToolOption[] = [
     description: 'Clear breakdown, tables & examples',
     placeholder: 'Concept to explain...',
   },
+];
+
+const STUDY_SUBJECTS = [
+  'Mathematics',
+  'Physical Science',
+  'Life Science',
+  'History',
+  'Geography',
+  'Bengali',
+  'English',
 ];
 
 function renderToolIcon(tool: StudyToolMode, className = 'w-4 h-4') {
@@ -115,10 +128,23 @@ const MAX_TEXT_FILE_CHARS = 25_000;
 const MAX_CONTEXT_TURNS = 12;
 const MAX_INLINE_BINARY_IN_CONTEXT = 2;
 
-const STARTER_PROMPTS = [
-  'Teach me Quadratic Equations step by step',
-  'Quiz me with 3 practice questions',
-  'Help me understand a photo of my notes',
+const QUICK_SIDEBAR_PROMPTS = [
+  {
+    label: 'Teach me from the basics',
+    prompt: 'Teach me this topic step by step from the basics using Teach -> Ask -> Evaluate.',
+  },
+  {
+    label: 'Explain with an example',
+    prompt: 'Explain this concept with one clear Class 10 solved example.',
+  },
+  {
+    label: 'Give me an exam-level question',
+    prompt: 'Give me one WBBSE Madhyamik exam-level question to test me.',
+  },
+  {
+    label: 'Check my understanding',
+    prompt: 'Ask me one question to check my understanding before we move ahead.',
+  },
 ];
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -208,7 +234,7 @@ function RetrievedVisualCard({
           })
         }
         aria-label={`Zoom diagram: ${captionText}`}
-        className="block w-full rounded-2xl border border-[#E5E7EB] dark:border-slate-700 bg-white overflow-hidden shadow-xs hover:border-[#2563EB]/45 transition-colors text-left"
+        className="block w-full rounded-[14px] border border-[#E7EBF3] dark:border-slate-700 bg-white overflow-hidden shadow-xs hover:border-[#315FE8]/45 transition-colors text-left"
       >
         <img
           src={image.url}
@@ -221,7 +247,7 @@ function RetrievedVisualCard({
           }`}
         />
       </button>
-      <figcaption className="px-1 text-xs italic text-[#64748B] dark:text-slate-400 leading-snug">
+      <figcaption className="px-1 text-xs italic text-[#748097] dark:text-slate-400 leading-snug">
         {captionText}
         {image.attribution && (
           <>
@@ -231,7 +257,7 @@ function RetrievedVisualCard({
                 href={image.sourceUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="underline decoration-[#CBD5E1] hover:text-[#2563EB] transition-colors"
+                className="underline decoration-[#CBD5E1] hover:text-[#315FE8] transition-colors"
               >
                 Source: {image.attribution}
               </a>
@@ -305,7 +331,7 @@ function StudyReplyWithVisuals({
   if (safeImages.length === 0) {
     const cleanText = text.replace(/\n*\[\[VISUAL_IMAGE(?:_\d+)?\]\]\n*/g, '\n\n').trim();
     return (
-      <div className="prose prose-blue dark:prose-invert prose-sm sm:prose-base max-w-none text-sm sm:text-[15px] leading-relaxed text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] dark:prose-headings:text-slate-100 break-words">
+      <div className="prose prose-blue dark:prose-invert prose-sm max-w-none text-[13px] sm:text-sm leading-relaxed text-[#38465F] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#172033] dark:prose-headings:text-slate-100 break-words">
         <MathContent>{cleanText}</MathContent>
       </div>
     );
@@ -321,7 +347,7 @@ function StudyReplyWithVisuals({
     const afterVisual = hasCleanSplit ? text.slice(firstBreak + 2).trim() : text.trim();
 
     return (
-      <div className="prose prose-blue dark:prose-invert prose-sm sm:prose-base max-w-none text-sm sm:text-[15px] leading-relaxed text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] dark:prose-headings:text-slate-100 break-words">
+      <div className="prose prose-blue dark:prose-invert prose-sm max-w-none text-[13px] sm:text-sm leading-relaxed text-[#38465F] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#172033] dark:prose-headings:text-slate-100 break-words">
         {beforeVisual && <MathContent>{beforeVisual}</MathContent>}
         <RetrievedVisualGroup images={safeImages} onZoom={onZoom} />
         {afterVisual && <MathContent>{afterVisual}</MathContent>}
@@ -380,7 +406,7 @@ function StudyReplyWithVisuals({
   }
 
   return (
-    <div className="prose prose-blue dark:prose-invert prose-sm sm:prose-base max-w-none text-sm sm:text-[15px] leading-relaxed text-[#1F2937] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#111827] dark:prose-headings:text-slate-100 break-words">
+    <div className="prose prose-blue dark:prose-invert prose-sm max-w-none text-[13px] sm:text-sm leading-relaxed text-[#38465F] dark:text-slate-200 prose-headings:font-display prose-headings:text-[#172033] dark:prose-headings:text-slate-100 break-words">
       {segments.map((seg) =>
         seg.kind === 'text' ? (
           <MathContent key={seg.key}>{seg.content}</MathContent>
@@ -409,6 +435,9 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const addToast = useStore((state) => state.addToast);
   const isOnline = useOnlineStatus();
 
+  const [subject, setSubject] = useState('Mathematics');
+  const [chapterTopic, setChapterTopic] = useState('');
+
   const [inputText, setInputText] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<StudyChatAttachment[]>([]);
   const [isSending, setIsSending] = useState(false);
@@ -424,7 +453,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const [selectedTool, setSelectedTool] = useState<StudyToolMode>('auto');
   const [isToolMenuOpen, setIsToolMenuOpen] = useState(false);
 
-  // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -434,7 +462,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const recordingTimerRef = useRef<number | null>(null);
   const discardRecordingRef = useRef(false);
 
-  // Voice playback (human-like Gemini TTS) state
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [generatingAudioId, setGeneratingAudioId] = useState<string | null>(null);
@@ -447,6 +474,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const toolMenuRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const autoSpeakRef = useRef(autoSpeak);
   const lastPersistedSignatureRef = useRef<string>('');
@@ -483,9 +511,15 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   }, [activeChatSessionId]);
 
   useEffect(() => {
+    if (messages.length === 0 && !isSending) {
+      isInitialScrollRef.current = false;
+      return;
+    }
+    const el = chatScrollRef.current;
+    if (!el) return;
     const behavior: ScrollBehavior = isInitialScrollRef.current ? 'auto' : 'smooth';
     isInitialScrollRef.current = false;
-    messagesEndRef.current?.scrollIntoView({ behavior });
+    el.scrollTo({ top: el.scrollHeight, behavior });
   }, [messages, isSending]);
 
   useEffect(() => {
@@ -732,7 +766,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     const recent = allMessages.slice(-MAX_CONTEXT_TURNS);
     let binaryIncluded = 0;
 
-    // Include binary attachments starting from the newest turns up to MAX_INLINE_BINARY_IN_CONTEXT
     const reversedTurns: StudyChatTurn[] = [];
     for (let i = recent.length - 1; i >= 0; i--) {
       const msg = recent[i];
@@ -759,51 +792,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     }
 
     return reversedTurns.reverse();
-  };
-
-  const sendMessage = async (
-    overrideText?: string,
-    overrideAttachments?: StudyChatAttachment[],
-    clearComposer = true
-  ) => {
-    const textToSend = (overrideText ?? inputText).trim();
-    const attachmentsToSend = overrideAttachments ?? pendingAttachments;
-    if (!textToSend && attachmentsToSend.length === 0) return;
-    if (isSending) return;
-
-    if (!isOnline) {
-      setErrorMessage("You're offline. Connect to the internet to chat with your study tutor.");
-      return;
-    }
-
-    setErrorMessage(null);
-    setCanRetryLastTurn(false);
-    setSavedToLibrary(false);
-
-    const nowTs = Date.now();
-    if (!activeChatSessionId) {
-      setActiveChatSessionId(`chat-${nowTs}`);
-    }
-
-    const userMsg: StudyChatMessage = {
-      id: `u-${nowTs}`,
-      role: 'user',
-      text: textToSend,
-      attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
-      createdAt: nowTs,
-      roadmapBefore: roadmap,
-      toolMode: selectedTool,
-    };
-
-    const updatedHistory = [...messages, userMsg];
-    setMessages(updatedHistory);
-    setIsToolMenuOpen(false);
-    if (clearComposer) {
-      setInputText('');
-      setPendingAttachments([]);
-    }
-
-    await runTutorTurn(updatedHistory, roadmap, selectedTool);
   };
 
   const runTutorTurn = async (
@@ -848,6 +836,53 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     } finally {
       setIsSending(false);
     }
+  };
+
+  const sendMessage = async (
+    overrideText?: string,
+    overrideAttachments?: StudyChatAttachment[],
+    clearComposer = true,
+    toolOverride?: StudyToolMode
+  ) => {
+    const textToSend = (overrideText ?? inputText).trim();
+    const attachmentsToSend = overrideAttachments ?? pendingAttachments;
+    if (!textToSend && attachmentsToSend.length === 0) return;
+    if (isSending) return;
+
+    if (!isOnline) {
+      setErrorMessage("You're offline. Connect to the internet to chat with your study tutor.");
+      return;
+    }
+
+    setErrorMessage(null);
+    setCanRetryLastTurn(false);
+    setSavedToLibrary(false);
+
+    const nowTs = Date.now();
+    if (!activeChatSessionId) {
+      setActiveChatSessionId(`chat-${nowTs}`);
+    }
+
+    const activeTool = toolOverride ?? selectedTool;
+    const userMsg: StudyChatMessage = {
+      id: `u-${nowTs}`,
+      role: 'user',
+      text: textToSend,
+      attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+      createdAt: nowTs,
+      roadmapBefore: roadmap,
+      toolMode: activeTool,
+    };
+
+    const updatedHistory = [...messages, userMsg];
+    setMessages(updatedHistory);
+    setIsToolMenuOpen(false);
+    if (clearComposer) {
+      setInputText('');
+      setPendingAttachments([]);
+    }
+
+    await runTutorTurn(updatedHistory, roadmap, activeTool);
   };
 
   const handleRetryLastTurn = () => {
@@ -999,7 +1034,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
       recordingTimerRef.current = window.setInterval(() => {
         setRecordingSeconds((prev) => {
           if (prev >= 119) {
-            // Cap single voice message at 2 minutes so payload stays fast & bounded
             recorder.stop();
             return prev;
           }
@@ -1077,7 +1111,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
 
   const deriveChatTopicTitle = (fallback: string) => {
     const firstUser = messages.find((m) => m.role === 'user' && m.text.trim())?.text.trim();
-    const candidate = roadmap?.topic || firstUser || fallback;
+    const candidate = roadmap?.topic || chapterTopic.trim() || firstUser || fallback;
     return candidate.length > 48 ? `${candidate.slice(0, 48).trimEnd()}...` : candidate;
   };
 
@@ -1159,719 +1193,862 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     }
   };
 
-  const lastModelMsgId = [...messages].reverse().find((m) => m.role === 'model')?.id;
+  const handleStartGuidedTopic = () => {
+    const topicText = chapterTopic.trim();
+    const prompt = topicText
+      ? `Teach me ${subject}: "${topicText}" step by step using Teach -> Ask -> Evaluate -> Explain -> Continue.`
+      : `Let's start a guided Class 10 ${subject} study session. Suggest a key chapter and teach step 1, then ask a check question.`;
+    setSelectedTool('roadmap');
+    void sendMessage(prompt, [], false, 'roadmap');
+  };
 
+  const lastModelMsgId = [...messages].reverse().find((m) => m.role === 'model')?.id;
   const totalSteps = roadmap?.steps.length ?? 0;
   const completedSteps = roadmap?.steps.filter((s) => s.status === 'completed').length ?? 0;
   const isRoadmapFinished = totalSteps > 0 && completedSteps === totalSteps;
 
   return (
-    <div className="h-full flex flex-col max-w-4xl mx-auto px-3 sm:px-6 md:px-8 pt-2 sm:pt-4 pb-4 md:pb-3 gap-2.5">
-      {/* Visual Learning Roadmap Progress Indicator */}
-      {roadmap && totalSteps > 0 && (
-        <RoadmapProgress
-          roadmap={roadmap}
-          isExpanded={isRoadmapExpanded}
-          disabled={isSending || isTranscribing}
-          onToggleExpand={() => setIsRoadmapExpanded((prev) => !prev)}
-          onSelectStep={handleSelectRoadmapStep}
-          onClose={() => {
-            setRoadmap(null);
-            setIsRoadmapExpanded(false);
-          }}
-        />
-      )}
+    <div className="max-w-[1480px] mx-auto px-3.5 sm:px-6 md:px-8 py-4 sm:py-6 space-y-4">
+      <PageHeader
+        eyebrow="Learn through conversation"
+        title="AI Study"
+        description="A guided learning workspace. Teach → Ask → Evaluate → Explain → Continue."
+        actions={
+          <>
+            <SecondaryButton
+              onClick={handleNewChat}
+              leftIcon={<Plus className="w-3.5 h-3.5" />}
+              className="!min-h-[36px] !rounded-[10px] !px-3.5 !text-xs !font-bold"
+            >
+              New session
+            </SecondaryButton>
+            <span className="hidden sm:inline-flex items-center rounded-full px-3 py-1.5 text-[10px] font-extrabold bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-300">
+              Tutor workspace
+            </span>
+          </>
+        }
+      />
 
-      {/* Scrollable Chat Thread */}
-      <div className="flex-1 min-h-0 overflow-y-auto space-y-3.5 pr-0.5">
-        {messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
-            <div className="max-w-md w-full space-y-5">
-              <div className="space-y-1.5">
-                <h2 className="font-display text-lg sm:text-xl font-bold text-[#111827] dark:text-white">
-                  What are we studying today?
-                </h2>
-                <p className="text-sm text-[#64748B] dark:text-slate-400">
-                  Send a photo of your textbook, notes, or PDF, type a question, or tap the mic to talk.
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                {STARTER_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => {
-                      if (prompt.includes('photo')) {
-                        imageInputRef.current?.click();
-                      } else {
-                        setInputText(prompt);
-                        textareaRef.current?.focus();
-                      }
-                    }}
-                    className="w-full text-left px-4 py-3 rounded-xl bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] text-sm text-[#1F2937] dark:text-slate-200 hover:border-[#2563EB]/50 dark:hover:border-[#3B82F6]/60 hover:bg-[#F8FAFC] dark:hover:bg-[#18233E] transition-colors"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_260px] gap-[15px] items-start">
+        {/* Left: Interactive Tutor Workspace */}
+        <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] shadow-[0_4px_18px_rgba(25,41,74,0.045)] overflow-hidden flex flex-col h-[calc(100vh-235px)] min-h-[450px] max-h-[720px]">
+          {/* Tutor Header */}
+          <div className="px-[17px] py-[14px] border-b border-[#E7EBF3] dark:border-[#24324D] flex items-center gap-[10px] shrink-0 bg-white dark:bg-[#131C31]">
+            <div className="w-[35px] h-[35px] rounded-[11px] bg-[#111B32] dark:bg-[#315FE8] text-white flex items-center justify-center font-display font-extrabold text-[11px] shrink-0">
+              AI
             </div>
+            <div className="min-w-0 flex-1">
+              <b className="block text-xs font-extrabold text-[#172033] dark:text-white truncate">
+                Pro Learning Assistant
+              </b>
+              <small className="block text-[10px] font-semibold text-[#187B62] dark:text-emerald-400">
+                {isSending
+                  ? '● Preparing step-by-step explanation...'
+                  : '● Ready for a new lesson'}
+              </small>
+            </div>
+            <span className="inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-extrabold bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-300 shrink-0">
+              Class 10 · {subject}
+            </span>
           </div>
-        ) : (
-          messages.map((msg, msgIndex) => {
-            const isUser = msg.role === 'user';
-            const isThisGenerating = generatingAudioId === msg.id;
-            const isThisSpeaking = speakingMessageId === msg.id;
-            const isEditingThis = isUser && editingMessageId === msg.id;
 
-            return (
-              <div
-                key={msg.id}
-                className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
-              >
-                <div
-                  className={
-                    isUser
-                      ? isEditingThis
-                        ? 'w-full max-w-[94%] sm:max-w-[82%] space-y-2'
-                        : 'max-w-[88%] sm:max-w-[78%] space-y-1.5'
-                      : 'w-full'
-                  }
-                >
-                  {isUser ? (
-                    isEditingThis ? (
-                      <div className="bg-white dark:bg-[#131C31] border border-[#2563EB] dark:border-[#3B82F6] rounded-2xl p-3 shadow-xs space-y-2.5">
-                        {msg.attachments && msg.attachments.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {msg.attachments.map((att, idx) => (
-                              <span
-                                key={idx}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EFF6FF] dark:bg-blue-500/15 text-[#1D4ED8] dark:text-blue-300 text-xs font-medium"
-                              >
-                                {att.kind === 'image' ? (
-                                  <ImageIcon className="w-3 h-3 shrink-0" />
-                                ) : (
-                                  <FileText className="w-3 h-3 shrink-0" />
-                                )}
-                                <span className="truncate max-w-[140px]">
-                                  {att.name || att.kind}
-                                </span>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        <textarea
-                          ref={editTextareaRef}
-                          rows={3}
-                          value={editingText}
-                          onChange={(e) => setEditingText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              cancelEditingMessage();
-                            } else if (e.key === 'Enter' && !e.shiftKey) {
-                              e.preventDefault();
-                              void saveEditedMessage(msgIndex);
-                            }
-                          }}
-                          aria-label="Edit your command"
-                          className="w-full min-h-[72px] max-h-48 rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-[#F8FAFC] dark:bg-[#0E1628] px-3 py-2 text-sm sm:text-[15px] text-[#111827] dark:text-slate-100 outline-none focus:border-[#2563EB] dark:focus:border-[#3B82F6] resize-y"
-                        />
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={cancelEditingMessage}
-                            className="px-3 py-1.5 rounded-lg text-xs font-medium text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1C2946] transition-colors"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={
-                              isSending ||
-                              isTranscribing ||
-                              (!editingText.trim() && !(msg.attachments && msg.attachments.length > 0))
-                            }
-                            onClick={() => void saveEditedMessage(msgIndex)}
-                            className="px-3.5 py-1.5 rounded-lg bg-[#2563EB] text-white text-xs font-semibold hover:bg-[#1D4ED8] disabled:opacity-45 transition-colors"
-                          >
-                            Save & Send
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="group/msg relative">
-                        <div className="bg-[#2563EB] text-white rounded-2xl rounded-tr-sm px-4 py-3 shadow-xs space-y-2.5">
-                          {msg.attachments && msg.attachments.length > 0 && (
-                            <div className="flex flex-wrap gap-2">
-                              {msg.attachments.map((att, idx) =>
-                                att.kind === 'image' && att.dataUrl ? (
-                                  <button
+          {/* Visual Learning Roadmap Progress Strip */}
+          {roadmap && totalSteps > 0 && (
+            <div className="px-4 pt-2 bg-[#FAFBFD] dark:bg-[#0E1628] shrink-0">
+              <RoadmapProgress
+                roadmap={roadmap}
+                isExpanded={isRoadmapExpanded}
+                disabled={isSending || isTranscribing}
+                onToggleExpand={() => setIsRoadmapExpanded((prev) => !prev)}
+                onSelectStep={handleSelectRoadmapStep}
+                onClose={() => {
+                  setRoadmap(null);
+                  setIsRoadmapExpanded(false);
+                }}
+              />
+            </div>
+          )}
+
+          {/* Scrollable Chat Thread */}
+          <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto p-[14px] sm:p-[18px] bg-[#FCFDFF] dark:bg-[#0D1425] space-y-[14px]">
+            {messages.length === 0 ? (
+              <div className="space-y-[14px]">
+                <div className="flex items-start gap-[9px] max-w-[94%] sm:max-w-[87%]">
+                  <div className="w-[25px] h-[25px] rounded-[8px] bg-[#E8EDFF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-300 flex items-center justify-center text-[8px] font-extrabold shrink-0">
+                    AI
+                  </div>
+                  <div className="px-[13px] py-[11px] rounded-[3px_13px_13px_13px] border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[12px] sm:text-[13px] text-[#526078] dark:text-slate-200 leading-[1.65]">
+                    Hello! Let&apos;s learn one concept at a time. Choose a topic or tell me what you&apos;re studying today.
+                    <br />
+                    <br />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubject('Mathematics');
+                        setChapterTopic('Trigonometric ratios');
+                        setInputText('Teach me Trigonometric ratios step by step.');
+                        textareaRef.current?.focus();
+                      }}
+                      className="text-left font-bold text-[#172033] dark:text-white hover:text-[#315FE8] dark:hover:text-blue-300 transition-colors"
+                    >
+                      <strong className="text-[#172033] dark:text-white">Suggested topic:</strong> Trigonometric ratios
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-[9px] max-w-[94%] sm:max-w-[87%]">
+                  <div className="w-[25px] h-[25px] rounded-[8px] bg-[#E8EDFF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-300 flex items-center justify-center text-[8px] font-extrabold shrink-0">
+                    AI
+                  </div>
+                  <div className="px-[13px] py-[11px] rounded-[3px_13px_13px_13px] border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[12px] sm:text-[13px] text-[#526078] dark:text-slate-200 leading-[1.65]">
+                    We can follow this learning flow:
+                    <br />
+                    <strong className="text-[#172033] dark:text-white">1.</strong> Understand the concept
+                    <br />
+                    <strong className="text-[#172033] dark:text-white">2.</strong> See an example
+                    <br />
+                    <strong className="text-[#172033] dark:text-white">3.</strong> Try a question yourself
+                  </div>
+                </div>
+              </div>
+            ) : (
+              messages.map((msg, msgIndex) => {
+                const isUser = msg.role === 'user';
+                const isThisGenerating = generatingAudioId === msg.id;
+                const isThisSpeaking = speakingMessageId === msg.id;
+                const isEditingThis = isUser && editingMessageId === msg.id;
+
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div
+                      className={
+                        isUser
+                          ? isEditingThis
+                            ? 'w-full max-w-[94%] sm:max-w-[82%] space-y-2'
+                            : 'max-w-[88%] sm:max-w-[80%] space-y-1.5'
+                          : 'w-full max-w-[96%]'
+                      }
+                    >
+                      {isUser ? (
+                        isEditingThis ? (
+                          <div className="bg-white dark:bg-[#131C31] border border-[#315FE8] rounded-[14px] p-3 shadow-xs space-y-2.5">
+                            {msg.attachments && msg.attachments.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {msg.attachments.map((att, idx) => (
+                                  <span
                                     key={idx}
-                                    type="button"
-                                    onClick={() =>
-                                      setPreviewImage({
-                                        url: att.dataUrl!,
-                                        caption: att.name || 'Study attachment',
-                                      })
-                                    }
-                                    className="block rounded-lg overflow-hidden border border-white/25 hover:opacity-90 transition-opacity"
-                                    aria-label={`View ${att.name || 'attached image'}`}
-                                  >
-                                    <img
-                                      src={att.dataUrl}
-                                      alt={att.name || 'Study attachment'}
-                                      className="w-24 h-24 object-cover"
-                                    />
-                                  </button>
-                                ) : (
-                                  <div
-                                    key={idx}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/15 text-xs text-white"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-300 text-xs font-medium"
                                   >
                                     {att.kind === 'image' ? (
-                                      <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                                      <ImageIcon className="w-3 h-3 shrink-0" />
                                     ) : (
-                                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                                      <FileText className="w-3 h-3 shrink-0" />
                                     )}
-                                    <span className="truncate max-w-[160px]">
-                                      {att.name ||
-                                        (att.kind === 'image'
-                                          ? 'Textbook image'
-                                          : att.kind === 'pdf'
-                                          ? 'PDF file'
-                                          : 'Text file')}
+                                    <span className="truncate max-w-[140px]">
+                                      {att.name || att.kind}
                                     </span>
-                                  </div>
-                                )
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <textarea
+                              ref={editTextareaRef}
+                              rows={3}
+                              value={editingText}
+                              onChange={(e) => setEditingText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  cancelEditingMessage();
+                                } else if (e.key === 'Enter' && !e.shiftKey) {
+                                  e.preventDefault();
+                                  void saveEditedMessage(msgIndex);
+                                }
+                              }}
+                              aria-label="Edit your command"
+                              className="w-full min-h-[72px] max-h-48 rounded-[10px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] px-3 py-2 text-sm text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8] resize-y"
+                            />
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={cancelEditingMessage}
+                                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-[#748097] hover:bg-[#F5F7FB] dark:hover:bg-[#1C2946]"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  isSending ||
+                                  isTranscribing ||
+                                  (!editingText.trim() && !(msg.attachments && msg.attachments.length > 0))
+                                }
+                                onClick={() => void saveEditedMessage(msgIndex)}
+                                className="px-3.5 py-1.5 rounded-lg bg-[#315FE8] text-white text-xs font-bold hover:bg-[#2448C7] disabled:opacity-45"
+                              >
+                                Save &amp; Send
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="group/msg relative">
+                            <div className="bg-[#EDF2FF] dark:bg-[#1D325E] border border-[#DCE5FD] dark:border-[#2E4878] text-[#273B69] dark:text-slate-100 rounded-[14px_3px_14px_14px] px-3.5 py-2.5 shadow-xs space-y-2">
+                              {msg.attachments && msg.attachments.length > 0 && (
+                                <div className="flex flex-wrap gap-2">
+                                  {msg.attachments.map((att, idx) =>
+                                    att.kind === 'image' && att.dataUrl ? (
+                                      <button
+                                        key={idx}
+                                        type="button"
+                                        onClick={() =>
+                                          setPreviewImage({
+                                            url: att.dataUrl!,
+                                            caption: att.name || 'Study attachment',
+                                          })
+                                        }
+                                        className="block rounded-lg overflow-hidden border border-[#CBD5E6] dark:border-white/20"
+                                        aria-label={`View ${att.name || 'attached image'}`}
+                                      >
+                                        <img
+                                          src={att.dataUrl}
+                                          alt={att.name || 'Study attachment'}
+                                          className="w-24 h-24 object-cover"
+                                        />
+                                      </button>
+                                    ) : (
+                                      <div
+                                        key={idx}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-white/10 text-xs text-[#172033] dark:text-white"
+                                      >
+                                        <FileText className="w-3.5 h-3.5 shrink-0" />
+                                        <span className="truncate max-w-[160px]">
+                                          {att.name || att.kind}
+                                        </span>
+                                      </div>
+                                    )
+                                  )}
+                                </div>
+                              )}
+                              {msg.text && (
+                                <div className="text-[13px] sm:text-sm leading-relaxed whitespace-pre-wrap break-words font-medium">
+                                  <MathContent variant="inline">{msg.text}</MathContent>
+                                </div>
                               )}
                             </div>
-                          )}
-                          {msg.text && (
-                            <div className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words">
-                              <MathContent variant="inline">{msg.text}</MathContent>
-                            </div>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          disabled={isSending || isTranscribing}
-                          onClick={() => startEditingMessage(msg)}
-                          aria-label="Edit command"
-                          title="Edit command"
-                          className="absolute -left-8 top-1.5 w-7 h-7 inline-flex items-center justify-center rounded-lg text-[#94A3B8] dark:text-slate-500 opacity-50 group-hover/msg:opacity-100 hover:text-[#111827] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#162038] disabled:opacity-30 transition-all"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )
-                  ) : (
-                    <div className="w-full space-y-2.5">
-                      {/* Elevated Tutor Reply Card matching Mockup 2 */}
-                      <div className="rounded-2xl bg-white dark:bg-[#162038] border border-[#E5E7EB] dark:border-[#24324D] px-4 py-4 sm:p-5 shadow-xs space-y-3">
-                        <StudyReplyWithVisuals
-                          text={msg.text}
-                          images={msg.images}
-                          onZoom={(preview) => setPreviewImage(preview)}
-                        />
+                            <button
+                              type="button"
+                              disabled={isSending || isTranscribing}
+                              onClick={() => startEditingMessage(msg)}
+                              aria-label="Edit command"
+                              title="Edit command"
+                              className="absolute -left-8 top-1.5 w-7 h-7 inline-flex items-center justify-center rounded-lg text-[#94A3B8] opacity-50 group-hover/msg:opacity-100 hover:text-[#172033] dark:hover:text-white hover:bg-[#F5F7FB] dark:hover:bg-[#162038] disabled:opacity-30 transition-all"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )
+                      ) : (
+                        <div className="flex items-start gap-2.5">
+                          <div className="w-7 h-7 rounded-[9px] bg-[#E8EDFF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-300 flex items-center justify-center text-[10px] font-extrabold shrink-0 mt-0.5">
+                            AI
+                          </div>
+                          <div className="flex-1 min-w-0 space-y-2.5">
+                            <div className="rounded-[3px_14px_14px_14px] bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] px-4 py-3.5 shadow-[0_2px_10px_rgba(25,41,74,0.03)] space-y-3">
+                              <StudyReplyWithVisuals
+                                text={msg.text}
+                                images={msg.images}
+                                onZoom={(preview) => setPreviewImage(preview)}
+                              />
 
-                        <div className="flex items-center justify-between gap-1 pt-2 border-t border-[#F1F5F9] dark:border-[#22304D] overflow-x-auto hide-scrollbar">
-                          <button
-                            type="button"
-                            onClick={() => speakMessage(msg.id, msg.text)}
-                            className={`inline-flex items-center gap-1 text-[11px] font-medium py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 transition-colors ${
-                              isThisSpeaking || isThisGenerating
-                                ? 'text-[#2563EB] dark:text-blue-400 bg-[#EFF6FF] dark:bg-blue-500/15'
-                                : 'text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white hover:bg-[#F8FAFC] dark:hover:bg-[#1E2C4D]'
-                            }`}
-                            aria-label={
-                              isThisGenerating
-                                ? 'Cancel loading voice'
-                                : isThisSpeaking
-                                ? 'Stop reading aloud'
-                                : 'Listen in human voice'
-                            }
-                          >
-                            {isThisGenerating ? (
-                              <>
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                                <span>Loading</span>
-                              </>
-                            ) : isThisSpeaking ? (
-                              <>
-                                <VolumeX className="w-3 h-3" />
-                                <span>Stop</span>
-                              </>
-                            ) : (
-                              <>
-                                <Volume2 className="w-3 h-3" />
-                                <span>Listen</span>
-                              </>
-                            )}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => void handleCopy(msg.id, msg.text)}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white py-1 px-1.5 rounded-md hover:bg-[#F8FAFC] dark:hover:bg-[#1E2C4D] whitespace-nowrap shrink-0 transition-colors"
-                            aria-label="Copy message"
-                          >
-                            {copiedId === msg.id ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-500" />
-                                <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
-
-                          {msg.id === lastModelMsgId && (
-                            <>
-                              {roadmap && !isRoadmapFinished && (
+                              <div className="flex items-center justify-between gap-1 pt-2 border-t border-[#F0F3F8] dark:border-[#22304D] overflow-x-auto hide-scrollbar">
                                 <button
                                   type="button"
-                                  disabled={isSending || isTranscribing}
-                                  onClick={() =>
-                                    void sendMessage('Got it, continue to the next step.', [], false)
-                                  }
-                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] dark:text-blue-300 hover:text-[#1D4ED8] bg-[#EFF6FF] dark:bg-[#1D325E] hover:bg-[#DBEAFE] dark:hover:bg-[#243F73] py-1 px-2 rounded-md whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
+                                  onClick={() => speakMessage(msg.id, msg.text)}
+                                  className={`inline-flex items-center gap-1 text-[11px] font-semibold py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 transition-colors ${
+                                    isThisSpeaking || isThisGenerating
+                                      ? 'text-[#315FE8] dark:text-blue-400 bg-[#EDF2FF] dark:bg-blue-500/15'
+                                      : 'text-[#748097] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white'
+                                  }`}
                                 >
-                                  <span>Next step</span>
-                                  <ArrowRight className="w-3 h-3" />
+                                  {isThisGenerating ? (
+                                    <>
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                      <span>Loading</span>
+                                    </>
+                                  ) : isThisSpeaking ? (
+                                    <>
+                                      <VolumeX className="w-3 h-3" />
+                                      <span>Stop</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Volume2 className="w-3 h-3" />
+                                      <span>Listen</span>
+                                    </>
+                                  )}
                                 </button>
-                              )}
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = !autoSpeak;
-                                  setAutoSpeak(next);
-                                  if (!next) stopAudioPlayback();
-                                }}
-                                className={`inline-flex items-center gap-1 text-[11px] font-medium py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 transition-colors ${
-                                  autoSpeak
-                                    ? 'text-[#2563EB] dark:text-blue-400 bg-[#EFF6FF] dark:bg-blue-500/15'
-                                    : 'text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white hover:bg-[#F8FAFC] dark:hover:bg-[#1E2C4D]'
-                                }`}
-                                aria-pressed={autoSpeak}
-                                title={autoSpeak ? 'Auto-voice On' : 'Auto-voice Off'}
-                              >
-                                <span>{autoSpeak ? 'Voice On' : 'Voice'}</span>
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopy(msg.id, msg.text)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#748097] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-1.5 rounded-md whitespace-nowrap shrink-0"
+                                >
+                                  {copiedId === msg.id ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-500" />
+                                      <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>Copy</span>
+                                    </>
+                                  )}
+                                </button>
 
-                              <button
-                                type="button"
-                                onClick={handleSaveChatToLibrary}
-                                disabled={savedToLibrary}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white disabled:text-emerald-600 dark:disabled:text-emerald-400 py-1 px-1.5 rounded-md hover:bg-[#F8FAFC] dark:hover:bg-[#1E2C4D] whitespace-nowrap shrink-0 transition-colors"
-                              >
-                                {savedToLibrary ? (
+                                {msg.id === lastModelMsgId && (
                                   <>
-                                    <Check className="w-3 h-3 text-emerald-500" />
-                                    <span>Saved</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <BookOpen className="w-3 h-3" />
-                                    <span>Save</span>
+                                    {roadmap && !isRoadmapFinished && (
+                                      <button
+                                        type="button"
+                                        disabled={isSending || isTranscribing}
+                                        onClick={() =>
+                                          void sendMessage('Got it, continue to the next step.', [], false)
+                                        }
+                                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#315FE8] dark:text-blue-300 bg-[#EDF2FF] dark:bg-[#1D325E] hover:bg-[#DFE8FF] py-1 px-2 rounded-md whitespace-nowrap shrink-0 disabled:opacity-50"
+                                      >
+                                        <span>Next step</span>
+                                        <ArrowRight className="w-3 h-3" />
+                                      </button>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const next = !autoSpeak;
+                                        setAutoSpeak(next);
+                                        if (!next) stopAudioPlayback();
+                                      }}
+                                      className={`inline-flex items-center gap-1 text-[11px] font-semibold py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 ${
+                                        autoSpeak
+                                          ? 'text-[#315FE8] dark:text-blue-400 bg-[#EDF2FF] dark:bg-blue-500/15'
+                                          : 'text-[#748097] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white'
+                                      }`}
+                                      aria-pressed={autoSpeak}
+                                    >
+                                      <span>{autoSpeak ? 'Voice On' : 'Voice'}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={handleSaveChatToLibrary}
+                                      disabled={savedToLibrary}
+                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#748097] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white disabled:text-emerald-600 py-1 px-1.5 rounded-md whitespace-nowrap shrink-0"
+                                    >
+                                      {savedToLibrary ? (
+                                        <>
+                                          <Check className="w-3 h-3 text-emerald-500" />
+                                          <span>Saved</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <BookOpen className="w-3 h-3" />
+                                          <span>Save</span>
+                                        </>
+                                      )}
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={handleNewChat}
+                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#748097] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 ml-auto"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>New</span>
+                                    </button>
                                   </>
                                 )}
-                              </button>
+                              </div>
+                            </div>
 
-                              <button
-                                type="button"
-                                onClick={handleNewChat}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white py-1 px-1.5 rounded-md hover:bg-[#F8FAFC] dark:hover:bg-[#1E2C4D] whitespace-nowrap shrink-0 transition-colors ml-auto"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                <span>New</span>
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
+                            {isOnline && !isSending && msg.id === lastModelMsgId && (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(convertingKey)}
+                                  onClick={() => void handleTurnIntoFlashcards(msg.id, msg.text)}
+                                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-[10px] border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] hover:border-[#315FE8] text-xs font-bold text-[#172033] dark:text-white disabled:opacity-50"
+                                >
+                                  {convertingKey === `fc-${msg.id}` ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#315FE8]" />
+                                  ) : (
+                                    <Layers className="w-3.5 h-3.5 text-[#315FE8]" />
+                                  )}
+                                  <span>Turn into Flashcards</span>
+                                </button>
 
-                      {/* Turn into Flashcards & Quiz Me Action Chips directly below Tutor Card */}
-                      {isOnline && !isSending && (
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <button
-                            type="button"
-                            disabled={Boolean(convertingKey)}
-                            onClick={() => void handleTurnIntoFlashcards(msg.id, msg.text)}
-                            className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#2A3958] bg-white dark:bg-[#131C31] hover:border-[#BFDBFE] dark:hover:border-[#3B82F6]/60 hover:bg-[#EFF6FF]/60 dark:hover:bg-[#1D2C4E] text-[13px] font-semibold text-[#111827] dark:text-white disabled:opacity-50 transition-colors"
-                          >
-                            {convertingKey === `fc-${msg.id}` ? (
-                              <Loader2 className="w-4 h-4 animate-spin text-[#3B82F6]" />
-                            ) : (
-                              <Layers className="w-4 h-4 text-[#64748B] dark:text-slate-300" />
+                                <button
+                                  type="button"
+                                  disabled={Boolean(convertingKey)}
+                                  onClick={() => void handleTurnIntoQuiz(msg.id, msg.text)}
+                                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-[10px] border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] hover:border-[#315FE8] text-xs font-bold text-[#172033] dark:text-white disabled:opacity-50"
+                                >
+                                  {convertingKey === `quiz-${msg.id}` ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7954C7]" />
+                                  ) : (
+                                    <GraduationCap className="w-3.5 h-3.5 text-[#7954C7]" />
+                                  )}
+                                  <span>Quiz Me</span>
+                                </button>
+                              </div>
                             )}
-                            <span>Turn into Flashcards</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={Boolean(convertingKey)}
-                            onClick={() => void handleTurnIntoQuiz(msg.id, msg.text)}
-                            className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#2A3958] bg-white dark:bg-[#131C31] hover:border-[#BFDBFE] dark:hover:border-[#3B82F6]/60 hover:bg-[#EFF6FF]/60 dark:hover:bg-[#1D2C4E] text-[13px] font-semibold text-[#111827] dark:text-white disabled:opacity-50 transition-colors"
-                          >
-                            {convertingKey === `quiz-${msg.id}` ? (
-                              <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
-                            ) : (
-                              <GraduationCap className="w-4 h-4 text-[#64748B] dark:text-slate-300" />
-                            )}
-                            <span>Quiz Me</span>
-                          </button>
+                          </div>
                         </div>
                       )}
                     </div>
-                  )}
-                </div>
-              </div>
-            );
-          })
-        )}
-
-        {isSending && (
-          <div className="flex justify-start">
-            <div className="py-1.5 text-sm text-[#64748B] dark:text-slate-400 inline-flex items-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-[#3B82F6]" />
-              <span>Thinking...</span>
-            </div>
-          </div>
-        )}
-        <div ref={messagesEndRef} />
-      </div>
-
-      {/* Inline Error Banner */}
-      {errorMessage && (
-        <div
-          role="alert"
-          className="shrink-0 flex items-center justify-between gap-2.5 rounded-xl border border-red-200 dark:border-rose-500/35 bg-red-50 dark:bg-rose-500/10 px-3.5 py-2 text-xs sm:text-sm text-red-700 dark:text-rose-300"
-        >
-          <span className="flex-1 min-w-0">{errorMessage}</span>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {canRetryLastTurn && (
-              <button
-                type="button"
-                onClick={handleRetryLastTurn}
-                disabled={isSending}
-                className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 transition-colors"
-              >
-                Retry
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setErrorMessage(null);
-                setCanRetryLastTurn(false);
-              }}
-              aria-label="Dismiss error"
-              className="text-red-500 dark:text-rose-400 hover:text-red-700 p-1 shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Bottom Composer Pill matching Mockup 2 */}
-      <div
-        ref={toolMenuRef}
-        className={`relative shrink-0 bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#263554] px-2 py-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.05)] dark:shadow-[0_8px_24px_rgba(2,6,23,0.35)] space-y-1.5 ${
-          isRecording || selectedTool !== 'auto' || pendingAttachments.length > 0
-            ? 'rounded-2xl'
-            : 'rounded-full'
-        }`}
-      >
-        {/* Feature / Tool Selector Popover */}
-        {isToolMenuOpen && (
-          <div
-            role="menu"
-            aria-label="Study tools"
-            className="absolute bottom-full left-0 mb-2 w-72 max-w-[calc(100vw-2rem)] bg-white dark:bg-[#162038] border border-[#E5E7EB] dark:border-[#24324D] rounded-2xl shadow-xl p-1.5 z-30 space-y-0.5"
-          >
-            <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-slate-400">
-              Study Tools
-            </div>
-            {STUDY_TOOL_OPTIONS.map((tool) => {
-              const isSelected = selectedTool === tool.id;
-              return (
-                <button
-                  key={tool.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={isSelected}
-                  onClick={() => {
-                    setSelectedTool(isSelected ? 'auto' : tool.id);
-                    setIsToolMenuOpen(false);
-                    textareaRef.current?.focus();
-                  }}
-                  className={`w-full text-left flex items-start gap-2.5 px-2.5 py-2 rounded-xl transition-colors ${
-                    isSelected
-                      ? 'bg-[#EFF6FF] dark:bg-[#1D325E] text-[#1D4ED8] dark:text-blue-200'
-                      : 'text-[#1F2937] dark:text-slate-200 hover:bg-[#F8FAFC] dark:hover:bg-[#1E2B48]'
-                  }`}
-                >
-                  <span
-                    className={`mt-0.5 shrink-0 ${
-                      isSelected ? 'text-[#2563EB] dark:text-blue-400' : 'text-[#64748B] dark:text-slate-400'
-                    }`}
-                  >
-                    {renderToolIcon(tool.id, 'w-4 h-4')}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs sm:text-sm font-semibold">{tool.label}</span>
-                      {isSelected && <Check className="w-3.5 h-3.5 text-[#3B82F6] shrink-0" />}
-                    </div>
-                    <p className="text-[11px] text-[#64748B] dark:text-slate-400 leading-snug">
-                      {tool.description}
-                    </p>
                   </div>
-                </button>
-              );
-            })}
-            {roadmap && totalSteps > 0 && (
-              <div className="pt-1 mt-1 border-t border-[#F1F5F9] dark:border-[#24324D]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsToolMenuOpen(false);
-                    setIsRoadmapExpanded(true);
-                  }}
-                  className="w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-[#2563EB] dark:text-blue-400 hover:bg-[#EFF6FF] dark:hover:bg-[#1D325E] transition-colors"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <MapIcon className="w-4 h-4" />
-                    <span>View Active Roadmap ({completedSteps}/{totalSteps})</span>
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                );
+              })
+            )}
+
+            {isSending && (
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#748097] dark:text-slate-400">
+                <Loader2 className="w-4 h-4 animate-spin text-[#315FE8]" />
+                <span>Thinking...</span>
               </div>
             )}
+            <div ref={messagesEndRef} />
           </div>
-        )}
 
-        {/* Active Tool Chip + Pending Attachments Preview */}
-        {(selectedTool !== 'auto' || pendingAttachments.length > 0) && (
-          <div className="flex flex-wrap items-center gap-2 px-1 pt-1">
-            {selectedTool !== 'auto' && (() => {
-              const activeOpt = STUDY_TOOL_OPTIONS.find((t) => t.id === selectedTool);
-              if (!activeOpt) return null;
-              return (
-                <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-xl bg-[#EFF6FF] dark:bg-[#1D325E] border border-[#BFDBFE] dark:border-[#3B82F6]/40 text-xs font-semibold text-[#1D4ED8] dark:text-blue-200">
-                  {renderToolIcon(activeOpt.id, 'w-3.5 h-3.5 shrink-0')}
-                  <span>{activeOpt.label}</span>
+          {/* Inline Error Banner */}
+          {errorMessage && (
+            <div
+              role="alert"
+              className="mx-3 mb-2 flex items-center justify-between gap-2.5 rounded-[10px] border border-red-200 dark:border-rose-500/35 bg-red-50 dark:bg-rose-500/10 px-3 py-2 text-xs text-red-700 dark:text-rose-300 shrink-0"
+            >
+              <span className="flex-1 min-w-0">{errorMessage}</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {canRetryLastTurn && (
                   <button
                     type="button"
-                    onClick={() => setSelectedTool('auto')}
-                    aria-label={`Disable ${activeOpt.label}`}
-                    className="p-0.5 rounded-md hover:bg-[#DBEAFE] dark:hover:bg-blue-500/20 text-[#2563EB] dark:text-blue-300 transition-colors"
+                    onClick={handleRetryLastTurn}
+                    disabled={isSending}
+                    className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    Retry
                   </button>
-                </span>
-              );
-            })()}
-            {pendingAttachments.map((att, idx) => (
-              <div
-                key={idx}
-                className="relative group inline-flex items-center gap-2 bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E2E8F0] dark:border-[#24324D] rounded-xl p-1.5 pr-7"
-              >
-                {att.kind === 'image' && att.dataUrl ? (
-                  <img
-                    src={att.dataUrl}
-                    alt={att.name || 'Attached image'}
-                    className="w-10 h-10 rounded-lg object-cover"
-                  />
-                ) : (
-                  <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-400 flex items-center justify-center">
-                    <FileText className="w-4 h-4" />
-                  </div>
                 )}
-                <span className="text-xs font-medium text-[#334155] dark:text-slate-300 max-w-[120px] truncate">
-                  {att.name || att.kind}
-                </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    setPendingAttachments((prev) => prev.filter((_, itemIdx) => itemIdx !== idx))
-                  }
-                  aria-label={`Remove ${att.name || 'attachment'}`}
-                  className="absolute top-1 right-1 p-1 text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white rounded-md"
+                  onClick={() => {
+                    setErrorMessage(null);
+                    setCanRetryLastTurn(false);
+                  }}
+                  aria-label="Dismiss error"
+                  className="p-1"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
-            ))}
-            {pendingAttachments.length > 0 && !inputText.trim() && (
-              <button
-                type="button"
-                disabled={isSending || isTranscribing}
-                onClick={() => void sendMessage('Teach me this', pendingAttachments, true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EFF6FF] dark:bg-[#1D325E] text-[#2563EB] dark:text-blue-300 hover:bg-[#DBEAFE] dark:hover:bg-[#243F73] text-xs font-semibold transition-colors disabled:opacity-50"
+            </div>
+          )}
+
+          {/* Composer Footer */}
+          <div
+            ref={toolMenuRef}
+            className="relative shrink-0 border-t border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] px-3 py-2.5 space-y-2"
+          >
+            {/* Study Tools & Attachment Popover */}
+            {isToolMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Add attachments and study tools"
+                className="absolute bottom-full left-3 mb-2 w-72 max-w-[calc(100vw-2rem)] bg-white dark:bg-[#162038] border border-[#E7EBF3] dark:border-[#24324D] rounded-[14px] shadow-xl p-1.5 z-30 space-y-0.5"
               >
-                <MapIcon className="w-3.5 h-3.5" />
-                <span>Teach me this</span>
-              </button>
+                <div className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#748097] dark:text-slate-400">
+                  Add to Chat
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={pendingAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE}
+                  onClick={() => {
+                    setIsToolMenuOpen(false);
+                    imageInputRef.current?.click();
+                  }}
+                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-[#1E2B48] disabled:opacity-45"
+                >
+                  <ImagePlus className="w-4 h-4 text-[#315FE8] shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <span className="block text-xs font-bold">Upload Photo</span>
+                    <span className="block text-[10px] text-[#748097] dark:text-slate-400">
+                      Textbook page or diagram
+                    </span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={pendingAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE}
+                  onClick={() => {
+                    setIsToolMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-[#1E2B48] disabled:opacity-45"
+                >
+                  <Paperclip className="w-4 h-4 text-[#748097] shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <span className="block text-xs font-bold">Attach File</span>
+                    <span className="block text-[10px] text-[#748097] dark:text-slate-400">
+                      PDF (up to 2.2 MB) or TXT note
+                    </span>
+                  </div>
+                </button>
+
+                <div className="pt-1 mt-1 border-t border-[#E7EBF3] dark:border-[#24324D]">
+                  <div className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#748097] dark:text-slate-400">
+                    Study Modes
+                  </div>
+                </div>
+                {STUDY_TOOL_OPTIONS.map((tool) => {
+                  const isSelected = selectedTool === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isSelected}
+                      onClick={() => {
+                        setSelectedTool(isSelected ? 'auto' : tool.id);
+                        setIsToolMenuOpen(false);
+                        textareaRef.current?.focus();
+                      }}
+                      className={`w-full text-left flex items-start gap-2.5 px-2.5 py-2 rounded-[10px] transition-colors ${
+                        isSelected
+                          ? 'bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-200'
+                          : 'text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-[#1E2B48]'
+                      }`}
+                    >
+                      <span className="mt-0.5 shrink-0">{renderToolIcon(tool.id, 'w-4 h-4')}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold">{tool.label}</span>
+                          {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </div>
+                        <p className="text-[10px] text-[#748097] dark:text-slate-400">
+                          {tool.description}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Active Mode Chip + Pending Attachments */}
+            {(selectedTool !== 'auto' || pendingAttachments.length > 0) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedTool !== 'auto' && (() => {
+                  const activeOpt = STUDY_TOOL_OPTIONS.find((t) => t.id === selectedTool);
+                  if (!activeOpt) return null;
+                  return (
+                    <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-[9px] bg-[#EDF2FF] dark:bg-[#1D325E] border border-[#DCE5FD] dark:border-[#3B82F6]/40 text-xs font-bold text-[#315FE8] dark:text-blue-200">
+                      {renderToolIcon(activeOpt.id, 'w-3.5 h-3.5 shrink-0')}
+                      <span>{activeOpt.label}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTool('auto')}
+                        aria-label={`Disable ${activeOpt.label}`}
+                        className="p-0.5 rounded hover:bg-[#DBEAFE]"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  );
+                })()}
+                {pendingAttachments.map((att, idx) => (
+                  <div
+                    key={idx}
+                    className="relative inline-flex items-center gap-2 bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D] rounded-[10px] p-1.5 pr-7"
+                  >
+                    {att.kind === 'image' && att.dataUrl ? (
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name || 'Attached image'}
+                        className="w-8 h-8 rounded object-cover"
+                      />
+                    ) : (
+                      <FileText className="w-4 h-4 text-[#315FE8] shrink-0" />
+                    )}
+                    <span className="text-xs font-medium text-[#172033] dark:text-slate-300 max-w-[120px] truncate">
+                      {att.name || att.kind}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingAttachments((prev) => prev.filter((_, itemIdx) => itemIdx !== idx))
+                      }
+                      aria-label={`Remove ${att.name || 'attachment'}`}
+                      className="absolute top-1 right-1 p-1 text-[#748097] hover:text-[#172033] dark:hover:text-white"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+                {pendingAttachments.length > 0 && !inputText.trim() && (
+                  <button
+                    type="button"
+                    disabled={isSending || isTranscribing}
+                    onClick={() => void sendMessage('Teach me this step by step.', pendingAttachments, true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-300 text-xs font-bold"
+                  >
+                    <MapIcon className="w-3.5 h-3.5" />
+                    <span>Teach me this</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <input
+              ref={imageInputRef}
+              type="file"
+              multiple
+              accept="image/*"
+              onChange={handleFileChange}
+              className="hidden"
+              aria-label="Upload textbook or note image"
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,application/pdf,.txt,.md,.markdown,.csv,.json"
+              onChange={handleFileChange}
+              className="hidden"
+              aria-label="Attach pictures or files"
+            />
+
+            {isRecording ? (
+              <div className="flex items-center justify-between gap-3 py-1">
+                <div className="flex items-center gap-2 text-xs font-bold text-red-600 dark:text-rose-400">
+                  <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" />
+                  <span>Listening... {formatDuration(recordingSeconds)}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={cancelRecording}
+                    className="px-3 py-1.5 rounded-[9px] text-xs font-semibold text-[#748097] hover:bg-[#F5F7FB]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopAndSendRecording}
+                    className="px-3.5 py-1.5 rounded-[9px] bg-[#315FE8] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>Send</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsToolMenuOpen((prev) => !prev)}
+                  disabled={isSending || isTranscribing}
+                  aria-haspopup="menu"
+                  aria-expanded={isToolMenuOpen}
+                  aria-label="Add photo, file, or study tool"
+                  className={`w-9 h-9 inline-flex items-center justify-center rounded-[10px] border transition-colors shrink-0 disabled:opacity-45 ${
+                    selectedTool !== 'auto' || isToolMenuOpen
+                      ? 'text-[#315FE8] bg-[#EDF2FF] border-[#DCE5FD] dark:bg-[#1D325E] dark:border-[#3B82F6]/40 dark:text-blue-300'
+                      : 'text-[#566177] dark:text-slate-300 bg-[#FAFBFD] dark:bg-[#0E1628] border-[#E7EBF3] dark:border-[#24324D] hover:border-[#315FE8]'
+                  }`}
+                >
+                  <Plus
+                    className={`w-4 h-4 transition-transform duration-150 ${
+                      isToolMenuOpen ? 'rotate-45' : ''
+                    }`}
+                  />
+                </button>
+
+                <div className="flex-1 min-w-0 flex items-center bg-[#FAFBFD] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D] rounded-[10px] pl-3 pr-1.5 focus-within:border-[#315FE8] transition-colors">
+                  <textarea
+                    ref={textareaRef}
+                    rows={1}
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    onPaste={handlePaste}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void sendMessage();
+                      }
+                    }}
+                    disabled={isTranscribing}
+                    placeholder={
+                      isTranscribing
+                        ? 'Transcribing voice...'
+                        : STUDY_TOOL_OPTIONS.find((t) => t.id === selectedTool)?.placeholder ??
+                          'Ask a question or enter a topic...'
+                    }
+                    aria-label="Message your study tutor"
+                    className="flex-1 min-w-0 h-9 max-h-24 py-1.5 text-xs sm:text-[13px] text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] bg-transparent outline-none resize-none leading-6"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void startVoiceRecording()}
+                    disabled={isSending || isTranscribing}
+                    aria-label="Talk to tutor"
+                    className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#748097] hover:text-[#315FE8] disabled:opacity-45 shrink-0"
+                  >
+                    {isTranscribing ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#315FE8]" />
+                    ) : (
+                      <Mic className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void sendMessage()}
+                  disabled={
+                    isSending ||
+                    isTranscribing ||
+                    (!inputText.trim() && pendingAttachments.length === 0)
+                  }
+                  aria-label="Send message"
+                  className={`w-9 h-9 inline-flex items-center justify-center rounded-[10px] transition-colors shrink-0 ${
+                    inputText.trim() || pendingAttachments.length > 0
+                      ? 'bg-[#315FE8] text-white hover:bg-[#2448C7]'
+                      : 'bg-[#F0F2F7] dark:bg-[#1A243C] text-[#94A3B8] cursor-not-allowed'
+                  }`}
+                >
+                  {isSending ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ArrowUp className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
             )}
           </div>
-        )}
+        </div>
 
-        <input
-          ref={imageInputRef}
-          type="file"
-          multiple
-          accept="image/*"
-          onChange={handleFileChange}
-          className="hidden"
-          aria-label="Upload textbook or note image"
-        />
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept="image/*,application/pdf,.txt,.md,.markdown,.csv,.json"
-          onChange={handleFileChange}
-          className="hidden"
-          aria-label="Attach pictures or files"
-        />
-
-        {isRecording ? (
-          <div className="flex items-center justify-between gap-3 px-2 py-0.5 min-h-[40px]">
-            <div className="flex items-center gap-2 text-sm font-medium text-red-600 dark:text-rose-400">
-              <span className="w-2.5 h-2.5 rounded-full bg-red-600 dark:bg-rose-500 animate-pulse" />
-              <span>Listening... {formatDuration(recordingSeconds)}</span>
+        {/* Right Aside: Starter Prompts, Learning Preference + Subject/Chapter, Keep Source Close */}
+        <aside className="space-y-3 order-2">
+          {/* Starter Prompts */}
+          <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[16px] shadow-[0_4px_18px_rgba(25,41,74,0.045)] space-y-2.5">
+            <h2 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white tracking-tight">
+              Start with a prompt
+            </h2>
+            <div className="grid gap-[8px]">
+              {QUICK_SIDEBAR_PROMPTS.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => {
+                    setInputText(item.prompt);
+                    textareaRef.current?.focus();
+                  }}
+                  className="w-full text-left p-[10px] rounded-[10px] border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#0E1628] hover:border-[#C7D4F8] dark:hover:border-[#3B82F6] hover:text-[#315FE8] text-[11px] font-medium text-[#536078] dark:text-slate-300 transition-colors"
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
-            <div className="flex items-center gap-1.5">
+          </div>
+
+          {/* Learning Preference & Subject Setup */}
+          <div className="rounded-[13px] bg-[#F4F6FB] dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] p-[14px] space-y-2.5">
+            <b className="block text-[11px] font-extrabold text-[#172033] dark:text-white">
+              Learning preference
+            </b>
+            <p className="text-[10px] text-[#748097] dark:text-slate-400 leading-relaxed">
+              Simple explanation · One concept at a time · Ask before moving to the next concept
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {STUDY_TOOL_OPTIONS.map((tool) => {
+                const active = selectedTool === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    onClick={() => setSelectedTool(active ? 'auto' : tool.id)}
+                    className={`px-2 py-1.5 rounded-[8px] text-[10px] font-bold border transition-colors ${
+                      active
+                        ? 'bg-[#315FE8] border-[#315FE8] text-white'
+                        : 'bg-white dark:bg-[#0E1628] border-[#E7EBF3] dark:border-[#24324D] text-[#536078] dark:text-slate-300'
+                    }`}
+                  >
+                    {tool.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+            <select
+              aria-label="Study subject"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              className="w-full h-9 px-2.5 rounded-[9px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#0E1628] text-xs font-semibold text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+            >
+              {STUDY_SUBJECTS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={chapterTopic}
+              onChange={(e) => setChapterTopic(e.target.value)}
+              placeholder="Chapter or concept (optional)..."
+              className="w-full h-9 px-2.5 rounded-[9px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#0E1628] text-xs text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] outline-none focus:border-[#315FE8]"
+            />
+            <button
+              type="button"
+              disabled={isSending || !isOnline}
+              onClick={handleStartGuidedTopic}
+              className="w-full py-2 rounded-[9px] bg-[#EDF2FF] dark:bg-[#1D325E] hover:bg-[#DFE8FF] text-[#315FE8] dark:text-blue-200 text-xs font-extrabold transition-colors disabled:opacity-50"
+            >
+              Start guided lesson →
+            </button>
+          </div>
+
+          {/* Keep Source Close */}
+          <div className="rounded-[13px] bg-[#F1F6FF] dark:bg-[#16233F] border border-[#DCE5FD] dark:border-[#2E4878] p-[14px] space-y-2">
+            <b className="block text-[11px] font-extrabold text-[#172033] dark:text-white">
+              Keep your source close
+            </b>
+            <p className="text-[10px] text-[#566177] dark:text-slate-300 leading-relaxed">
+              Attach a textbook page, diagram, or PDF to keep explanations aligned with your syllabus.
+            </p>
+            <div className="flex gap-2">
               <button
                 type="button"
-                onClick={cancelRecording}
-                className="h-9 px-3 rounded-xl text-xs font-medium text-[#64748B] dark:text-slate-400 hover:bg-[#F1F5F9] dark:hover:bg-[#1C2946] transition-colors"
+                onClick={() => imageInputRef.current?.click()}
+                className="flex-1 py-1.5 px-2 rounded-[8px] bg-white dark:bg-[#131C31] border border-[#D9E0EC] dark:border-[#24324D] text-[10px] font-bold text-[#315FE8] dark:text-blue-300 inline-flex items-center justify-center gap-1"
               >
-                Cancel
+                <ImagePlus className="w-3.5 h-3.5" />
+                Photo
               </button>
               <button
                 type="button"
-                onClick={stopAndSendRecording}
-                aria-label="Stop and send voice message"
-                className="h-9 px-3.5 rounded-xl bg-[#2563EB] text-white text-xs font-semibold hover:bg-[#1D4ED8] inline-flex items-center gap-1.5 transition-colors"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex-1 py-1.5 px-2 rounded-[8px] bg-white dark:bg-[#131C31] border border-[#D9E0EC] dark:border-[#24324D] text-[10px] font-bold text-[#172033] dark:text-slate-200 inline-flex items-center justify-center gap-1"
               >
-                <Square className="w-3 h-3 fill-current" />
-                <span>Send</span>
+                <Paperclip className="w-3.5 h-3.5" />
+                PDF / Text
               </button>
             </div>
           </div>
-        ) : (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setIsToolMenuOpen((prev) => !prev)}
-              disabled={isSending || isTranscribing}
-              aria-haspopup="menu"
-              aria-expanded={isToolMenuOpen}
-              aria-label="Study tools"
-              title="Select study feature"
-              className={`w-8 h-9 inline-flex items-center justify-center rounded-full transition-colors shrink-0 disabled:opacity-45 ${
-                selectedTool !== 'auto' || isToolMenuOpen
-                  ? 'text-[#2563EB] dark:text-blue-400 bg-[#EFF6FF] dark:bg-[#1D325E]'
-                  : 'text-[#475569] dark:text-slate-400 hover:text-[#2563EB] dark:hover:text-blue-400 hover:bg-[#EFF6FF] dark:hover:bg-[#1C2946]'
-              }`}
-            >
-              {renderToolIcon(selectedTool, 'w-[18px] h-[18px]')}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => imageInputRef.current?.click()}
-              disabled={isSending || isTranscribing || pendingAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE}
-              aria-label="Upload textbook photo"
-              title="Upload textbook or note image"
-              className="w-8 h-9 inline-flex items-center justify-center rounded-full text-[#475569] dark:text-slate-400 hover:text-[#2563EB] dark:hover:text-blue-400 hover:bg-[#EFF6FF] dark:hover:bg-[#1C2946] disabled:opacity-45 transition-colors shrink-0"
-            >
-              <ImagePlus className="w-[18px] h-[18px]" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isSending || isTranscribing || pendingAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE}
-              aria-label="Attach file"
-              title="Attach PDF or text file"
-              className="w-8 h-9 inline-flex items-center justify-center rounded-full text-[#475569] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1C2946] disabled:opacity-45 transition-colors shrink-0"
-            >
-              <Paperclip className="w-[18px] h-[18px]" />
-            </button>
-
-            <div className="flex-1 min-w-0 flex items-center bg-[#F8FAFC] dark:bg-[#0C1222] border border-[#E2E8F0] dark:border-[#22304D] rounded-full pl-3.5 pr-1.5 py-0.5">
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                onPaste={handlePaste}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void sendMessage();
-                  }
-                }}
-                disabled={isTranscribing}
-                placeholder={
-                  isTranscribing
-                    ? 'Transcribing voice...'
-                    : STUDY_TOOL_OPTIONS.find((t) => t.id === selectedTool)?.placeholder ??
-                      'Ask anything...'
-                }
-                aria-label="Message your study tutor"
-                className="flex-1 min-w-0 h-9 max-h-28 py-1.5 text-[14px] text-[#111827] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-400 bg-transparent outline-none resize-none leading-6"
-              />
-
-              <button
-                type="button"
-                onClick={() => void startVoiceRecording()}
-                disabled={isSending || isTranscribing}
-                aria-label="Talk to tutor"
-                title="Talk with your voice"
-                className="w-8 h-8 inline-flex items-center justify-center rounded-full text-[#475569] dark:text-slate-400 hover:text-[#2563EB] dark:hover:text-blue-400 hover:bg-[#EFF6FF] dark:hover:bg-[#1C2946] disabled:opacity-45 transition-colors shrink-0"
-              >
-                {isTranscribing ? (
-                  <Loader2 className="w-[17px] h-[17px] animate-spin text-[#3B82F6]" />
-                ) : (
-                  <Mic className="w-[17px] h-[17px]" />
-                )}
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void sendMessage()}
-              disabled={
-                isSending ||
-                isTranscribing ||
-                (!inputText.trim() && pendingAttachments.length === 0)
-              }
-              aria-label="Send message"
-              className={`w-9 h-9 inline-flex items-center justify-center rounded-full transition-colors shrink-0 ${
-                inputText.trim() || pendingAttachments.length > 0
-                  ? 'bg-[#2563EB] dark:bg-[#3B82F6] text-white hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB]'
-                  : 'text-[#94A3B8] dark:text-slate-500 bg-transparent cursor-not-allowed'
-              }`}
-            >
-              {isSending ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Send className="w-4 h-4" />
-              )}
-            </button>
-          </div>
-        )}
+        </aside>
       </div>
 
       {/* Image Preview Modal */}

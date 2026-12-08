@@ -1,40 +1,40 @@
-import React, { useEffect, useState } from 'react';
-import { motion } from 'motion/react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   BookOpen,
-  BrainCircuit,
+  CalendarCheck,
+  ChevronRight,
+  FilePlus2,
   FileText,
   GraduationCap,
   HelpCircle,
-  History as HistoryIcon,
-  Home,
   LayoutGrid,
   ListChecks,
   MessageSquare,
   Minus,
   Monitor,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
+  MoreHorizontal,
+  NotebookPen,
   Plus,
   Search,
   Settings,
   Sun,
   Target,
   Trash2,
+  User,
   Wifi,
   WifiOff,
-  Zap,
+  X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { ThemeMode, useStore } from '../../store/useStore';
+import { getEffectiveStudyActivity, ThemeMode, useStore } from '../../store/useStore';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { inferHistoryOrigin } from '../../lib/historyUtils';
 import { renderOriginIcon } from '../HistoryView';
 import { PWAInstallButton } from '../PWAInstallButton';
 import { BottomSheet, ConfirmDialog } from './Modal';
 import { SegmentedControl } from './SegmentedControl';
-import { ToolShortcut } from './ToolShortcut';
 import { StatusPill } from './StatusIndicator';
 
 export type NavTabId =
@@ -56,118 +56,136 @@ interface NavItemConfig {
   label: string;
   shortLabel: string;
   description: string;
-  group: 'Workspace' | 'Learn & Solve' | 'Practice & Revise' | 'Library';
+  keywords: string[];
+  group: 'Workspace' | 'Tools & Library';
   icon: React.ComponentType<{ className?: string }>;
 }
 
 export const NAV_ITEMS: NavItemConfig[] = [
   {
     id: 'home',
-    label: 'Home',
+    label: 'Overview',
     shortLabel: 'Home',
-    description: 'Daily mastery goal and recent topics',
+    description: 'Study progress, daily target, and quick tools',
+    keywords: ['home', 'dashboard', 'overview', 'progress'],
     group: 'Workspace',
-    icon: Home,
-  },
-  {
-    id: 'study',
-    label: 'Study Chat',
-    shortLabel: 'Study',
-    description: 'Interactive tutor with visual diagrams & roadmaps',
-    group: 'Workspace',
-    icon: MessageSquare,
+    icon: LayoutGrid,
   },
   {
     id: 'new',
-    label: 'Scan & Summarize',
-    shortLabel: 'Create',
-    description: 'Summarize text, textbook photos, or links',
-    group: 'Learn & Solve',
-    icon: Plus,
+    label: 'New Summary',
+    shortLabel: 'Summary',
+    description: 'Summarize text, textbook photos, PDFs, or web links',
+    keywords: ['summary', 'summarize', 'pdf', 'image', 'url', 'scan'],
+    group: 'Workspace',
+    icon: FilePlus2,
   },
   {
-    id: 'notemaker',
-    label: 'Create Notes',
-    shortLabel: 'Notes',
-    description: 'Convert chapters into structured study notes',
-    group: 'Learn & Solve',
-    icon: FileText,
-  },
-  {
-    id: 'homework',
-    label: 'Homework Solver',
-    shortLabel: 'Solve',
-    description: 'Step-by-step solutions for questions',
-    group: 'Learn & Solve',
-    icon: BookOpen,
-  },
-  {
-    id: 'flashcards',
-    label: 'Flashcards',
-    shortLabel: 'Cards',
-    description: 'Swipeable 3D decks with mastery tracking',
-    group: 'Practice & Revise',
-    icon: BrainCircuit,
-  },
-  {
-    id: 'practice',
-    label: 'Practice Drills',
-    shortLabel: 'Practice',
-    description: 'Interactive timed-style test session',
-    group: 'Practice & Revise',
-    icon: ListChecks,
-  },
-  {
-    id: 'exam',
-    label: 'Exam Quiz',
-    shortLabel: 'Quiz',
-    description: 'Generate MCQs from your saved notes',
-    group: 'Practice & Revise',
-    icon: GraduationCap,
+    id: 'study',
+    label: 'AI Study',
+    shortLabel: 'Study',
+    description: 'Guided AI tutor with steps, diagrams, and voice',
+    keywords: ['study', 'tutor', 'chat', 'ai', 'explain'],
+    group: 'Workspace',
+    icon: MessageSquare,
   },
   {
     id: 'questions',
     label: 'Question Bank',
     shortLabel: 'Questions',
-    description: 'MCQ, VSA, SA, and LA exam questions',
-    group: 'Practice & Revise',
+    description: 'Subject and chapter questions with step-by-step answers',
+    keywords: ['question', 'bank', 'mcq', 'vsa', 'sa', 'la'],
+    group: 'Workspace',
     icon: HelpCircle,
   },
   {
+    id: 'practice',
+    label: 'Practice',
+    shortLabel: 'Practice',
+    description: 'Interactive drills with instant feedback',
+    keywords: ['practice', 'drill', 'mcq', 'test'],
+    group: 'Workspace',
+    icon: ListChecks,
+  },
+  {
     id: 'revision',
-    label: 'Quick Revision',
+    label: 'Revision',
     shortLabel: 'Revision',
-    description: 'Key facts, formulas, and fast recap',
-    group: 'Practice & Revise',
-    icon: Zap,
+    description: 'Weekly plan, revision tasks, and fast recap sheets',
+    keywords: ['revision', 'plan', 'schedule', 'recap'],
+    group: 'Workspace',
+    icon: CalendarCheck,
+  },
+  {
+    id: 'homework',
+    label: 'Homework Helper',
+    shortLabel: 'Homework',
+    description: 'Guided step-by-step solutions from text or photos',
+    keywords: ['homework', 'solve', 'math', 'problem'],
+    group: 'Tools & Library',
+    icon: BookOpen,
+  },
+  {
+    id: 'notemaker',
+    label: 'Note Maker',
+    shortLabel: 'Note Maker',
+    description: 'Turn chapters into structured exam notes or concept maps',
+    keywords: ['notemaker', 'maker', 'sheet', 'create notes'],
+    group: 'Tools & Library',
+    icon: NotebookPen,
   },
   {
     id: 'notes',
-    label: 'History',
-    shortLabel: 'History',
-    description: 'Browse chats, summaries, questions, and study notes',
-    group: 'Library',
-    icon: HistoryIcon,
+    label: 'My Notes',
+    shortLabel: 'My Notes',
+    description: 'Saved notes library with search, editing, and PDF export',
+    keywords: ['notes', 'library', 'history', 'saved'],
+    group: 'Tools & Library',
+    icon: FileText,
+  },
+  {
+    id: 'flashcards',
+    label: 'Flashcards',
+    shortLabel: 'Flashcards',
+    description: 'Flip & swipe active recall decks with mastery progress',
+    keywords: ['flashcard', 'deck', 'cards', 'recall'],
+    group: 'Tools & Library',
+    icon: LayoutGrid,
+  },
+  {
+    id: 'exam',
+    label: 'Mock Exam',
+    shortLabel: 'Mock Exam',
+    description: 'Timed exam simulation and performance analysis',
+    keywords: ['exam', 'mock', 'quiz', 'timed'],
+    group: 'Tools & Library',
+    icon: GraduationCap,
   },
 ];
 
-const NAV_GROUPS: NavItemConfig['group'][] = [
-  'Workspace',
-  'Learn & Solve',
-  'Practice & Revise',
-  'Library',
+const NAV_GROUPS: NavItemConfig['group'][] = ['Workspace', 'Tools & Library'];
+
+const MORE_TOOL_IDS: Array<Exclude<NavTabId, 'note-view'>> = [
+  'questions',
+  'revision',
+  'homework',
+  'notemaker',
+  'notes',
+  'flashcards',
+  'exam',
 ];
 
 function getTabTitle(tab: string): string {
-  if (tab === 'note-view') return 'History Item';
-  return NAV_ITEMS.find((item) => item.id === tab)?.label ?? 'PRO';
+  if (tab === 'note-view') return 'My Notes';
+  if (tab === 'revision') return 'Revision Plan';
+  return NAV_ITEMS.find((item) => item.id === tab)?.label ?? 'Overview';
 }
 
 interface AppShellProps {
   activeTab: string;
   onTabChange: (tab: string) => void;
   onSelectNote: (noteId: string) => void;
-  onOpenCreateSheet: () => void;
+  onOpenCreateSheet?: () => void;
   onOpenPracticeTab?: () => void;
   onSearchHistory?: () => void;
   openSettingsSignal?: number;
@@ -179,9 +197,6 @@ export function AppShell({
   activeTab,
   onTabChange,
   onSelectNote,
-  onOpenCreateSheet,
-  onOpenPracticeTab,
-  onSearchHistory,
   openSettingsSignal,
   topBanner,
   children,
@@ -199,11 +214,15 @@ export function AppShell({
     addToast,
   } = useStore();
   const isOnline = useOnlineStatus();
-  const [isRailCollapsed, setIsRailCollapsed] = useState(false);
   const [isToolsOpen, setIsToolsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isConfirmClearOpen, setIsConfirmClearOpen] = useState(false);
   const [clearedNotice, setClearedNotice] = useState(false);
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState(false);
+  const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (openSettingsSignal && openSettingsSignal > 0) {
@@ -211,25 +230,74 @@ export function AppShell({
     }
   }, [openSettingsSignal]);
 
+  useEffect(() => {
+    if (!isSearchDropdownOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(event.target as Node)
+      ) {
+        setIsSearchDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [isSearchDropdownOpen]);
+
+  useEffect(() => {
+    if (isMobileSearchOpen) {
+      const t = window.setTimeout(() => mobileSearchInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(t);
+    }
+  }, [isMobileSearchOpen]);
+
   const activeTitle = getTabTitle(activeTab);
+  const effectiveActivity = getEffectiveStudyActivity(studyActivity);
+  const targetPct = Math.min(
+    100,
+    effectiveActivity.dailyGoalTarget > 0
+      ? Math.round((effectiveActivity.todayCount / effectiveActivity.dailyGoalTarget) * 100)
+      : 0
+  );
+
+  const questionNotesCount = useMemo(
+    () => notes.filter((n) => inferHistoryOrigin(n) === 'questions').length,
+    [notes]
+  );
+
+  const searchResults = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    if (!q) {
+      return {
+        tools: NAV_ITEMS.slice(0, 5),
+        notes: notes.slice(0, 3),
+      };
+    }
+    const matchingTools = NAV_ITEMS.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.keywords.some((k) => k.includes(q))
+    ).slice(0, 5);
+    const matchingNotes = notes
+      .filter(
+        (note) =>
+          (note.title ?? '').toLowerCase().includes(q) ||
+          (note.summary ?? '').toLowerCase().includes(q) ||
+          (note.originalText ?? '').toLowerCase().includes(q)
+      )
+      .slice(0, 5);
+    return { tools: matchingTools, notes: matchingNotes };
+  }, [globalQuery, notes]);
 
   const isStudyChatActive = activeTab === 'study';
-  const isPracticeSection = ['practice', 'questions', 'revision', 'exam', 'flashcards'].includes(
-    activeTab
-  );
-  const isHistorySection = ['notes', 'note-view'].includes(activeTab);
-  const showMobileHeader = ![
-    'study',
-    'practice',
-    'flashcards',
-    'exam',
-    'notes',
-    'note-view',
-  ].includes(activeTab);
+  const isMoreSection = MORE_TOOL_IDS.includes(activeTab as Exclude<NavTabId, 'note-view'>) || activeTab === 'note-view';
 
   const handleNavigate = (tab: string) => {
     onTabChange(tab);
     setIsToolsOpen(false);
+    setIsSearchDropdownOpen(false);
+    setIsMobileSearchOpen(false);
   };
 
   const handleQuickThemeToggle = () => {
@@ -252,6 +320,29 @@ export function AppShell({
     setTimeout(() => setClearedNotice(false), 3000);
   };
 
+  const handleGlobalSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const firstTool = searchResults.tools[0];
+    const firstNote = searchResults.notes[0];
+    if (firstNote && (!firstTool || globalQuery.trim().length > 3)) {
+      onSelectNote(firstNote.id);
+      setIsSearchDropdownOpen(false);
+      setIsMobileSearchOpen(false);
+      setGlobalQuery('');
+      return;
+    }
+    if (firstTool) {
+      handleNavigate(firstTool.id);
+      setGlobalQuery('');
+      return;
+    }
+    addToast({
+      title: 'No matching items',
+      description: 'Try searching for a tool like Summary, Flashcards, or a saved note title.',
+      tone: 'info',
+    });
+  };
+
   const isEffectiveDark =
     theme === 'dark' ||
     (theme === 'system' &&
@@ -259,124 +350,85 @@ export function AppShell({
       window.matchMedia('(prefers-color-scheme: dark)').matches);
 
   return (
-    <div className="flex h-screen bg-[#F8FAFC] dark:bg-[#09101D] text-[#111827] dark:text-slate-100 overflow-hidden print:h-auto print:overflow-visible print:bg-white">
+    <div className="flex h-screen bg-[#F5F7FB] dark:bg-[#09101D] text-[#172033] dark:text-slate-100 overflow-hidden print:h-auto print:overflow-visible print:bg-white">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[#2563EB] focus:text-white focus:text-sm focus:font-semibold focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[#315FE8] focus:text-white focus:text-sm focus:font-semibold focus:shadow-lg"
       >
         Skip to main content
       </a>
 
-      {/* Desktop / Tablet Collapsible Navigation Rail */}
+      {/* Desktop 238px Sidebar matching pro_app_ui */}
       <aside
         aria-label="Primary navigation"
-        className={cn(
-          'hidden md:flex flex-col shrink-0 bg-white dark:bg-[#0C1425] border-r border-[#E5E7EB] dark:border-[#1E2B45] transition-[width] duration-200 ease-out print:hidden',
-          isRailCollapsed ? 'w-[76px]' : 'w-64'
-        )}
+        className="hidden md:flex flex-col shrink-0 w-[210px] lg:w-[238px] bg-white dark:bg-[#0C1425] border-r border-[#E7EBF3] dark:border-[#1E2B45] px-[15px] py-[20px] print:hidden"
       >
-        <div
-          className={cn(
-            'h-16 px-4 border-b border-[#E5E7EB] dark:border-[#1E2B45] flex items-center',
-            isRailCollapsed ? 'justify-center' : 'justify-between'
-          )}
+        {/* Brand Header */}
+        <button
+          type="button"
+          onClick={() => handleNavigate('home')}
+          className="flex items-center gap-[10px] px-[10px] pt-[3px] pb-[26px] text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
         >
-          {!isRailCollapsed && (
-            <button
-              type="button"
-              onClick={() => handleNavigate('home')}
-              className="flex items-center gap-2.5 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
-            >
-              <div className="w-8 h-8 rounded-xl bg-[#2563EB] dark:bg-[#2F7CF6] text-white flex items-center justify-center shadow-sm">
-                <BookOpen className="w-4 h-4" />
-              </div>
-              <div className="leading-tight">
-                <span className="font-display text-base font-bold text-[#111827] dark:text-white block">
-                  PRO
-                </span>
-                <span className="text-[11px] text-[#64748B] dark:text-slate-400 font-medium block">
-                  Study Workspace
-                </span>
-              </div>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setIsRailCollapsed((prev) => !prev)}
-            aria-label={isRailCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            title={isRailCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl text-[#64748B] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#162038] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
-          >
-            {isRailCollapsed ? (
-              <PanelLeftOpen className="w-4 h-4" />
-            ) : (
-              <PanelLeftClose className="w-4 h-4" />
-            )}
-          </button>
-        </div>
+          <span className="w-[35px] h-[35px] rounded-[12px] bg-[#111B32] dark:bg-[#315FE8] text-white grid place-items-center text-[16px] font-extrabold tracking-[-1px] shadow-[0_7px_16px_rgba(17,27,50,0.14)] shrink-0">
+            P.
+          </span>
+          <span className="font-display text-[18px] font-extrabold tracking-[-0.9px] text-[#172033] dark:text-white leading-none">
+            pro<span className="text-[#315FE8] dark:text-[#60A5FA]">.</span>
+          </span>
+        </button>
 
-        {/* Desktop Quick Create Trigger */}
-        <div className="px-3 pt-3">
-          <button
-            type="button"
-            onClick={onOpenCreateSheet}
-            title={isRailCollapsed ? 'Create' : undefined}
-            className={cn(
-              'w-full flex items-center justify-center gap-2 min-h-[42px] rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] dark:bg-[#2F7CF6] dark:hover:bg-[#2563EB] text-white text-sm font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/50',
-              isRailCollapsed ? 'px-0' : 'px-3'
-            )}
-          >
-            <Plus className="w-4 h-4 shrink-0" />
-            {!isRailCollapsed && <span>Create</span>}
-          </button>
-        </div>
-
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        {/* Navigation Links */}
+        <nav className="flex-1 overflow-y-auto hide-scrollbar space-y-4">
           {NAV_GROUPS.map((group) => {
             const items = NAV_ITEMS.filter((item) => item.group === group);
             return (
-              <div key={group} className="space-y-1">
-                {!isRailCollapsed && (
-                  <p className="px-2.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#64748B] dark:text-slate-500 mb-1.5">
-                    {group}
-                  </p>
-                )}
+              <div key={group} className="grid gap-[3px]">
+                <p
+                  className={cn(
+                    'px-[11px] pb-[9px] text-[9px] font-extrabold uppercase tracking-[1.25px] text-[#9AA4B5] dark:text-slate-500',
+                    group === 'Tools & Library' && 'mt-[11px]'
+                  )}
+                >
+                  {group}
+                </p>
                 {items.map((item) => {
                   const Icon = item.icon;
                   const isActive =
                     activeTab === item.id ||
                     (item.id === 'notes' && activeTab === 'note-view');
+                  const badgeCount =
+                    item.id === 'questions' && questionNotesCount > 0
+                      ? questionNotesCount
+                      : item.id === 'notes' && notes.length > 0
+                        ? notes.length
+                        : null;
+
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => handleNavigate(item.id)}
-                      title={isRailCollapsed ? item.label : undefined}
                       aria-current={isActive ? 'page' : undefined}
                       className={cn(
-                        'relative w-full flex items-center gap-3 min-h-[40px] rounded-xl text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40',
-                        isRailCollapsed ? 'justify-center px-2' : 'px-3',
+                        'w-full flex items-center gap-[11px] px-[11px] py-[10px] rounded-[11px] text-left text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40',
                         isActive
-                          ? 'text-[#1D4ED8] dark:text-blue-300'
-                          : 'text-[#475569] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white hover:bg-[#F8FAFC] dark:hover:bg-[#162038]'
+                          ? 'text-[#315FE8] dark:text-[#60A5FA] bg-[#EDF2FF] dark:bg-[#1A2D55] font-bold'
+                          : 'text-[#69758B] dark:text-slate-400 font-semibold hover:bg-[#F6F8FC] dark:hover:bg-[#162038] hover:text-[#172033] dark:hover:text-white'
                       )}
                     >
-                      {isActive && (
-                        <motion.span
-                          layoutId="desktop-nav-active"
-                          transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                          className="absolute inset-0 rounded-xl bg-[#EFF6FF] dark:bg-[#1D325E] border border-[#DBEAFE] dark:border-[#3B82F6]/40"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <Icon
-                        className={cn(
-                          'w-[18px] h-[18px] relative z-10 shrink-0',
-                          isActive ? 'text-[#2563EB] dark:text-blue-400' : 'text-current'
-                        )}
-                      />
-                      {!isRailCollapsed && (
-                        <span className="relative z-10 truncate">{item.label}</span>
+                      <Icon className="w-[17px] h-[17px] shrink-0" />
+                      <span className="truncate flex-1">{item.label}</span>
+                      {badgeCount !== null && (
+                        <span
+                          className={cn(
+                            'text-[9px] font-bold rounded-[20px] px-[6px] py-[2px] tabular-nums',
+                            isActive
+                              ? 'bg-[#315FE8]/15 text-[#315FE8] dark:text-blue-200'
+                              : 'bg-[#F0F2F7] dark:bg-[#1A253B] text-[#8C97AA] dark:text-slate-400'
+                          )}
+                        >
+                          {badgeCount}
+                        </span>
                       )}
                     </button>
                   );
@@ -384,139 +436,250 @@ export function AppShell({
               </div>
             );
           })}
-
-          {!isRailCollapsed && (
-            <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#1E2B45]">
-              <p className="px-2.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#64748B] dark:text-slate-500 mb-2">
-                Recent History
-              </p>
-              <div className="space-y-0.5">
-                {notes.slice(0, 4).map((note) => {
-                  const origin = inferHistoryOrigin(note);
-                  return (
-                    <button
-                      key={note.id}
-                      type="button"
-                      onClick={() => onSelectNote(note.id)}
-                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-[#475569] dark:text-slate-400 hover:text-[#111827] dark:hover:text-white hover:bg-[#F8FAFC] dark:hover:bg-[#162038] transition-colors truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
-                    >
-                      <span className="shrink-0 opacity-80">
-                        {renderOriginIcon(origin, 'w-3.5 h-3.5')}
-                      </span>
-                      <span className="truncate">{note.title || 'Untitled Entry'}</span>
-                    </button>
-                  );
-                })}
-                {notes.length === 0 && (
-                  <p className="px-2.5 text-xs text-[#94A3B8] dark:text-slate-500">No history yet</p>
-                )}
-              </div>
-            </div>
-          )}
         </nav>
 
-        <div className="p-3 border-t border-[#E5E7EB] dark:border-[#1E2B45] space-y-2">
-          {!isRailCollapsed && <PWAInstallButton variant="sidebar" />}
-          <div
-            className={cn(
-              'flex items-center gap-2 px-2.5 py-1.5 text-xs text-[#64748B] dark:text-slate-400',
-              isRailCollapsed && 'justify-center px-0'
-            )}
-            title={isOnline ? 'Online · AI Ready' : `Offline · ${notes.length} cached`}
-          >
-            {isOnline ? (
-              <Wifi className="w-3.5 h-3.5 text-[#16A34A] dark:text-emerald-400 shrink-0" />
-            ) : (
-              <WifiOff className="w-3.5 h-3.5 text-[#F97316] dark:text-amber-400 shrink-0" />
-            )}
-            {!isRailCollapsed && (
-              <span className="truncate tabular-nums">
-                {isOnline
-                  ? 'Online · AI Ready'
-                  : `Offline · ${notes.length} item${notes.length === 1 ? '' : 's'} cached`}
+        {/* Sidebar Bottom Widget + Profile */}
+        <div className="mt-auto pt-2">
+          <div className="rounded-[14px] border border-[#E7EBF3] dark:border-[#24324D] bg-gradient-to-br from-[#FBFCFF] to-[#F5F8FF] dark:from-[#121B30] dark:to-[#16223D] p-[13px] mx-[3px] my-[12px]">
+            <div className="flex items-center justify-between text-[11px] font-bold text-[#172033] dark:text-white">
+              <span>Daily target</span>
+              <span className="text-[10px] font-extrabold text-[#315FE8] dark:text-[#60A5FA] tabular-nums">
+                {targetPct}%
               </span>
-            )}
+            </div>
+            <p className="text-[10px] text-[#748097] dark:text-slate-400 mt-[7px] mb-[10px] tabular-nums">
+              {effectiveActivity.todayCount} of {effectiveActivity.dailyGoalTarget} actions today
+            </p>
+            <div className="h-[6px] bg-[#E9EDF5] dark:bg-[#24324D] rounded-[20px] overflow-hidden">
+              <div
+                className="h-full rounded-[20px] bg-[#315FE8] dark:bg-[#3B82F6] transition-all duration-300"
+                style={{ width: `${targetPct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[9px] text-[#98A2B2] dark:text-slate-400 mt-[7px] tabular-nums">
+              <span>{effectiveActivity.streakDays}d streak</span>
+              <span>{notes.length} saved</span>
+            </div>
           </div>
+
           <button
             type="button"
             onClick={() => setIsSettingsOpen(true)}
-            title={isRailCollapsed ? 'Settings & Storage' : undefined}
-            aria-label="Settings and storage"
-            className={cn(
-              'w-full flex items-center gap-3 min-h-[40px] rounded-xl text-sm font-medium text-[#475569] dark:text-slate-300 hover:text-[#111827] dark:hover:text-white hover:bg-[#F8FAFC] dark:hover:bg-[#162038] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40',
-              isRailCollapsed ? 'justify-center px-2' : 'px-3'
-            )}
+            aria-label="Open settings and student workspace"
+            className="w-full border-t border-[#E7EBF3] dark:border-[#1E2B45] pt-[14px] px-[5px] flex items-center gap-[9px] text-left rounded-b-xl hover:opacity-85 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
           >
-            <Settings className="w-[18px] h-[18px] shrink-0" />
-            {!isRailCollapsed && <span>Settings</span>}
+            <span className="w-[32px] h-[32px] rounded-full bg-[#E7EDFF] dark:bg-[#1D325E] text-[#3558C6] dark:text-blue-300 grid place-items-center text-[10px] font-extrabold shrink-0">
+              S
+            </span>
+            <span className="min-w-0 flex-1">
+              <b className="block text-[11px] font-bold text-[#172033] dark:text-white truncate">
+                Student Workspace
+              </b>
+              <small className="block text-[9px] text-[#748097] dark:text-slate-400 truncate">
+                {isOnline ? 'Class 10 · WBBSE' : `Offline · ${notes.length} cached`}
+              </small>
+            </span>
+            <MoreHorizontal className="w-4 h-4 text-[#748097] dark:text-slate-400 shrink-0" />
           </button>
         </div>
       </aside>
 
-      {/* Main Workspace Column */}
+      {/* Main Content Column */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden print:overflow-visible">
-        {/* Compact Mobile Top App Bar matching Mockup 3 on Home and secondary tool views */}
-        {showMobileHeader && (
-          <header className="md:hidden sticky top-0 z-30 bg-[#F8FAFC]/95 dark:bg-[#09101D]/95 backdrop-blur-md pt-safe print:hidden">
-            <div className="h-[56px] px-4 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => handleNavigate('home')}
-                aria-label="Go to Study Hub"
-                className="flex items-center gap-2 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40 rounded-xl"
-              >
-                <span className="w-8 h-8 rounded-lg bg-[#2563EB] dark:bg-[#1B2A4A] border border-[#1D4ED8]/20 dark:border-[#2C406B] text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <BookOpen className="w-4 h-4 text-white dark:text-[#60A5FA]" />
-                </span>
-                <span className="px-2.5 py-0.5 rounded-md bg-white dark:bg-[#162038] border border-[#E5E7EB] dark:border-[#24324D] font-display text-xs font-bold tracking-wider text-[#111827] dark:text-slate-100">
-                  PRO
-                </span>
-                {activeTab !== 'home' && (
-                  <span className="font-display text-sm font-semibold text-[#475569] dark:text-slate-300 truncate">
-                    {activeTitle}
-                  </span>
-                )}
-              </button>
+        {/* Sticky Topbar matching pro_app_ui */}
+        <header className="sticky top-0 z-30 h-[57px] md:h-[67px] bg-white/90 dark:bg-[#09101D]/90 backdrop-blur-[16px] border-b border-[#E7EBF3] dark:border-[#1E2B45] px-[14px] md:px-[24px] lg:px-[31px] flex items-center justify-between gap-3 pt-safe shrink-0 print:hidden">
+          {/* Mobile Brand matching .mobile-brand */}
+          <button
+            type="button"
+            onClick={() => handleNavigate('home')}
+            className="flex md:hidden items-center gap-[7px] text-[14px] font-extrabold tracking-[-0.6px] text-[#172033] dark:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40 rounded-lg"
+          >
+            <span className="w-[27px] h-[27px] rounded-[9px] bg-[#111B32] dark:bg-[#315FE8] text-white grid place-items-center text-[13px] font-extrabold shrink-0">
+              P.
+            </span>
+            <span>
+              pro<span className="text-[#315FE8] dark:text-[#60A5FA]">.</span>
+            </span>
+          </button>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <PWAInstallButton variant="compact" />
-                <button
-                  type="button"
-                  onClick={handleQuickThemeToggle}
-                  aria-label={isEffectiveDark ? 'Switch to light mode' : 'Switch to dark mode'}
-                  title={isEffectiveDark ? 'Switch to light mode' : 'Switch to dark mode'}
-                  className="w-10 h-10 inline-flex items-center justify-center rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#475569] dark:text-slate-200 hover:text-[#111827] dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
-                >
-                  {isEffectiveDark ? (
-                    <Sun className="w-[18px] h-[18px]" />
-                  ) : (
-                    <Moon className="w-[18px] h-[18px]" />
-                  )}
-                </button>
-                {activeTab === 'home' ? (
+          {/* Desktop Breadcrumbs */}
+          <div className="hidden md:flex items-center gap-[9px] text-[11px] text-[#A0A9B8] dark:text-slate-400">
+            <button
+              type="button"
+              onClick={() => handleNavigate('home')}
+              className="hover:text-[#172033] dark:hover:text-white transition-colors"
+            >
+              Workspace
+            </button>
+            <span>›</span>
+            <b className="text-[#48546B] dark:text-slate-100 font-bold">{activeTitle}</b>
+          </div>
+
+          {/* Top Right Actions */}
+          <div className="flex items-center gap-[6px] md:gap-[9px] shrink-0">
+            {/* Desktop Global Search with Live Results Dropdown */}
+            <div ref={searchContainerRef} className="relative hidden md:block">
+              <form
+                onSubmit={handleGlobalSearchSubmit}
+                className="flex items-center gap-[8px] w-[220px] h-[35px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFE] dark:bg-[#131C31] rounded-[10px] px-[10px] text-[#9BA5B5] dark:text-slate-400 focus-within:border-[#315FE8] dark:focus-within:border-[#3B82F6] focus-within:bg-white dark:focus-within:bg-[#162038] transition-colors"
+              >
+                <Search className="w-[15px] h-[15px] shrink-0" />
+                <input
+                  type="text"
+                  value={globalQuery}
+                  onFocus={() => setIsSearchDropdownOpen(true)}
+                  onChange={(e) => {
+                    setGlobalQuery(e.target.value);
+                    setIsSearchDropdownOpen(true);
+                  }}
+                  placeholder="Search your workspace"
+                  aria-label="Search your workspace"
+                  className="min-w-0 w-full border-0 outline-0 bg-transparent text-[11px] text-[#172033] dark:text-slate-100 placeholder:text-[#9AA4B5] dark:placeholder:text-slate-500"
+                />
+                {globalQuery && (
                   <button
                     type="button"
-                    onClick={() => (onSearchHistory ? onSearchHistory() : handleNavigate('notes'))}
-                    aria-label="Search history"
-                    title="Search history"
-                    className="w-10 h-10 inline-flex items-center justify-center rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#475569] dark:text-slate-200 hover:text-[#111827] dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
+                    onClick={() => setGlobalQuery('')}
+                    aria-label="Clear search"
+                    className="text-[#9AA4B5] hover:text-[#172033] dark:hover:text-white"
                   >
-                    <Search className="w-[18px] h-[18px]" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setIsToolsOpen(true)}
-                    aria-label="Open study tools and settings"
-                    className="w-10 h-10 inline-flex items-center justify-center rounded-xl border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#475569] dark:text-slate-200 hover:text-[#111827] dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
-                  >
-                    <LayoutGrid className="w-[18px] h-[18px]" />
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 )}
-              </div>
+              </form>
+
+              {isSearchDropdownOpen && (
+                <div className="absolute right-0 mt-2 w-80 rounded-[14px] bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] shadow-[0_14px_38px_rgba(25,41,74,0.12)] dark:shadow-2xl p-2 z-50 space-y-2">
+                  {searchResults.tools.length > 0 && (
+                    <div>
+                      <p className="px-2 py-1 text-[10px] font-extrabold uppercase tracking-[0.08em] text-[#9AA4B5] dark:text-slate-500">
+                        Tools & Pages
+                      </p>
+                      <div className="space-y-0.5">
+                        {searchResults.tools.map((tool) => {
+                          const Icon = tool.icon;
+                          return (
+                            <button
+                              key={tool.id}
+                              type="button"
+                              onClick={() => {
+                                handleNavigate(tool.id);
+                                setGlobalQuery('');
+                              }}
+                              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] text-left hover:bg-[#F5F7FB] dark:hover:bg-[#1C2946] transition-colors"
+                            >
+                              <Icon className="w-4 h-4 text-[#315FE8] dark:text-[#60A5FA] shrink-0" />
+                              <span className="min-w-0 flex-1">
+                                <span className="block text-xs font-bold text-[#172033] dark:text-white truncate">
+                                  {tool.label}
+                                </span>
+                                <span className="block text-[11px] text-[#748097] dark:text-slate-400 truncate">
+                                  {tool.description}
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {searchResults.notes.length > 0 && (
+                    <div className="pt-1 border-t border-[#E7EBF3] dark:border-[#24324D]">
+                      <p className="px-2 py-1 text-[10px] font-extrabold uppercase tracking-[0.08em] text-[#9AA4B5] dark:text-slate-500">
+                        Saved Notes & Chats
+                      </p>
+                      <div className="space-y-0.5">
+                        {searchResults.notes.map((note) => {
+                          const origin = inferHistoryOrigin(note);
+                          return (
+                            <button
+                              key={note.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectNote(note.id);
+                                setIsSearchDropdownOpen(false);
+                                setGlobalQuery('');
+                              }}
+                              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] text-left hover:bg-[#F5F7FB] dark:hover:bg-[#1C2946] transition-colors"
+                            >
+                              <span className="text-[#748097] dark:text-slate-400 shrink-0">
+                                {renderOriginIcon(origin, 'w-3.5 h-3.5')}
+                              </span>
+                              <span className="text-xs font-semibold text-[#172033] dark:text-slate-100 truncate flex-1">
+                                {note.title || 'Untitled Entry'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {searchResults.tools.length === 0 && searchResults.notes.length === 0 && (
+                    <p className="px-3 py-4 text-center text-xs text-[#748097] dark:text-slate-400">
+                      No matching tools or saved notes.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
-          </header>
-        )}
+
+            {/* Mobile Bare Search Icon matching pro_app_ui */}
+            <button
+              type="button"
+              onClick={() => setIsMobileSearchOpen(true)}
+              aria-label="Search your workspace"
+              className="md:hidden w-[34px] h-[34px] text-[#9BA5B5] dark:text-slate-300 grid place-items-center"
+            >
+              <Search className="w-[17px] h-[17px]" />
+            </button>
+
+            <PWAInstallButton variant="compact" />
+
+            {/* Light / Dark Toggle */}
+            <button
+              type="button"
+              onClick={handleQuickThemeToggle}
+              aria-label={isEffectiveDark ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={isEffectiveDark ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="w-[33px] h-[33px] md:w-[35px] md:h-[35px] border border-[#E7EBF3] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#131C31] text-[#77839A] dark:text-slate-300 hover:text-[#172033] dark:hover:text-white grid place-items-center transition-colors"
+            >
+              {isEffectiveDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            {/* Notifications / Status */}
+            <button
+              type="button"
+              onClick={() =>
+                addToast({
+                  title: isOnline ? 'You are all caught up.' : 'Offline mode active',
+                  description:
+                    pendingSummaries.length > 0
+                      ? `${pendingSummaries.length} queued items will sync when online.`
+                      : `${effectiveActivity.todayCount}/${effectiveActivity.dailyGoalTarget} daily study actions completed.`,
+                  tone: isOnline ? 'info' : 'warning',
+                })
+              }
+              aria-label="Notifications"
+              className="relative w-[33px] h-[33px] md:w-[35px] md:h-[35px] border border-[#E7EBF3] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#131C31] text-[#77839A] dark:text-slate-300 hover:text-[#172033] dark:hover:text-white grid place-items-center transition-colors"
+            >
+              <Bell className="w-4 h-4" />
+              <span className="absolute w-[6px] h-[6px] rounded-full bg-[#E86A76] right-[7px] top-[7px] border border-white dark:border-[#131C31]" />
+            </button>
+
+            {/* Profile / Settings Button */}
+            <button
+              type="button"
+              onClick={() => setIsSettingsOpen(true)}
+              aria-label="Profile & Settings"
+              title="Settings & Storage"
+              className="w-[33px] h-[33px] md:w-[35px] md:h-[35px] border border-[#E7EBF3] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#131C31] text-[#77839A] dark:text-slate-300 hover:text-[#172033] dark:hover:text-white grid place-items-center transition-colors"
+            >
+              <User className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
 
         {/* Offline / Sync Banner */}
         {topBanner && <div className="print:hidden">{topBanner}</div>}
@@ -528,216 +691,219 @@ export function AppShell({
           className={cn(
             'flex-1 overflow-x-hidden focus:outline-none print:overflow-visible print:pb-0',
             isStudyChatActive
-              ? 'overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0'
-              : 'overflow-y-auto pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8'
+              ? 'overflow-y-auto pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-[40px]'
+              : 'overflow-y-auto pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-[60px]'
           )}
         >
           {children}
         </main>
 
-        {/* Mobile Bottom Navigation Bar (5 Confirmed Tabs matching Mockups 1-4) */}
+        {/* Flat 5-Button Mobile Bottom Navigation matching pro_app_ui */}
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#09101D]/95 backdrop-blur-md border-t border-[#E5E7EB] dark:border-[#1E2B45] pb-safe print:hidden"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(68px+env(safe-area-inset-bottom))] bg-white/96 dark:bg-[#0C1425]/96 backdrop-blur-[15px] border-t border-[#E7EBF3] dark:border-[#1E2B45] flex justify-around items-center px-[5px] pb-[calc(7px+env(safe-area-inset-bottom))] pt-[7px] print:hidden"
         >
-          <div className="grid grid-cols-5 items-end h-16 px-1 pb-1">
-            <button
-              type="button"
-              onClick={() => handleNavigate('home')}
-              aria-current={activeTab === 'home' ? 'page' : undefined}
-              className={cn(
-                'relative flex flex-col items-center justify-center min-h-[48px] rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40',
-                activeTab === 'home'
-                  ? 'text-[#2563EB] dark:text-[#3B82F6]'
-                  : 'text-[#64748B] dark:text-slate-400'
-              )}
-            >
-              {activeTab === 'home' && (
-                <motion.span
-                  layoutId="mobile-nav-indicator"
-                  className="absolute -top-1.5 w-14 h-[2.5px] rounded-full bg-[#2563EB] dark:bg-[#3B82F6]"
-                  aria-hidden="true"
-                />
-              )}
-              <Home className={cn('w-5 h-5', activeTab === 'home' && 'fill-current')} />
-              <span className="text-[11px] font-medium mt-1 whitespace-nowrap">Home</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => handleNavigate('home')}
+            aria-current={activeTab === 'home' ? 'page' : undefined}
+            className={cn(
+              'min-w-[51px] flex flex-col items-center justify-center gap-[3px] text-[9px] font-bold transition-colors focus-visible:outline-none',
+              activeTab === 'home'
+                ? 'text-[#315FE8] dark:text-[#60A5FA]'
+                : 'text-[#919CAF] dark:text-slate-400'
+            )}
+          >
+            <LayoutGrid className={cn('w-[18px] h-[18px]', activeTab === 'home' && 'stroke-[2.2]')} />
+            <span>Home</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => handleNavigate('study')}
-              aria-current={isStudyChatActive ? 'page' : undefined}
-              className={cn(
-                'relative flex flex-col items-center justify-center min-h-[48px] rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40',
-                isStudyChatActive
-                  ? 'text-[#2563EB] dark:text-white'
-                  : 'text-[#64748B] dark:text-slate-400'
-              )}
-            >
-              {isStudyChatActive && (
-                <motion.span
-                  layoutId="mobile-nav-indicator"
-                  className="absolute -top-1.5 w-14 h-[2.5px] rounded-full bg-[#2563EB] dark:bg-white"
-                  aria-hidden="true"
-                />
-              )}
-              <MessageSquare className={cn('w-5 h-5', isStudyChatActive && 'fill-current')} />
-              <span className="text-[11px] font-medium mt-1 whitespace-nowrap">Study Chat</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => handleNavigate('new')}
+            aria-current={activeTab === 'new' ? 'page' : undefined}
+            className={cn(
+              'min-w-[51px] flex flex-col items-center justify-center gap-[3px] text-[9px] font-bold transition-colors focus-visible:outline-none',
+              activeTab === 'new'
+                ? 'text-[#315FE8] dark:text-[#60A5FA]'
+                : 'text-[#919CAF] dark:text-slate-400'
+            )}
+          >
+            <FilePlus2 className={cn('w-[18px] h-[18px]', activeTab === 'new' && 'stroke-[2.2]')} />
+            <span>Summary</span>
+          </button>
 
-            {/* Elevated Cobalt Center Create Action */}
-            <motion.button
-              type="button"
-              onClick={onOpenCreateSheet}
-              whileTap={{ scale: 0.94 }}
-              aria-label="Create or start a new study tool"
-              className="flex flex-col items-center justify-end min-h-[54px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/50 rounded-xl"
-            >
-              <span className="-mt-4 flex items-center justify-center w-12 h-11 rounded-2xl bg-[#2563EB] dark:bg-[#3B82F6] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] text-white shadow-[0_6px_22px_rgba(59,130,246,0.48)] border border-white/15 transition-colors">
-                <Plus className="w-5 h-5 stroke-[2.25]" />
-              </span>
-              <span className="text-[11px] font-medium mt-1 text-[#64748B] dark:text-slate-300 whitespace-nowrap">
-                Create
-              </span>
-            </motion.button>
+          <button
+            type="button"
+            onClick={() => handleNavigate('study')}
+            aria-current={isStudyChatActive ? 'page' : undefined}
+            className={cn(
+              'min-w-[51px] flex flex-col items-center justify-center gap-[3px] text-[9px] font-bold transition-colors focus-visible:outline-none',
+              isStudyChatActive
+                ? 'text-[#315FE8] dark:text-[#60A5FA]'
+                : 'text-[#919CAF] dark:text-slate-400'
+            )}
+          >
+            <MessageSquare className={cn('w-[18px] h-[18px]', isStudyChatActive && 'stroke-[2.2]')} />
+            <span>Study</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => (onOpenPracticeTab ? onOpenPracticeTab() : handleNavigate('practice'))}
-              aria-current={isPracticeSection ? 'page' : undefined}
-              className={cn(
-                'relative flex flex-col items-center justify-center min-h-[48px] rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40',
-                isPracticeSection
-                  ? 'text-[#2563EB] dark:text-white'
-                  : 'text-[#64748B] dark:text-slate-400'
-              )}
-            >
-              {isPracticeSection && (
-                <motion.span
-                  layoutId="mobile-nav-indicator"
-                  className="absolute -top-1.5 w-14 h-[2.5px] rounded-full bg-[#2563EB] dark:bg-white"
-                  aria-hidden="true"
-                />
-              )}
-              <ListChecks className="w-5 h-5" />
-              <span className="text-[11px] font-medium mt-1 whitespace-nowrap">Practice</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => handleNavigate('practice')}
+            aria-current={activeTab === 'practice' ? 'page' : undefined}
+            className={cn(
+              'min-w-[51px] flex flex-col items-center justify-center gap-[3px] text-[9px] font-bold transition-colors focus-visible:outline-none',
+              activeTab === 'practice'
+                ? 'text-[#315FE8] dark:text-[#60A5FA]'
+                : 'text-[#919CAF] dark:text-slate-400'
+            )}
+          >
+            <ListChecks className={cn('w-[18px] h-[18px]', activeTab === 'practice' && 'stroke-[2.2]')} />
+            <span>Practice</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => handleNavigate('notes')}
-              aria-current={isHistorySection ? 'page' : undefined}
-              className={cn(
-                'relative flex flex-col items-center justify-center min-h-[48px] rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40',
-                isHistorySection
-                  ? 'text-[#2563EB] dark:text-[#3B82F6]'
-                  : 'text-[#64748B] dark:text-slate-400'
-              )}
-            >
-              {isHistorySection && (
-                <motion.span
-                  layoutId="mobile-nav-indicator"
-                  className="absolute -top-1.5 w-14 h-[2.5px] rounded-full bg-[#2563EB] dark:bg-[#3B82F6]"
-                  aria-hidden="true"
-                />
-              )}
-              <HistoryIcon className="w-5 h-5" />
-              <span className="text-[11px] font-medium mt-1 whitespace-nowrap">History</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setIsToolsOpen(true)}
+            aria-expanded={isToolsOpen}
+            className={cn(
+              'min-w-[51px] flex flex-col items-center justify-center gap-[3px] text-[9px] font-bold transition-colors focus-visible:outline-none',
+              isMoreSection
+                ? 'text-[#315FE8] dark:text-[#60A5FA]'
+                : 'text-[#919CAF] dark:text-slate-400'
+            )}
+          >
+            <MoreHorizontal className={cn('w-[18px] h-[18px]', isMoreSection && 'stroke-[2.2]')} />
+            <span>More</span>
+          </button>
         </nav>
       </div>
 
-      {/* All Study Tools & Settings Quick Sheet */}
+      {/* Mobile Search Sheet */}
+      <BottomSheet
+        isOpen={isMobileSearchOpen}
+        onClose={() => setIsMobileSearchOpen(false)}
+        title="Search Workspace"
+        description="Jump to any tool or saved note."
+      >
+        <div className="space-y-4">
+          <form onSubmit={handleGlobalSearchSubmit} className="relative">
+            <Search className="w-4 h-4 text-[#748097] dark:text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={mobileSearchInputRef}
+              type="text"
+              value={globalQuery}
+              onChange={(e) => setGlobalQuery(e.target.value)}
+              placeholder="Search tools, notes, topics..."
+              className="w-full h-11 pl-10 pr-4 rounded-[12px] bg-[#F5F7FB] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D] text-sm text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+            />
+          </form>
+
+          {searchResults.tools.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#748097] dark:text-slate-400">
+                Tools
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {searchResults.tools.map((tool) => {
+                  const Icon = tool.icon;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => handleNavigate(tool.id)}
+                      className="flex items-center gap-2 p-2.5 rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#162038] text-left text-xs font-semibold text-[#172033] dark:text-white"
+                    >
+                      <Icon className="w-4 h-4 text-[#315FE8] dark:text-[#60A5FA] shrink-0" />
+                      <span className="truncate">{tool.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {searchResults.notes.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#748097] dark:text-slate-400">
+                Saved Notes
+              </p>
+              <div className="space-y-1.5">
+                {searchResults.notes.map((note) => (
+                  <button
+                    key={note.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectNote(note.id);
+                      setIsMobileSearchOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 p-3 rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] text-left text-xs font-semibold text-[#172033] dark:text-white"
+                  >
+                    <span className="truncate">{note.title || 'Untitled Entry'}</span>
+                    <ChevronRight className="w-4 h-4 text-[#748097] shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </BottomSheet>
+
+      {/* Mobile More Tools & Library Sheet matching pro_app_ui .more-sheet */}
       <BottomSheet
         isOpen={isToolsOpen}
         onClose={() => setIsToolsOpen(false)}
-        title="Workspace & Tools"
-        description="Jump to any study mode, search history, or adjust settings."
+        title="More tools"
       >
-        <div className="space-y-5">
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-[8px]">
+            {NAV_ITEMS.filter((item) => MORE_TOOL_IDS.includes(item.id)).map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                activeTab === item.id || (item.id === 'notes' && activeTab === 'note-view');
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavigate(item.id)}
+                  className={cn(
+                    'flex flex-col items-center justify-center text-center px-[7px] py-[12px] rounded-[12px] border transition-colors',
+                    isActive
+                      ? 'bg-[#EDF2FF] dark:bg-[#1D325E] border-[#B9CAFF] dark:border-[#3B82F6] text-[#315FE8] dark:text-blue-300'
+                      : 'bg-white dark:bg-[#131C31] border-[#E7EBF3] dark:border-[#24324D] text-[#5D6A80] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-[#18233E]'
+                  )}
+                >
+                  <Icon className="w-[18px] h-[18px] text-[#315FE8] dark:text-[#60A5FA] mb-[6px]" />
+                  <span className="text-[10px] font-bold leading-tight">{item.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+
           <button
             type="button"
             onClick={() => {
               setIsToolsOpen(false);
               setIsSettingsOpen(true);
             }}
-            className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D] hover:border-[#3B82F6]/50 text-left transition-colors"
+            className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-[14px] bg-[#F5F8FF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D] text-left"
           >
             <span className="flex items-center gap-3">
-              <span className="w-9 h-9 rounded-xl bg-[#EFF6FF] dark:bg-[#1D325E] text-[#2563EB] dark:text-blue-400 flex items-center justify-center">
+              <span className="w-8 h-8 rounded-[10px] bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-400 flex items-center justify-center">
                 <Settings className="w-4 h-4" />
               </span>
               <span>
-                <span className="block font-display text-sm font-semibold text-[#111827] dark:text-white">
-                  App Settings & Daily Goal
+                <span className="block text-xs font-bold text-[#172033] dark:text-white">
+                  Settings & Daily Target
                 </span>
-                <span className="block text-xs text-[#64748B] dark:text-slate-400">
+                <span className="block text-[10px] text-[#748097] dark:text-slate-400">
                   Theme, goal target ({studyActivity.dailyGoalTarget}/day), offline cache
                 </span>
               </span>
             </span>
+            <ChevronRight className="w-4 h-4 text-[#748097]" />
           </button>
-
-          {NAV_GROUPS.filter((g) => g !== 'Workspace').map((group) => {
-            const items = NAV_ITEMS.filter((item) => item.group === group);
-            return (
-              <div key={group} className="space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[#64748B] dark:text-slate-400">
-                  {group}
-                </h3>
-                <div className="space-y-2">
-                  {items.map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <ToolShortcut
-                        key={item.id}
-                        title={item.label}
-                        description={item.description}
-                        icon={<Icon className="w-5 h-5" />}
-                        onClick={() => handleNavigate(item.id)}
-                        tone={
-                          group === 'Practice & Revise'
-                            ? 'warning'
-                            : group === 'Library'
-                            ? 'success'
-                            : 'blue'
-                        }
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-
-          {notes.length > 0 && (
-            <div className="space-y-2 pt-2 border-t border-[#E5E7EB] dark:border-[#24324D]">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[#64748B] dark:text-slate-400">
-                Recent History
-              </h3>
-              <div className="space-y-1">
-                {notes.slice(0, 4).map((note) => (
-                  <button
-                    key={note.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectNote(note.id);
-                      setIsToolsOpen(false);
-                    }}
-                    className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-xl bg-[#F8FAFC] dark:bg-[#0E1628] hover:bg-[#EFF6FF] dark:hover:bg-[#18233E] text-left text-sm text-[#111827] dark:text-slate-100 transition-colors"
-                  >
-                    <span className="truncate font-medium">
-                      {note.title || 'Untitled Entry'}
-                    </span>
-                    <span className="text-xs text-[#64748B] dark:text-slate-400 shrink-0">
-                      {note.date ? new Date(note.date).toLocaleDateString() : 'Saved'}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </BottomSheet>
 
@@ -750,8 +916,8 @@ export function AppShell({
         maxWidthClass="sm:max-w-md"
       >
         <div className="space-y-4">
-          <div className="space-y-2 p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D]">
-            <span className="text-xs font-semibold uppercase tracking-[0.04em] text-[#64748B] dark:text-slate-400 block">
+          <div className="space-y-2 p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D]">
+            <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#748097] dark:text-slate-400 block">
               Appearance
             </span>
             <SegmentedControl<ThemeMode>
@@ -762,20 +928,20 @@ export function AppShell({
               value={theme}
               onChange={setTheme}
               options={[
-                { value: 'dark', label: 'Dark', icon: <Moon className="w-3.5 h-3.5" /> },
                 { value: 'light', label: 'Light', icon: <Sun className="w-3.5 h-3.5" /> },
+                { value: 'dark', label: 'Dark', icon: <Moon className="w-3.5 h-3.5" /> },
                 { value: 'system', label: 'Auto', icon: <Monitor className="w-3.5 h-3.5" /> },
               ]}
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D]">
+          <div className="flex items-center justify-between gap-3 p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D]">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-sm font-medium text-[#111827] dark:text-slate-100">
-                <Target className="w-4 h-4 text-[#2563EB] dark:text-blue-400 shrink-0" />
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-[#172033] dark:text-slate-100">
+                <Target className="w-4 h-4 text-[#315FE8] dark:text-blue-400 shrink-0" />
                 <span>Daily Goal Target</span>
               </div>
-              <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+              <p className="text-xs text-[#748097] dark:text-slate-400 mt-0.5">
                 Study actions per day
               </p>
             </div>
@@ -785,11 +951,11 @@ export function AppShell({
                 onClick={() => setDailyGoalTarget(studyActivity.dailyGoalTarget - 5)}
                 disabled={studyActivity.dailyGoalTarget <= 5}
                 aria-label="Decrease daily goal"
-                className="w-9 h-9 rounded-lg border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#111827] dark:text-slate-100 hover:bg-[#F1F5F9] dark:hover:bg-[#1C2946] inline-flex items-center justify-center disabled:opacity-40"
+                className="w-9 h-9 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#172033] dark:text-slate-100 hover:bg-[#F5F7FB] dark:hover:bg-[#1C2946] inline-flex items-center justify-center disabled:opacity-40"
               >
                 <Minus className="w-4 h-4" />
               </button>
-              <span className="min-w-[34px] text-center font-display font-bold text-sm text-[#111827] dark:text-white tabular-nums">
+              <span className="min-w-[34px] text-center font-display font-bold text-sm text-[#172033] dark:text-white tabular-nums">
                 {studyActivity.dailyGoalTarget}
               </span>
               <button
@@ -797,15 +963,15 @@ export function AppShell({
                 onClick={() => setDailyGoalTarget(studyActivity.dailyGoalTarget + 5)}
                 disabled={studyActivity.dailyGoalTarget >= 100}
                 aria-label="Increase daily goal"
-                className="w-9 h-9 rounded-lg border border-[#E5E7EB] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#111827] dark:text-slate-100 hover:bg-[#F1F5F9] dark:hover:bg-[#1C2946] inline-flex items-center justify-center disabled:opacity-40"
+                className="w-9 h-9 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#172033] dark:text-slate-100 hover:bg-[#F5F7FB] dark:hover:bg-[#1C2946] inline-flex items-center justify-center disabled:opacity-40"
               >
                 <Plus className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1628] border border-[#E5E7EB] dark:border-[#24324D]">
-            <span className="text-sm font-medium text-[#111827] dark:text-slate-100">
+          <div className="flex items-center justify-between gap-3 p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D]">
+            <span className="text-sm font-semibold text-[#172033] dark:text-slate-100">
               Connection Status
             </span>
             <StatusPill
@@ -816,51 +982,46 @@ export function AppShell({
             </StatusPill>
           </div>
 
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#24324D] divide-y divide-[#E5E7EB] dark:divide-[#24324D] bg-white dark:bg-[#131C31]">
+          <div className="rounded-[14px] border border-[#E7EBF3] dark:border-[#24324D] divide-y divide-[#E7EBF3] dark:divide-[#24324D] bg-white dark:bg-[#131C31]">
             <div className="flex items-center justify-between px-4 py-3 text-sm">
-              <span className="text-[#475569] dark:text-slate-400">Saved History</span>
-              <span className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
+              <span className="text-[#748097] dark:text-slate-400">Saved Notes</span>
+              <span className="font-bold text-[#172033] dark:text-slate-100 tabular-nums">
                 {notes.length}
               </span>
             </div>
             <div className="flex items-center justify-between px-4 py-3 text-sm">
-              <span className="text-[#475569] dark:text-slate-400">Flashcard Decks</span>
-              <span className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
+              <span className="text-[#748097] dark:text-slate-400">Flashcard Decks</span>
+              <span className="font-bold text-[#172033] dark:text-slate-100 tabular-nums">
                 {flashcardSets.length}
               </span>
             </div>
             <div className="flex items-center justify-between px-4 py-3 text-sm">
-              <span className="text-[#475569] dark:text-slate-400">Practice Quizzes</span>
-              <span className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
+              <span className="text-[#748097] dark:text-slate-400">Mock Exams / Quizzes</span>
+              <span className="font-bold text-[#172033] dark:text-slate-100 tabular-nums">
                 {quizSets.length}
               </span>
             </div>
             <div className="flex items-center justify-between px-4 py-3 text-sm">
-              <span className="text-[#475569] dark:text-slate-400">Offline Sync Queue</span>
-              <span className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
+              <span className="text-[#748097] dark:text-slate-400">Offline Sync Queue</span>
+              <span className="font-bold text-[#172033] dark:text-slate-100 tabular-nums">
                 {pendingSummaries.length}
               </span>
             </div>
           </div>
-
-          <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">
-            Saved history, flashcard decks, and quizzes remain available offline in browser storage.
-            Generating new AI content requires an internet connection.
-          </p>
 
           <PWAInstallButton variant="sidebar" />
 
           <button
             type="button"
             onClick={() => setIsConfirmClearOpen(true)}
-            className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-[12px] border border-rose-200 dark:border-rose-500/35 text-[#C94D5B] dark:text-rose-300 hover:bg-[#FFF0F2] dark:hover:bg-rose-500/15 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35"
           >
             <Trash2 className="w-4 h-4" />
             <span>Clear Local Cached Library</span>
           </button>
 
           {clearedNotice && (
-            <p className="text-xs font-medium text-[#16A34A] dark:text-emerald-400 text-center">
+            <p className="text-xs font-semibold text-[#187B62] dark:text-emerald-400 text-center">
               Local library cleared.
             </p>
           )}
@@ -872,7 +1033,7 @@ export function AppShell({
         onClose={() => setIsConfirmClearOpen(false)}
         onConfirm={handleClearLibrary}
         title="Clear local library?"
-        description="This removes all saved history, flashcard decks, practice quizzes, and queued summaries stored on this device. This cannot be undone."
+        description="This removes all saved notes, flashcard decks, practice quizzes, and queued summaries stored on this device. This cannot be undone."
         confirmLabel="Clear Library"
         tone="danger"
       />

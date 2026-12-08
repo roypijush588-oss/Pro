@@ -1,15 +1,20 @@
 import React, { useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
+  ArrowRight,
+  BookOpen,
   Calculator,
-  ClipboardList,
-  GraduationCap,
+  CheckCircle2,
+  ChevronRight,
+  ClipboardCheck,
+  FileText,
   HelpCircle,
-  NotebookPen,
-  Sparkles,
+  Plus,
+  TrendingUp,
 } from 'lucide-react';
 import {
   getEffectiveStudyActivity,
+  getLocalDateKey,
   useStore,
   type FlashcardSet,
   type Note,
@@ -20,7 +25,7 @@ import {
   HISTORY_ORIGIN_META,
   inferHistoryOrigin,
 } from '../lib/historyUtils';
-import { Surface } from './ui/Surface';
+import { PageHeader } from './ui/Typography';
 import { cn } from '../lib/utils';
 
 export type AppTab =
@@ -66,6 +71,52 @@ type JumpBackItem =
       quiz: QuizSet;
     };
 
+const SUBJECT_TRACKERS = [
+  {
+    key: 'math',
+    abbr: 'M',
+    name: 'Mathematics',
+    keywords: ['math', 'algebra', 'trigonometry', 'geometry', 'quadratic', 'calculus'],
+    fallbackHint: 'Algebra · Geometry & Trigonometry',
+    iconClass: 'bg-[#EDF1FF] dark:bg-blue-500/15 text-[#4863D3] dark:text-blue-300',
+    barClass: 'bg-[#315FE8]',
+  },
+  {
+    key: 'ps',
+    abbr: 'PS',
+    name: 'Physical Science',
+    keywords: ['physics', 'chemistry', 'physical', 'light', 'electricity', 'ohm', 'gas', 'acid'],
+    fallbackHint: 'Light · Current Electricity & Chemistry',
+    iconClass: 'bg-[#E8F5F6] dark:bg-teal-500/15 text-[#267F87] dark:text-teal-300',
+    barClass: 'bg-[#278889]',
+  },
+  {
+    key: 'ls',
+    abbr: 'LS',
+    name: 'Life Science',
+    keywords: ['biology', 'life', 'neuron', 'cell', 'genetics', 'evolution', 'coordination', 'plant'],
+    fallbackHint: 'Control & Coordination',
+    iconClass: 'bg-[#EFF7ED] dark:bg-emerald-500/15 text-[#4C8751] dark:text-emerald-300',
+    barClass: 'bg-[#4D955D]',
+  },
+  {
+    key: 'hist',
+    abbr: 'H',
+    name: 'History',
+    keywords: ['history', 'geography', 'india', 'swadeshi', 'river', 'climate', 'bengal', 'freedom'],
+    fallbackHint: 'Modern India · National Movement',
+    iconClass: 'bg-[#FFF1E5] dark:bg-amber-500/15 text-[#B87529] dark:text-amber-300',
+    barClass: 'bg-[#C27A25]',
+  },
+];
+
+function getTimeGreeting(date = new Date()): string {
+  const hr = date.getHours();
+  if (hr < 12) return 'Good morning.';
+  if (hr < 17) return 'Good afternoon.';
+  return 'Good evening.';
+}
+
 export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps) {
   const {
     notes,
@@ -81,11 +132,44 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
     1,
     activity.dailyGoalTarget > 0 ? activity.todayCount / activity.dailyGoalTarget : 0
   );
-  const goalMet = activity.todayCount >= activity.dailyGoalTarget;
+  const progressPercent = Math.round(progressRatio * 100);
+  const remainingActions = Math.max(0, activity.dailyGoalTarget - activity.todayCount);
 
-  const ringRadius = 46;
+  const ringRadius = 31;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - progressRatio);
+
+  const todayFormatted = useMemo(() => {
+    const now = new Date();
+    const weekday = now.toLocaleDateString('en-US', { weekday: 'long' });
+    const rest = now.toLocaleDateString('en-US', {
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    return `${weekday} · ${rest}`;
+  }, []);
+
+  const { totalCards, masteredCards, masteryPct } = useMemo(() => {
+    let total = 0;
+    let mastered = 0;
+    for (const set of flashcardSets) {
+      for (const card of set.cards) {
+        total += 1;
+        if (card.mastery === 'mastered') mastered += 1;
+      }
+    }
+    return {
+      totalCards: total,
+      masteredCards: mastered,
+      masteryPct: total > 0 ? Math.round((mastered / total) * 100) : 0,
+    };
+  }, [flashcardSets]);
+
+  const notesTodayCount = useMemo(() => {
+    const todayKey = getLocalDateKey();
+    return notes.filter((n) => n.date.startsWith(todayKey)).length;
+  }, [notes]);
 
   const jumpBackItems = useMemo<JumpBackItem[]>(() => {
     const items: JumpBackItem[] = [];
@@ -111,8 +195,8 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
         sortTime: Number.isFinite(ts)
           ? ts
           : Number.isFinite(fallbackNum) && fallbackNum > 1_000_000_000_000
-          ? fallbackNum
-          : 0,
+            ? fallbackNum
+            : 0,
         set,
       });
     }
@@ -127,295 +211,575 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
         sortTime: Number.isFinite(ts)
           ? ts
           : Number.isFinite(fallbackNum) && fallbackNum > 1_000_000_000_000
-          ? fallbackNum
-          : 0,
+            ? fallbackNum
+            : 0,
         quiz,
       });
     }
 
-    return items.sort((a, b) => b.sortTime - a.sortTime).slice(0, 8);
+    return items.sort((a, b) => b.sortTime - a.sortTime);
   }, [notes, flashcardSets, quizSets]);
 
-  // Exact 2x2 Study Modes grid matching Mockup 3 (other tools remain under the + Create sheet)
-  const studyModes: Array<{
+  const subjectProgressRows = useMemo(() => {
+    return SUBJECT_TRACKERS.map((subj) => {
+      const matchingNotes = notes.filter((n) => {
+        const hay = `${n.title} ${n.folder} ${n.originDetail || ''}`.toLowerCase();
+        return subj.keywords.some((kw) => hay.includes(kw));
+      });
+      const matchingDecks = flashcardSets.filter((s) =>
+        subj.keywords.some((kw) => s.title.toLowerCase().includes(kw))
+      );
+      const count = matchingNotes.length + matchingDecks.length;
+      const pct = count === 0 ? 0 : Math.min(100, count * 20);
+      return {
+        ...subj,
+        count,
+        pct,
+        latestTitle: matchingNotes[0]?.title || matchingDecks[0]?.title || null,
+      };
+    });
+  }, [notes, flashcardSets]);
+
+  const latestTopic = jumpBackItems[0]?.title;
+
+  const quickTools: Array<{
     tab: AppTab;
     label: string;
+    subtitle: string;
     icon: React.ReactNode;
   }> = [
     {
-      tab: 'homework',
-      label: 'Homework Solver',
-      icon: <Calculator className="w-4 h-4" />,
+      tab: 'new',
+      label: 'Summarise',
+      subtitle: 'Book or text',
+      icon: <FileText className="w-[16px] h-[16px]" />,
     },
     {
       tab: 'questions',
-      label: 'Question Bank',
-      icon: <HelpCircle className="w-4 h-4" />,
+      label: 'Questions',
+      subtitle: 'Exam practice',
+      icon: <HelpCircle className="w-[16px] h-[16px]" />,
     },
     {
-      tab: 'notemaker',
-      label: 'Quick Notes',
-      icon: <NotebookPen className="w-4 h-4" />,
-    },
-    {
-      tab: 'exam',
-      label: 'Exam Quiz',
-      icon: <GraduationCap className="w-4 h-4" />,
+      tab: 'homework',
+      label: 'Homework',
+      subtitle: 'Step by step',
+      icon: <Calculator className="w-[16px] h-[16px]" />,
     },
   ];
 
-  return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 md:px-8 py-2.5 sm:py-6 space-y-5 sm:space-y-6">
-      {/* Daily Mastery Goal Hero Card — matching Mockup 3 */}
-      <Surface
-        variant="elevated"
-        padding="none"
-        className="p-4 sm:p-6 bg-gradient-to-br from-white via-[#F8FAFF] to-[#EFF6FF]/60 dark:from-[#121B30] dark:via-[#141F38] dark:to-[#182545]"
-      >
-        <h1 className="font-display text-lg sm:text-xl font-bold text-[#111827] dark:text-white tracking-tight mb-3.5">
-          Daily Mastery Goal
-        </h1>
+  const handleOpenJumpBack = (item: JumpBackItem) => {
+    if (item.kind === 'note') {
+      const origin = inferHistoryOrigin(item.note);
+      if (origin === 'chat') {
+        onResumeChat(item.note.id);
+      } else {
+        onOpenNote(item.note.id);
+      }
+      return;
+    }
+    if (item.kind === 'flashcards') {
+      setActiveFlashcardSetId(item.set.id);
+      onNavigate('flashcards');
+      return;
+    }
+    setActiveQuizSetId(item.quiz.id);
+    onNavigate('exam');
+  };
 
-        <div className="grid grid-cols-2 items-center gap-3 sm:gap-6">
-          {/* Circular Goal Ring */}
-          <div className="flex justify-center">
-            <div className="relative w-[118px] h-[118px] sm:w-[132px] sm:h-[132px] flex items-center justify-center">
-              <svg className="w-full h-full -rotate-90" viewBox="0 0 116 116" aria-hidden="true">
+  return (
+    <div className="max-w-[1480px] mx-auto px-[14px] py-[18px] md:px-[24px] lg:px-[31px] md:py-[28px] space-y-[15px]">
+      <PageHeader
+        eyebrow="Your learning space"
+        title={getTimeGreeting()}
+        description="Pick up where you left off and make today count."
+        className="mb-[20px]"
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => onNavigate('revision')}
+              className="hidden sm:inline-flex items-center justify-center min-h-[36px] px-[13px] py-[9px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[11px] font-bold hover:border-[#C3CDE0] hover:shadow-[0_4px_18px_rgba(25,41,74,0.045)] transition-all"
+            >
+              View plan
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('new')}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[33px] sm:min-h-[36px] px-[10px] sm:px-[13px] py-[8px] sm:py-[9px] rounded-[10px] bg-[#315FE8] hover:bg-[#2448C7] text-white text-[9px] sm:text-[11px] font-bold shadow-[0_5px_13px_rgba(49,95,232,0.22)] transition-all"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New summary</span>
+            </button>
+          </>
+        }
+      />
+
+      {/* Hero Banner matching pro_app_ui .dash-hero */}
+      <section className="relative overflow-hidden rounded-[21px] bg-[linear-gradient(112deg,#111C34_0%,#1D3156_62%,#2B4B88_100%)] text-white p-[19px] sm:px-[25px] sm:py-[23px] grid grid-cols-1 md:grid-cols-[minmax(0,1.25fr)_minmax(245px,0.75fr)] gap-[16px] md:gap-[24px] shadow-[0_16px_36px_rgba(22,39,68,0.16)]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-[13%] -top-[180px] w-[290px] h-[290px] rounded-full border border-white/10 shadow-[0_0_0_30px_rgba(255,255,255,0.03),0_0_0_60px_rgba(255,255,255,0.02)]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-[42px] -bottom-[120px] w-[180px] h-[180px] rounded-full border border-white/10 shadow-[0_0_0_24px_rgba(255,255,255,0.03)]"
+        />
+
+        <div className="relative z-10 flex flex-col justify-center">
+          <p className="text-[9px] uppercase tracking-[1.1px] text-[#AEBDDB] font-extrabold">
+            {todayFormatted}
+          </p>
+          <h2 className="font-display text-[22px] sm:text-[25px] font-extrabold tracking-[-1px] leading-[1.16] mt-[8px] mb-[6px]">
+            Small steps.
+            <br />
+            Strong results.
+          </h2>
+          <p className="text-[11px] text-[#BDC9DF] max-w-[440px] leading-relaxed mb-[17px]">
+            {latestTopic
+              ? `Your next study session is ready. Continue with "${latestTopic}" or start something new.`
+              : 'Your next study session is ready. Continue with Mathematics or start something new.'}
+          </p>
+          <div className="flex flex-wrap items-center gap-[8px]">
+            <button
+              type="button"
+              onClick={() => onNavigate('study')}
+              className="inline-flex items-center gap-1.5 min-h-[33px] px-[11px] py-[7px] rounded-[10px] bg-[#315FE8] hover:bg-[#2448C7] text-white text-[11px] font-bold shadow-[0_5px_13px_rgba(49,95,232,0.28)] transition-colors"
+            >
+              <span>Continue learning</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('practice')}
+              className="inline-flex items-center gap-1.5 min-h-[33px] px-[11px] py-[7px] rounded-[10px] bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.18] text-[#F2F5FC] text-[11px] font-bold transition-colors"
+            >
+              Quick practice
+            </button>
+          </div>
+        </div>
+
+        {/* Focus Progress Card matching .focus-card */}
+        <div className="relative z-10 self-center md:justify-self-end w-full md:max-w-[280px] rounded-[17px] border border-white/[0.15] bg-white/[0.06] backdrop-blur-[5px] px-[13px] py-[11px] sm:px-[16px] sm:py-[15px]">
+          <div className="flex items-center justify-between text-[10px] text-[#C8D3E7] font-bold">
+            <span>Today&apos;s focus</span>
+            <span>Daily target</span>
+          </div>
+          <div className="flex items-center gap-[14px] mt-[7px] sm:mt-[9px]">
+            <div className="relative w-[62px] h-[62px] sm:w-[76px] sm:h-[76px] shrink-0 flex items-center justify-center rounded-full bg-[#20365E]">
+              <svg className="w-full h-full -rotate-90" viewBox="0 0 76 76" aria-hidden="true">
                 <circle
-                  cx="58"
-                  cy="58"
+                  cx="38"
+                  cy="38"
                   r={ringRadius}
                   fill="none"
-                  stroke="currentColor"
-                  strokeWidth="10"
-                  className="text-[#E2E8F0] dark:text-[#233252]"
+                  stroke="rgba(255,255,255,0.12)"
+                  strokeWidth="6.5"
                 />
                 <circle
-                  cx="58"
-                  cy="58"
+                  cx="38"
+                  cy="38"
                   r={ringRadius}
                   fill="none"
-                  stroke={goalMet ? '#10B981' : '#2F7CF6'}
-                  strokeWidth="10"
+                  stroke="#B9E8EF"
+                  strokeWidth="6.5"
                   strokeLinecap="round"
                   strokeDasharray={ringCircumference}
                   strokeDashoffset={ringOffset}
                   className="transition-[stroke-dashoffset] duration-500 ease-out"
                 />
               </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3">
-                <span className="font-display text-xl sm:text-2xl font-bold text-[#111827] dark:text-white tabular-nums leading-none">
-                  {activity.todayCount}{' '}
-                  <span className="text-[#64748B] dark:text-slate-400 font-semibold text-sm sm:text-base">
-                    / {activity.dailyGoalTarget}
-                  </span>
-                </span>
-                <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-300 leading-tight mt-1">
-                  actions
-                </span>
-                <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-300 leading-tight">
-                  today
-                </span>
+              <strong className="absolute font-display text-[15px] sm:text-[18px] font-extrabold text-white tabular-nums">
+                {progressPercent}%
+              </strong>
+            </div>
+            <div className="flex-1 min-w-0">
+              <b className="block font-display text-[16px] font-extrabold text-white tabular-nums leading-tight">
+                {activity.todayCount} / {activity.dailyGoalTarget}
+              </b>
+              <span className="block text-[9px] text-[#BBC8DF]">
+                actions completed
+              </span>
+              <div className="h-[4px] rounded-[9px] bg-white/[0.15] overflow-hidden mt-[8px]">
+                <div
+                  className="h-full rounded-[9px] bg-[#B9E8EF] transition-all duration-300"
+                  style={{ width: `${progressPercent}%` }}
+                />
               </div>
+              <span className="block text-[9px] text-[#BBC8DF] mt-[6px]">
+                {remainingActions === 0
+                  ? 'Daily goal reached!'
+                  : `${remainingActions} action${remainingActions === 1 ? '' : 's'} to reach your goal`}
+              </span>
             </div>
           </div>
+        </div>
+      </section>
 
-          {/* Floating Streak Readout matching Mockup 3 */}
-          <div className="flex flex-col items-center justify-center text-center py-2">
-            <span className="text-xs sm:text-sm font-medium text-[#64748B] dark:text-slate-300">
-              Study Streak
-            </span>
-            <span className="font-display text-3xl sm:text-4xl font-extrabold text-[#111827] dark:text-white tabular-nums leading-tight my-1">
-              {activity.streakDays}
-            </span>
-            <span className="text-xs sm:text-sm text-[#64748B] dark:text-slate-300">
-              {activity.streakDays === 1 ? 'day active' : 'days active'}
-            </span>
+      {/* 4 Stat Cards matching .g4 */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-[8px] sm:gap-[15px]">
+        <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[11px] sm:px-[15px] sm:py-[14px] flex items-center gap-[8px] sm:gap-[11px] shadow-[0_4px_18px_rgba(25,41,74,0.045)]">
+          <div className="w-[31px] h-[31px] sm:w-[36px] sm:h-[36px] rounded-[9px] sm:rounded-[11px] bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-400 flex items-center justify-center shrink-0">
+            <BookOpen className="w-[17px] h-[17px]" />
           </div>
+          <div className="min-w-0">
+            <div className="font-display text-[17px] sm:text-[20px] font-extrabold text-[#172033] dark:text-white leading-[1.1] tracking-[-0.8px] tabular-nums">
+              {notes.length}
+            </div>
+            <div className="text-[8px] sm:text-[9px] font-semibold text-[#748097] dark:text-slate-400 mt-[4px] truncate">
+              Study items
+            </div>
+          </div>
+          <span className="hidden sm:inline ml-auto self-start text-[9px] font-extrabold text-[#187B62] dark:text-emerald-400">
+            +{notesTodayCount} today
+          </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('study')}
-          className="mt-4 w-full min-h-[46px] rounded-xl bg-[#2563EB] dark:bg-[#2F7CF6] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] text-white font-display font-semibold text-[15px] shadow-[0_6px_18px_rgba(47,124,246,0.28)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/50"
-        >
-          Continue Studying
-        </button>
-      </Surface>
+        <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[11px] sm:px-[15px] sm:py-[14px] flex items-center gap-[8px] sm:gap-[11px] shadow-[0_4px_18px_rgba(25,41,74,0.045)]">
+          <div className="w-[31px] h-[31px] sm:w-[36px] sm:h-[36px] rounded-[9px] sm:rounded-[11px] bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-[17px] h-[17px]" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-display text-[17px] sm:text-[20px] font-extrabold text-[#172033] dark:text-white leading-[1.1] tracking-[-0.8px] tabular-nums">
+              {activity.todayCount}
+            </div>
+            <div className="text-[8px] sm:text-[9px] font-semibold text-[#748097] dark:text-slate-400 mt-[4px] truncate">
+              Tasks completed
+            </div>
+          </div>
+          <span className="hidden sm:inline ml-auto self-start text-[9px] font-extrabold text-[#187B62] dark:text-emerald-400">
+            {activity.streakDays}d streak
+          </span>
+        </div>
 
-      {/* Jump Back In */}
-      <section className="space-y-3">
-        <h2 className="font-display text-lg font-bold text-[#111827] dark:text-white tracking-tight">
-          Jump Back In
-        </h2>
+        <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[11px] sm:px-[15px] sm:py-[14px] flex items-center gap-[8px] sm:gap-[11px] shadow-[0_4px_18px_rgba(25,41,74,0.045)]">
+          <div className="w-[31px] h-[31px] sm:w-[36px] sm:h-[36px] rounded-[9px] sm:rounded-[11px] bg-[#FFF4E7] dark:bg-amber-500/15 text-[#C27A25] dark:text-amber-400 flex items-center justify-center shrink-0">
+            <TrendingUp className="w-[17px] h-[17px]" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-display text-[17px] sm:text-[20px] font-extrabold text-[#172033] dark:text-white leading-[1.1] tracking-[-0.8px] tabular-nums">
+              {flashcardSets.length + quizSets.length}
+            </div>
+            <div className="text-[8px] sm:text-[9px] font-semibold text-[#748097] dark:text-slate-400 mt-[4px] truncate">
+              Decks &amp; exams
+            </div>
+          </div>
+          <span className="hidden sm:inline ml-auto self-start text-[9px] font-extrabold text-[#187B62] dark:text-amber-400">
+            This week
+          </span>
+        </div>
 
-        {jumpBackItems.length === 0 ? (
-          <Surface variant="elevated" padding="sm">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="font-display text-sm font-semibold text-[#111827] dark:text-slate-100">
-                  No recent topics yet
-                </p>
-                <p className="text-xs text-[#64748B] dark:text-slate-400 truncate mt-0.5">
-                  Start a chat, summary, or deck to jump back in here.
-                </p>
-              </div>
+        <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[11px] sm:px-[15px] sm:py-[14px] flex items-center gap-[8px] sm:gap-[11px] shadow-[0_4px_18px_rgba(25,41,74,0.045)]">
+          <div className="w-[31px] h-[31px] sm:w-[36px] sm:h-[36px] rounded-[9px] sm:rounded-[11px] bg-[#F3EFFF] dark:bg-purple-500/15 text-[#7954C7] dark:text-purple-400 flex items-center justify-center shrink-0">
+            <ClipboardCheck className="w-[17px] h-[17px]" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-display text-[17px] sm:text-[20px] font-extrabold text-[#172033] dark:text-white leading-[1.1] tracking-[-0.8px] tabular-nums">
+              {masteryPct}%
+            </div>
+            <div className="text-[8px] sm:text-[9px] font-semibold text-[#748097] dark:text-slate-400 mt-[4px] truncate">
+              Practice mastery
+            </div>
+          </div>
+          <span className="hidden sm:inline ml-auto self-start text-[9px] font-extrabold text-[#187B62] dark:text-purple-400">
+            {masteredCards}/{totalCards}
+          </span>
+        </div>
+      </div>
+
+      {/* Main 2-column Workspace matching .dash-columns */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.85fr)] gap-[11px] sm:gap-[15px] items-start">
+        {/* Left: Subject Progress + Recent Notes (when present) */}
+        <div className="space-y-[15px]">
+          <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[14px] sm:p-[18px] shadow-[0_4px_18px_rgba(25,41,74,0.045)]">
+            <div className="flex items-center justify-between gap-2 mb-[13px]">
+              <h2 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white tracking-[-0.25px]">
+                Subject progress
+              </h2>
               <button
                 type="button"
-                onClick={() => onNavigate('new')}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EFF6FF] dark:bg-[#1D325E] text-[#2563EB] dark:text-blue-300 text-xs font-semibold hover:bg-[#DBEAFE] dark:hover:bg-[#253F78] transition-colors"
+                onClick={() => onNavigate('revision')}
+                className="text-[10px] font-bold text-[#315FE8] dark:text-blue-400 hover:underline"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Summarize</span>
+                See study plan →
               </button>
             </div>
-          </Surface>
-        ) : (
-          <div className="hide-scrollbar flex gap-2.5 overflow-x-auto pb-1 snap-x snap-mandatory sm:grid sm:grid-cols-2 lg:grid-cols-3 sm:overflow-visible">
-            {jumpBackItems.map((item) => {
-              if (item.kind === 'note') {
-                const origin = inferHistoryOrigin(item.note);
-                const meta = HISTORY_ORIGIN_META[origin];
-                const timestamp = formatHistoryTimestamp(item.note.date);
-                const swatchClass =
-                  origin === 'chat'
-                    ? 'bg-[#2F7CF6]'
-                    : origin === 'summary'
-                    ? 'bg-[#14B87A]'
-                    : origin === 'questions'
-                    ? 'bg-[#FA8B28]'
-                    : 'bg-indigo-400';
-
-                return (
-                  <motion.button
-                    key={item.id}
-                    type="button"
-                    whileTap={{ scale: 0.985 }}
-                    onClick={() => {
-                      if (origin === 'chat') {
-                        onResumeChat(item.note.id);
-                      } else {
-                        onOpenNote(item.note.id);
-                      }
-                    }}
-                    className="snap-start shrink-0 w-[39vw] min-w-[144px] sm:w-auto text-left p-3.5 rounded-2xl bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] hover:border-[#BFDBFE] dark:hover:border-[#3B82F6]/60 transition-colors flex flex-col justify-between gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
-                  >
-                    <div className="space-y-1">
-                      <h3 className="font-display text-[15px] font-bold text-[#111827] dark:text-white line-clamp-2 leading-snug">
-                        {item.title}
-                      </h3>
-                      <p className="text-xs text-[#64748B] dark:text-slate-300">
-                        · {meta.label}
-                      </p>
-                    </div>
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-[#475569] dark:text-slate-300">
-                        <span className={cn('w-3 h-3 rounded-[4px] shrink-0', swatchClass)} />
-                        <span className="truncate">{meta.label}</span>
-                      </div>
-                      <p className="text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums truncate">
-                        {item.note.originDetail || 'Saved'} · {timestamp}
-                      </p>
-                    </div>
-                  </motion.button>
-                );
-              }
-
-              if (item.kind === 'flashcards') {
-                const total = item.set.cards.length;
-                const mastered = item.set.cards.filter((c) => c.mastery === 'mastered').length;
-
-                return (
-                  <motion.button
-                    key={item.id}
-                    type="button"
-                    whileTap={{ scale: 0.985 }}
-                    onClick={() => {
-                      setActiveFlashcardSetId(item.set.id);
-                      onNavigate('flashcards');
-                    }}
-                    className="snap-start shrink-0 w-[39vw] min-w-[144px] sm:w-auto text-left p-3.5 rounded-2xl bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] hover:border-[#BFDBFE] dark:hover:border-[#3B82F6]/60 transition-colors flex flex-col justify-between gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
-                  >
-                    <div className="space-y-1">
-                      <h3 className="font-display text-[15px] font-bold text-[#111827] dark:text-white line-clamp-2 leading-snug">
-                        {item.title}
-                      </h3>
-                      <p className="text-xs text-[#64748B] dark:text-slate-300 tabular-nums">
-                        · {total} Card{total === 1 ? '' : 's'}
-                      </p>
-                    </div>
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-[#475569] dark:text-slate-300">
-                        <span className="w-3 h-3 rounded-[4px] shrink-0 bg-[#14B87A]" />
-                        <span className="truncate">Flashcards</span>
-                      </div>
-                      <p className="text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums truncate">
-                        {mastered}/{total} Mastered
-                      </p>
-                    </div>
-                  </motion.button>
-                );
-              }
-
-              return (
-                <motion.button
-                  key={item.id}
+            <div className="grid gap-[10px]">
+              {subjectProgressRows.map((subj) => (
+                <button
+                  key={subj.key}
                   type="button"
-                  whileTap={{ scale: 0.985 }}
-                  onClick={() => {
-                    setActiveQuizSetId(item.quiz.id);
-                    onNavigate('exam');
-                  }}
-                  className="snap-start shrink-0 w-[39vw] min-w-[144px] sm:w-auto text-left p-3.5 rounded-2xl bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] hover:border-[#BFDBFE] dark:hover:border-[#3B82F6]/60 transition-colors flex flex-col justify-between gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
+                  onClick={() => onNavigate(subj.count > 0 ? 'notes' : 'study')}
+                  className="w-full text-left flex items-center gap-[11px] p-[11px] rounded-[12px] border border-[#EDF0F5] dark:border-[#22304B] hover:border-[#C7D4F8] dark:hover:border-[#3B82F6]/50 hover:bg-[#FAFBFD] dark:hover:bg-[#18233E] transition-colors"
                 >
-                  <div className="space-y-1">
-                    <h3 className="font-display text-[15px] font-bold text-[#111827] dark:text-white line-clamp-2 leading-snug">
-                      {item.title}
-                    </h3>
-                    <p className="text-xs text-[#64748B] dark:text-slate-300 tabular-nums">
-                      · {item.quiz.questions.length} Qs
-                    </p>
+                  <div
+                    className={cn(
+                      'w-[35px] h-[35px] rounded-[10px] grid place-items-center font-display font-extrabold text-[10px] shrink-0',
+                      subj.iconClass
+                    )}
+                  >
+                    {subj.abbr}
                   </div>
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-[#475569] dark:text-slate-300">
-                      <ClipboardList className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                      <span className="truncate">Exam Quiz</span>
+                  <div className="flex-1 min-w-0">
+                    <b className="block text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
+                      {subj.name}
+                    </b>
+                    <span className="block text-[9px] text-[#748097] dark:text-slate-400 truncate mt-0.5">
+                      {subj.latestTitle
+                        ? `${subj.count} saved · ${subj.latestTitle}`
+                        : subj.fallbackHint}
+                    </span>
+                  </div>
+                  <div className="w-[82px] shrink-0">
+                    <div className="h-[5px] rounded-[20px] bg-[#E9EDF5] dark:bg-[#1E2B45] overflow-hidden">
+                      <div
+                        className={cn('h-full rounded-[20px] transition-all', subj.barClass)}
+                        style={{ width: `${Math.max(subj.pct, 4)}%` }}
+                      />
                     </div>
-                    <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
-                      Practice quiz
-                    </p>
+                    <small className="block text-right text-[9px] font-semibold text-[#919BAE] dark:text-slate-400 mt-[4px] tabular-nums">
+                      {subj.count > 0 ? `${subj.pct}%` : 'Start'}
+                    </small>
                   </div>
-                </motion.button>
-              );
-            })}
+                </button>
+              ))}
+            </div>
           </div>
-        )}
-      </section>
 
-      {/* Study Modes — exact 2x2 grid matching Mockup 3 */}
-      <section className="space-y-3">
-        <h2 className="font-display text-lg font-bold text-[#111827] dark:text-white tracking-tight">
-          Study Modes
-        </h2>
-        <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
-          {studyModes.map((mode) => (
-            <motion.button
-              key={mode.tab}
-              type="button"
-              whileTap={{ scale: 0.98 }}
-              onClick={() => onNavigate(mode.tab)}
-              className="flex items-center gap-2.5 p-3 sm:p-3.5 min-h-[54px] rounded-2xl bg-white dark:bg-[#131C31] border border-[#E5E7EB] dark:border-[#24324D] hover:border-[#BFDBFE] dark:hover:border-[#3B82F6]/60 hover:bg-[#F8FAFC] dark:hover:bg-[#18233E] transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/40"
-            >
-              <span className="w-8 h-8 rounded-lg bg-[#F1F5F9] dark:bg-[#1B2742] border border-[#E2E8F0] dark:border-[#293A5E] text-[#475569] dark:text-slate-300 flex items-center justify-center shrink-0">
-                {mode.icon}
-              </span>
-              <span className="font-display text-[13px] sm:text-sm font-semibold text-[#111827] dark:text-slate-100 leading-tight line-clamp-2">
-                {mode.label}
-              </span>
-            </motion.button>
-          ))}
+          {notes.length > 0 && (
+            <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[14px] sm:p-[18px] shadow-[0_4px_18px_rgba(25,41,74,0.045)]">
+              <div className="flex items-center justify-between gap-2 mb-[13px]">
+                <h2 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white tracking-[-0.25px]">
+                  Recent notes &amp; activities
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('notes')}
+                  className="text-[10px] font-bold text-[#315FE8] dark:text-blue-400 hover:underline"
+                >
+                  Open library →
+                </button>
+              </div>
+              <div className="grid gap-[8px]">
+                {notes.slice(0, 3).map((note) => {
+                  const origin = inferHistoryOrigin(note);
+                  const meta = HISTORY_ORIGIN_META[origin];
+                  return (
+                    <button
+                      key={note.id}
+                      type="button"
+                      onClick={() =>
+                        origin === 'chat' ? onResumeChat(note.id) : onOpenNote(note.id)
+                      }
+                      className="w-full text-left flex items-center justify-between gap-3 px-[11px] py-[10px] rounded-[12px] border border-[#EDF0F5] dark:border-[#22304B] hover:border-[#C7D4F8] dark:hover:border-[#3B82F6]/50 hover:bg-[#FAFBFD] dark:hover:bg-[#18233E] transition-colors"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
+                          {note.title}
+                        </p>
+                        <p className="text-[9px] text-[#748097] dark:text-slate-400 mt-0.5 truncate">
+                          {meta.label} · {note.originDetail || note.folder} ·{' '}
+                          {formatHistoryTimestamp(note.date)}
+                        </p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#94A3B8] shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
-      </section>
+
+        {/* Right: Continue Learning + Quick Access matching pro_app_ui */}
+        <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[14px] sm:p-[18px] shadow-[0_4px_18px_rgba(25,41,74,0.045)]">
+          <div className="flex items-center justify-between gap-2 mb-[13px]">
+            <h2 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white tracking-[-0.25px]">
+              Continue learning
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('study')}
+              className="text-[10px] font-bold text-[#315FE8] dark:text-blue-400 hover:underline"
+            >
+              Open tutor →
+            </button>
+          </div>
+
+          {jumpBackItems.length === 0 ? (
+            <div className="space-y-[9px]">
+              <button
+                type="button"
+                onClick={() => onNavigate('study')}
+                className="w-full text-left flex items-center gap-[12px] p-[13px] rounded-[13px] border border-[#E7EBF3] dark:border-[#24324D] hover:border-[#C7D4F8] transition-colors"
+              >
+                <div className="w-[49px] h-[49px] rounded-[13px] bg-[#EAF0FF] dark:bg-blue-500/15 text-[#4360C9] dark:text-blue-300 grid place-items-center font-extrabold text-[15px] shrink-0">
+                  ∑
+                </div>
+                <div className="flex-1 min-w-0">
+                  <b className="block text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
+                    Trigonometric ratios
+                  </b>
+                  <span className="block text-[9px] text-[#748097] dark:text-slate-400 mt-[2px]">
+                    Mathematics · Start guided session
+                  </span>
+                  <div className="h-[4px] rounded-[20px] bg-[#E9EDF5] dark:bg-[#1E2B45] overflow-hidden mt-[7px]">
+                    <div className="h-full rounded-[20px] bg-[#315FE8] w-[24%]" />
+                  </div>
+                </div>
+                <span className="w-[31px] h-[31px] rounded-full border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#162038] grid place-items-center text-[#315FE8] text-[16px] shrink-0">
+                  ›
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('study')}
+                className="w-full text-left flex items-center gap-[12px] p-[13px] rounded-[13px] border border-[#E7EBF3] dark:border-[#24324D] hover:border-[#C7D4F8] transition-colors"
+              >
+                <div className="w-[49px] h-[49px] rounded-[13px] bg-[#E8F5F5] dark:bg-teal-500/15 text-[#267D83] dark:text-teal-300 grid place-items-center font-extrabold text-[15px] shrink-0">
+                  ⚗
+                </div>
+                <div className="flex-1 min-w-0">
+                  <b className="block text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
+                    Current electricity
+                  </b>
+                  <span className="block text-[9px] text-[#748097] dark:text-slate-400 mt-[2px]">
+                    Physical Science · Interactive lesson
+                  </span>
+                  <div className="h-[4px] rounded-[20px] bg-[#E9EDF5] dark:bg-[#1E2B45] overflow-hidden mt-[7px]">
+                    <div className="h-full rounded-[20px] bg-[#278889] w-[18%]" />
+                  </div>
+                </div>
+                <span className="w-[31px] h-[31px] rounded-full border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#162038] grid place-items-center text-[#315FE8] text-[16px] shrink-0">
+                  ›
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-[9px]">
+              {jumpBackItems.slice(0, 2).map((item) => {
+                if (item.kind === 'note') {
+                  const origin = inferHistoryOrigin(item.note);
+                  const meta = HISTORY_ORIGIN_META[origin];
+                  return (
+                    <motion.button
+                      key={item.id}
+                      type="button"
+                      whileTap={{ scale: 0.99 }}
+                      onClick={() => handleOpenJumpBack(item)}
+                      className="w-full text-left flex items-center gap-[12px] p-[13px] rounded-[13px] border border-[#E7EBF3] dark:border-[#24324D] hover:border-[#C7D4F8] dark:hover:border-[#3B82F6]/50 transition-colors"
+                    >
+                      <div className="w-[49px] h-[49px] rounded-[13px] bg-[#EAF0FF] dark:bg-blue-500/15 text-[#4360C9] dark:text-blue-300 grid place-items-center font-display font-black text-[12px] shrink-0">
+                        {origin === 'chat' ? 'AI' : origin === 'questions' ? 'Q' : 'N'}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <b className="block text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
+                          {item.title}
+                        </b>
+                        <span className="block text-[9px] text-[#748097] dark:text-slate-400 mt-[2px] truncate">
+                          {meta.label} · {formatHistoryTimestamp(item.note.date)}
+                        </span>
+                      </div>
+                      <span className="w-[31px] h-[31px] rounded-full border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#162038] grid place-items-center text-[#315FE8] text-[16px] shrink-0">
+                        ›
+                      </span>
+                    </motion.button>
+                  );
+                }
+
+                if (item.kind === 'flashcards') {
+                  const total = item.set.cards.length;
+                  const mastered = item.set.cards.filter((c) => c.mastery === 'mastered').length;
+                  const pct = total > 0 ? Math.round((mastered / total) * 100) : 0;
+                  return (
+                    <motion.button
+                      key={item.id}
+                      type="button"
+                      whileTap={{ scale: 0.99 }}
+                      onClick={() => handleOpenJumpBack(item)}
+                      className="w-full text-left flex items-center gap-[12px] p-[13px] rounded-[13px] border border-[#E7EBF3] dark:border-[#24324D] hover:border-[#C7D4F8] dark:hover:border-[#3B82F6]/50 transition-colors"
+                    >
+                      <div className="w-[49px] h-[49px] rounded-[13px] bg-[#E8F5F5] dark:bg-teal-500/15 text-[#267D83] dark:text-teal-300 grid place-items-center font-display font-black text-[11px] shrink-0">
+                        FC
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <b className="block text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
+                          {item.title}
+                        </b>
+                        <span className="block text-[9px] text-[#748097] dark:text-slate-400 mt-[2px] truncate">
+                          {mastered}/{total} cards mastered
+                        </span>
+                        <div className="h-[4px] rounded-[20px] bg-[#E9EDF5] dark:bg-[#1E2B45] overflow-hidden mt-[7px]">
+                          <div
+                            className="h-full rounded-[20px] bg-[#278889]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                      <span className="w-[31px] h-[31px] rounded-full border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#162038] grid place-items-center text-[#315FE8] text-[16px] shrink-0">
+                        ›
+                      </span>
+                    </motion.button>
+                  );
+                }
+
+                return (
+                  <motion.button
+                    key={item.id}
+                    type="button"
+                    whileTap={{ scale: 0.99 }}
+                    onClick={() => handleOpenJumpBack(item)}
+                    className="w-full text-left flex items-center gap-[12px] p-[13px] rounded-[13px] border border-[#E7EBF3] dark:border-[#24324D] hover:border-[#C7D4F8] dark:hover:border-[#3B82F6]/50 transition-colors"
+                  >
+                    <div className="w-[49px] h-[49px] rounded-[13px] bg-[#F3EFFF] dark:bg-purple-500/15 text-[#7954C7] dark:text-purple-300 grid place-items-center font-display font-black text-[11px] shrink-0">
+                      EX
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <b className="block text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
+                        {item.title}
+                      </b>
+                      <span className="block text-[9px] text-[#748097] dark:text-slate-400 mt-[2px] truncate">
+                        Mock Exam · {item.quiz.questions.length} questions
+                      </span>
+                    </div>
+                    <span className="w-[31px] h-[31px] rounded-full border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#162038] grid place-items-center text-[#315FE8] text-[16px] shrink-0">
+                      ›
+                    </span>
+                  </motion.button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Quick Access 3-column grid matching pro_app_ui */}
+          <div className="mt-[17px]">
+            <h3 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white tracking-[-0.25px] mb-[10px]">
+              Quick access
+            </h3>
+            <div className="grid grid-cols-3 gap-[7px] sm:gap-[9px]">
+              {quickTools.map((tool) => (
+                <button
+                  key={tool.tab}
+                  type="button"
+                  onClick={() => onNavigate(tool.tab)}
+                  className="text-left p-[10px_8px] sm:p-[13px_10px] rounded-[13px] border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] hover:border-[#CBD6F6] dark:hover:border-[#3B82F6]/60 hover:-translate-y-0.5 transition-all"
+                >
+                  <div className="w-[27px] h-[27px] sm:w-[30px] sm:h-[30px] rounded-[9px] bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-400 grid place-items-center mb-[7px] sm:mb-[9px]">
+                    {tool.icon}
+                  </div>
+                  <b className="block text-[9px] sm:text-[10px] font-bold text-[#172033] dark:text-slate-100 truncate">
+                    {tool.label}
+                  </b>
+                  <span className="block text-[7px] sm:text-[8px] text-[#748097] dark:text-slate-400 truncate mt-0.5">
+                    {tool.subtitle}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
