@@ -689,9 +689,9 @@ export function AppShell({
           id="main-content"
           tabIndex={-1}
           className={cn(
-            'flex-1 overflow-x-hidden focus:outline-none print:overflow-visible print:pb-0',
+            'flex-1 min-h-0 overflow-x-hidden focus:outline-none print:overflow-visible print:pb-0',
             isStudyChatActive
-              ? 'overflow-y-auto pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-[40px]'
+              ? 'flex flex-col overflow-hidden pb-[calc(68px+env(safe-area-inset-bottom))] md:pb-0'
               : 'overflow-y-auto pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-[60px]'
           )}
         >

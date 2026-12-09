@@ -303,41 +303,11 @@ export function HomeworkSolver() {
           )}
         </div>
 
-        {/* Right Aside: Study Tip, How It Works, Recent Solved */}
+        {/* Right Aside: Study Tip & Recent Solved */}
         <aside className="space-y-3">
           <div className="rounded-[12px] bg-[#FFF8ED] dark:bg-amber-950/30 border border-[#F5E3C7] dark:border-amber-800/40 p-[13px] text-[10px] leading-[1.6] text-[#91632C] dark:text-amber-200">
             <strong className="block font-extrabold mb-0.5">Study tip</strong>
             Try the first step yourself before viewing a full explanation. This makes it easier to remember the method during an exam.
-          </div>
-
-          <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[16px] sm:p-[18px] shadow-[0_4px_18px_rgba(25,41,74,0.045)]">
-            <h2 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white mb-3">
-              How it works
-            </h2>
-            <div className="space-y-2">
-              {[
-                { num: '1', title: 'Enter your question', desc: 'Type or attach a photo', cls: 'bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-400' },
-                { num: '2', title: 'Understand each step', desc: 'Follow the explanation', cls: 'bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-400' },
-                { num: '3', title: 'Try it independently', desc: 'Build problem-solving skill', cls: 'bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-400' },
-              ].map((step) => (
-                <div
-                  key={step.num}
-                  className="flex items-center gap-[11px] p-[11px] rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D]"
-                >
-                  <div className={`w-[28px] h-[28px] rounded-[9px] flex items-center justify-center font-display text-xs font-extrabold shrink-0 ${step.cls}`}>
-                    {step.num}
-                  </div>
-                  <div className="min-w-0">
-                    <b className="block text-[11px] font-bold text-[#172033] dark:text-slate-100">
-                      {step.title}
-                    </b>
-                    <span className="block text-[9px] text-[#748097] dark:text-slate-400">
-                      {step.desc}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
           </div>
 
           {recentSolved.length > 0 && (
