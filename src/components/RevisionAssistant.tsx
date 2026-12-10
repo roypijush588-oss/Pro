@@ -221,7 +221,7 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
         setRevisionContent('Could not generate revision content.');
       }
     } catch (error: unknown) {
-      console.error('Revision generation failed:', error);
+      console.warn('Revision generation failed:', error);
       setErrorMessage(
         formatGeminiErrorMessage(error, 'Failed to generate revision content. Please try again.')
       );

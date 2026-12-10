@@ -100,7 +100,7 @@ export function HomeworkSolver() {
         setSolution('Could not generate a solution.');
       }
     } catch (error: unknown) {
-      console.error('Solving failed:', error);
+      console.warn('Solving failed:', error);
       setErrorMessage(
         formatGeminiErrorMessage(error, 'Failed to solve homework. Please try again.')
       );

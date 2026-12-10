@@ -23,7 +23,7 @@ import {
 } from "./ai/validateOutput.ts";
 
 const PRIMARY_TEXT_MODEL = "gemini-4-hydrogen";
-const FALLBACK_TEXT_MODEL = "gemini-3.1-flash-lite";
+const FALLBACK_TEXT_MODEL = "gemini-3.5-flash-lite";
 const TTS_MODEL = "gemini-3.8-flash-lite-tts";
 const FALLBACK_TTS_MODEL = "gemini-3.8-flash-tts";
 const TRANSCRIBE_MODEL = "gemini-3.5-transcribe";
@@ -251,7 +251,7 @@ function buildModelConfig(
       thinkingConfig: baseConfig?.thinkingConfig ?? { thinkingLevel: ThinkingLevel.LOW },
     };
   }
-  // gemini-3.1-flash-lite defaults to ThinkingLevel.MINIMAL (lowest latency/token usage).
+  // gemini-3.5-flash-lite defaults to ThinkingLevel.MINIMAL (lowest latency/token usage).
   if (!baseConfig && !options?.maxOutputTokensOnLite) return undefined;
   const { thinkingConfig: _ignored, responseSchema, ...rest } = baseConfig ?? {};
   const nextConfig: GenerateContentConfig = { ...rest };
@@ -326,6 +326,8 @@ export async function generateContentWithFallback(
   let lastError: unknown;
   let lastQuotaRetrySeconds: number | undefined;
   let lastQuotaRawMessage = "";
+  let lastTransientModel: string | null = null;
+  let lastAttemptWasQuota = false;
   let sawNonTimeoutTransient = false;
 
   for (let idx = 0; idx < activeCandidates.length; idx++) {
@@ -385,13 +387,16 @@ export async function generateContentWithFallback(
       if (isQuotaErrorMessage(msg)) {
         lastQuotaRawMessage = msg;
         lastQuotaRetrySeconds = recordModelCooldown(model, msg);
+        lastAttemptWasQuota = true;
         continue;
       }
 
       if (isTransientError(msg, status)) {
+        lastAttemptWasQuota = false;
         const isTimeout = isTimeoutErrorMessage(msg) || status === 504;
         if (!isTimeout) {
           sawNonTimeoutTransient = true;
+          lastTransientModel = model;
         }
         if (hasFallback) {
           recordTimeoutCooldown(model, isTimeout ? 60_000 : 10_000);
@@ -403,26 +408,24 @@ export async function generateContentWithFallback(
     }
   }
 
-  // If every candidate hit a transient non-timeout error (e.g. 503 high demand) and
-  // meaningful time remains in the request budget, make one recovery attempt on primary.
+  // If a candidate hit a transient non-timeout error (e.g. 503 high demand) and
+  // meaningful time remains in the request budget, make one recovery attempt on that model.
   const recoveryRemaining = deadlineAt - Date.now();
   if (
     sawNonTimeoutTransient &&
-    !lastQuotaRawMessage &&
-    recoveryRemaining >= 12_000 &&
-    activeCandidates.length > 0
+    lastTransientModel &&
+    recoveryRemaining >= 12_000
   ) {
     await new Promise((resolve) => setTimeout(resolve, 1_500));
-    const recoveryModel = activeCandidates[0];
     const recoveryTimeoutMs = Math.max(6_000, deadlineAt - Date.now());
     try {
-      const baseConfig = buildModelConfig(recoveryModel, params.config, {
+      const baseConfig = buildModelConfig(lastTransientModel, params.config, {
         omitResponseSchemaOnLite: params.omitResponseSchemaOnLite,
         maxOutputTokensOnLite: params.maxOutputTokensOnLite,
       });
       return await runWithAbortTimeout(recoveryTimeoutMs, (abortSignal) =>
         ai.models.generateContent({
-          model: recoveryModel,
+          model: lastTransientModel,
           contents: params.contents,
           config: {
             ...baseConfig,
@@ -436,10 +439,19 @@ export async function generateContentWithFallback(
       );
     } catch (recoveryError) {
       lastError = recoveryError;
+      const recoveryMsg =
+        recoveryError instanceof Error ? recoveryError.message : String(recoveryError);
+      if (isQuotaErrorMessage(recoveryMsg)) {
+        lastQuotaRawMessage = recoveryMsg;
+        lastQuotaRetrySeconds = recordModelCooldown(lastTransientModel, recoveryMsg);
+        lastAttemptWasQuota = true;
+      } else {
+        lastAttemptWasQuota = false;
+      }
     }
   }
 
-  if (lastQuotaRawMessage) {
+  if (lastQuotaRawMessage && (lastAttemptWasQuota || !lastError)) {
     throw new QuotaExceededError(
       formatQuotaExceededMessage(lastQuotaRawMessage, lastQuotaRetrySeconds),
       lastQuotaRetrySeconds

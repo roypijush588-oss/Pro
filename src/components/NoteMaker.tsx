@@ -148,7 +148,7 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
         setGeneratedNotes('Could not generate notes.');
       }
     } catch (error: unknown) {
-      console.error('Note creation failed:', error);
+      console.warn('Note creation failed:', error);
       setErrorMessage(
         formatGeminiErrorMessage(error, 'Failed to create notes. Please try again.')
       );

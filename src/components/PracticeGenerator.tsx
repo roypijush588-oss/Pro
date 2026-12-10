@@ -161,14 +161,14 @@ export function PracticeGenerator() {
             setErrorMessage('No questions could be generated. Please try a different topic.');
           }
         } catch (parseError) {
-          console.error('JSON Parse Error:', parseError, 'Raw Result:', result);
+          console.warn('JSON Parse Warning:', parseError);
           setErrorMessage(
             'The AI generated an invalid response. Try specifying one focused chapter.'
           );
         }
       }
     } catch (error: unknown) {
-      console.error('Generation failed:', error);
+      console.warn('Generation failed:', error);
       setErrorMessage(
         formatGeminiErrorMessage(error, 'Failed to generate practice questions. Please try again.')
       );

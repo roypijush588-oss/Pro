@@ -257,7 +257,7 @@ export function ExamBoosterView() {
       setPhase('instructions');
       recordStudyActivity(1);
     } catch (error: unknown) {
-      console.error('Failed to create mock exam', error);
+      console.warn('Failed to create mock exam', error);
       setErrorMessage(formatGeminiErrorMessage(error, 'Failed to create mock paper.'));
     } finally {
       setIsGenerating(false);

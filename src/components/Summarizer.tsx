@@ -266,7 +266,7 @@ export function Summarizer({
       setGeneratedNote(newNote);
       onSummaryComplete(newNote, { stayOnPage: true });
     } catch (error: unknown) {
-      console.error('Summarization failed:', error);
+      console.warn('Summarization failed:', error);
       setErrorMessage(
         formatGeminiErrorMessage(error, 'Failed to generate summary. Please try again.')
       );

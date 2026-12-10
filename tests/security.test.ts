@@ -800,7 +800,7 @@ test('model failover: 504 DEADLINE_EXCEEDED on primary falls back to lite model 
       aiClient: fakeAi,
     });
     assert.equal(firstRes.text, 'Fallback answer succeeded');
-    assert.deepEqual(calledModels, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+    assert.deepEqual(calledModels, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
 
     // Subsequent request during cooldown goes straight to the fast fallback model
     const secondRes = await generateContentWithFallback({
@@ -810,9 +810,39 @@ test('model failover: 504 DEADLINE_EXCEEDED on primary falls back to lite model 
     assert.equal(secondRes.text, 'Fallback answer succeeded');
     assert.deepEqual(calledModels, [
       'gemini-4-hydrogen',
-      'gemini-3.1-flash-lite',
-      'gemini-3.1-flash-lite',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
     ]);
+  } finally {
+    clearModelCooldownsForTesting();
+  }
+});
+
+test('model failover: 429 quota on primary falls back to gemini-3.5-flash-lite cleanly', async () => {
+  clearModelCooldownsForTesting();
+  const calledModels: string[] = [];
+
+  try {
+    const fakeAi = {
+      models: {
+        async generateContent(req: { model: string }) {
+          calledModels.push(req.model);
+          if (req.model === 'gemini-4-hydrogen') {
+            throw new Error(
+              '{"error":{"code":429,"message":"You exceeded your current quota (GenerateRequestsPerDay). Please retry in 15h 18m 0s.","status":"RESOURCE_EXHAUSTED"}}'
+            );
+          }
+          return { text: 'Lite fallback succeeded' } as never;
+        },
+      },
+    } as never;
+
+    const res = await generateContentWithFallback({
+      contents: 'Generate physics questions',
+      aiClient: fakeAi,
+    });
+    assert.equal(res.text, 'Lite fallback succeeded');
+    assert.deepEqual(calledModels, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
   } finally {
     clearModelCooldownsForTesting();
   }
@@ -852,8 +882,8 @@ test('model failover: retries transient 503 UNAVAILABLE spikes across fallback a
     assert.equal(res.text, 'Recovered on lite retry');
     assert.deepEqual(calledModels, [
       'gemini-4-hydrogen',
-      'gemini-3.1-flash-lite',
-      'gemini-3.1-flash-lite',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
     ]);
   } finally {
     clearModelCooldownsForTesting();

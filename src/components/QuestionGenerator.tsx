@@ -62,54 +62,6 @@ interface QuestionGeneratorProps {
 
 const SAVED_Q_STORAGE_KEY = 'pro-saved-questions';
 
-const CURATED_QUESTIONS: Question[] = [
-  {
-    id: 'curated-001',
-    subject: 'Mathematics',
-    topic: 'Trigonometry · 1 mark',
-    difficulty: 'Medium',
-    text: 'If $\\sin\\theta = \\frac{3}{5}$ and $\\theta$ is acute, find the value of $\\cos\\theta$.',
-    answer: '$\\frac{4}{5}$',
-    explanation: 'Using $\\sin^2\\theta + \\cos^2\\theta = 1$, $\\cos^2\\theta = 1 - \\frac{9}{25} = \\frac{16}{25}$. Since $\\theta$ is acute, $\\cos\\theta = \\frac{4}{5}$.',
-  },
-  {
-    id: 'curated-002',
-    subject: 'Physical Science',
-    topic: 'Current electricity · 2 marks',
-    difficulty: 'Easy',
-    text: "State Ohm's law and write its mathematical expression.",
-    answer: '$V = IR$',
-    explanation: 'At constant temperature and physical conditions, current through a conductor is directly proportional to the potential difference across its ends: $V = IR$.',
-  },
-  {
-    id: 'curated-003',
-    subject: 'Life Science',
-    topic: 'Control & coordination · 1 mark',
-    difficulty: 'Medium',
-    text: 'What is the structural and functional unit of the nervous system?',
-    answer: 'Neuron',
-    explanation: 'A neuron (nerve cell) receives stimuli and conducts electrical impulses throughout the nervous system.',
-  },
-  {
-    id: 'curated-004',
-    subject: 'History',
-    topic: 'National movement · 2 marks',
-    difficulty: 'Easy',
-    text: 'What is meant by the Swadeshi movement?',
-    answer: 'Encouraged locally made goods & boycott of foreign goods',
-    explanation: 'Launched following the 1905 Partition of Bengal, the Swadeshi movement promoted indigenous industries, national education, and the boycott of imported British goods.',
-  },
-  {
-    id: 'curated-005',
-    subject: 'Mathematics',
-    topic: 'Quadratic Equations · 2 marks',
-    difficulty: 'Medium',
-    text: 'Find the discriminant of $2x^2 - 5x + 3 = 0$ and state the nature of its roots.',
-    answer: '$D = 1$, real and distinct roots',
-    explanation: 'Discriminant $D = b^2 - 4ac = (-5)^2 - 4(2)(3) = 25 - 24 = 1 > 0$, so the equation has two real and unequal roots.',
-  },
-];
-
 function loadSavedQuestionIds(): Set<string> {
   if (typeof window === 'undefined') return new Set();
   try {
@@ -127,7 +79,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   const recordStudyActivity = useStore((state) => state.recordStudyActivity);
   const historyEntryIdRef = useRef<string | null>(null);
 
-  const [showGenerator, setShowGenerator] = useState(false);
+  const [showGenerator, setShowGenerator] = useState(true);
   const [subject, setSubject] = useState('Mathematics');
   const [chapterInput, setChapterInput] = useState('');
   const [inputType, setInputType] = useState<SourceInputType>('text');
@@ -142,7 +94,6 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   const isOnline = useOnlineStatus();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [subjectFilter, setSubjectFilter] = useState<string>('All');
   const [activeDifficulty, setActiveDifficulty] = useState<'All' | 'Easy' | 'Medium' | 'Hard' | 'Saved'>('All');
   const [activeCategoryId, setActiveCategoryId] = useState<string>('ALL');
   const [expandedQuestion, setExpandedQuestion] = useState<string | null>(null);
@@ -307,14 +258,14 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
             recordStudyActivity(1);
           }
         } catch (parseError) {
-          console.error('JSON Parse Error:', parseError, 'Raw Result:', result);
+          console.warn('JSON Parse Warning:', parseError);
           setErrorMessage(
             'The AI generated an invalid response. Please try focusing on one chapter or shorter source text.'
           );
         }
       }
     } catch (error: unknown) {
-      console.error('Generation failed:', error);
+      console.warn('Generation failed:', error);
       setErrorMessage(
         formatGeminiErrorMessage(error, 'Failed to generate questions. Please try again.')
       );
@@ -420,30 +371,20 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   };
 
   const displayQuestions = useMemo(() => {
-    if (data) {
-      const list: Array<{ q: Question; categoryId: string; badgeTitle: string }> = [];
-      for (const cat of data.categories) {
-        for (const q of cat.questions) {
-          list.push({ q, categoryId: cat.id, badgeTitle: cat.title });
-        }
+    if (!data) return [];
+    const list: Array<{ q: Question; categoryId: string; badgeTitle: string }> = [];
+    for (const cat of data.categories) {
+      for (const q of cat.questions) {
+        list.push({ q, categoryId: cat.id, badgeTitle: cat.title });
       }
-      return list;
     }
-    return CURATED_QUESTIONS.map((q) => ({
-      q,
-      categoryId: q.subject || 'General',
-      badgeTitle: q.subject || 'General',
-    }));
+    return list;
   }, [data]);
 
   const filteredQuestions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return displayQuestions.filter(({ q, categoryId, badgeTitle }) => {
-      if (data) {
-        if (activeCategoryId !== 'ALL' && categoryId !== activeCategoryId) return false;
-      } else if (subjectFilter !== 'All' && badgeTitle !== subjectFilter) {
-        return false;
-      }
+      if (activeCategoryId !== 'ALL' && categoryId !== activeCategoryId) return false;
       if (activeDifficulty === 'Saved' && !savedQuestions.has(q.id)) return false;
       if (
         activeDifficulty !== 'All' &&
@@ -458,7 +399,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
       }
       return true;
     });
-  }, [displayQuestions, data, activeCategoryId, subjectFilter, activeDifficulty, savedQuestions, searchQuery]);
+  }, [displayQuestions, activeCategoryId, activeDifficulty, savedQuestions, searchQuery]);
 
   const subjectChipClass = (label: string) => {
     if (label === 'Physical Science') {
@@ -482,23 +423,25 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
         actions={
           <div className="flex items-center gap-[8px]">
             {data && (
-              <button
-                type="button"
-                onClick={downloadPDF}
-                className="hidden sm:inline-flex items-center gap-1.5 min-h-[36px] px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[11px] font-bold"
-              >
-                <Download className="w-3.5 h-3.5" />
-                PDF
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={downloadPDF}
+                  className="hidden sm:inline-flex items-center gap-1.5 min-h-[36px] px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[11px] font-bold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGenerator((prev) => !prev)}
+                  className="hidden sm:inline-flex items-center gap-1.5 min-h-[36px] px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[11px] font-bold hover:border-[#C3CDE0]"
+                >
+                  {showGenerator ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                  <span>{showGenerator ? 'Close generator' : 'Generate AI set'}</span>
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              onClick={() => setShowGenerator((prev) => !prev)}
-              className="hidden sm:inline-flex items-center gap-1.5 min-h-[36px] px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[11px] font-bold hover:border-[#C3CDE0]"
-            >
-              {showGenerator ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              <span>{showGenerator ? 'Close generator' : 'Generate AI set'}</span>
-            </button>
             {onStartPractice && (
               <button
                 type="button"
@@ -514,81 +457,68 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_245px] gap-[15px] items-start">
-        {/* Left: Filters, Optional Generator, Search & Q Cards */}
+        {/* Left: Generator, Filters, Search & Q Cards */}
         <div className="space-y-[12px] min-w-0">
-          {/* Subject / Category Filter Pills matching pro_app_ui .filters */}
-          <div className="flex flex-wrap items-center gap-[7px] print:hidden">
-            {data ? (
-              <>
+          {/* Category Filter Pills when generated questions exist */}
+          {data && (
+            <div className="flex flex-wrap items-center gap-[7px] print:hidden">
+              <button
+                type="button"
+                onClick={() => setActiveCategoryId('ALL')}
+                className={cn(
+                  'px-[11px] py-[7px] rounded-[20px] text-[9px] font-bold border transition-colors',
+                  activeCategoryId === 'ALL'
+                    ? 'bg-[#111B32] border-[#111B32] text-white dark:bg-[#315FE8] dark:border-[#315FE8]'
+                    : 'bg-white dark:bg-[#131C31] border-[#E7EBF3] dark:border-[#24324D] text-[#68758B] dark:text-slate-300'
+                )}
+              >
+                All types ({displayQuestions.length})
+              </button>
+              {data.categories.map((cat) => (
                 <button
+                  key={cat.id}
                   type="button"
-                  onClick={() => setActiveCategoryId('ALL')}
+                  onClick={() => setActiveCategoryId(cat.id)}
                   className={cn(
                     'px-[11px] py-[7px] rounded-[20px] text-[9px] font-bold border transition-colors',
-                    activeCategoryId === 'ALL'
+                    activeCategoryId === cat.id
                       ? 'bg-[#111B32] border-[#111B32] text-white dark:bg-[#315FE8] dark:border-[#315FE8]'
                       : 'bg-white dark:bg-[#131C31] border-[#E7EBF3] dark:border-[#24324D] text-[#68758B] dark:text-slate-300'
                   )}
                 >
-                  All types ({displayQuestions.length})
+                  {cat.title} ({cat.questions.length})
                 </button>
-                {data.categories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setActiveCategoryId(cat.id)}
-                    className={cn(
-                      'px-[11px] py-[7px] rounded-[20px] text-[9px] font-bold border transition-colors',
-                      activeCategoryId === cat.id
-                        ? 'bg-[#111B32] border-[#111B32] text-white dark:bg-[#315FE8] dark:border-[#315FE8]'
-                        : 'bg-white dark:bg-[#131C31] border-[#E7EBF3] dark:border-[#24324D] text-[#68758B] dark:text-slate-300'
-                    )}
-                  >
-                    {cat.title} ({cat.questions.length})
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setData(null)}
-                  className="ml-auto px-[10px] py-[6px] rounded-[20px] text-[9px] font-bold bg-[#EDF2FF] text-[#315FE8]"
-                >
-                  All subjects
-                </button>
-              </>
-            ) : (
-              ['All', 'Mathematics', 'Physical Science', 'Life Science', 'History'].map((subj) => (
-                <button
-                  key={subj}
-                  type="button"
-                  onClick={() => setSubjectFilter(subj)}
-                  className={cn(
-                    'px-[11px] py-[7px] rounded-[20px] text-[9px] font-bold border transition-colors',
-                    subjectFilter === subj
-                      ? 'bg-[#111B32] border-[#111B32] text-white dark:bg-[#315FE8] dark:border-[#315FE8]'
-                      : 'bg-white dark:bg-[#131C31] border-[#E7EBF3] dark:border-[#24324D] text-[#68758B] dark:text-slate-300'
-                  )}
-                >
-                  {subj === 'All' ? 'All subjects' : subj}
-                </button>
-              ))
-            )}
-          </div>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setData(null);
+                  setShowGenerator(true);
+                }}
+                className="ml-auto px-[10px] py-[6px] rounded-[20px] text-[9px] font-bold bg-[#EDF2FF] text-[#315FE8]"
+              >
+                New set
+              </button>
+            </div>
+          )}
 
-          {/* Expandable AI Generator Panel */}
-          {showGenerator && (
-            <div className="bg-white dark:bg-[#131C31] border border-[#C7D4F8] dark:border-[#3B82F6]/40 rounded-[18px] p-[16px] shadow-[0_4px_18px_rgba(25,41,74,0.045)] space-y-3 print:hidden">
+          {/* AI Generator Panel */}
+          {(showGenerator || !data) && (
+            <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[16px] sm:p-[20px] shadow-[0_4px_18px_rgba(25,41,74,0.045)] space-y-3 print:hidden">
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white">
                   Generate chapter questions with AI
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => setShowGenerator(false)}
-                  aria-label="Close generator"
-                  className="p-1 text-[#748097] hover:text-[#172033]"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                {data && (
+                  <button
+                    type="button"
+                    onClick={() => setShowGenerator(false)}
+                    aria-label="Close generator"
+                    className="p-1 text-[#748097] hover:text-[#172033]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <SelectField
@@ -636,39 +566,39 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
             </div>
           )}
 
-          {/* Search Box Card matching pro_app_ui */}
-          <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[14px] sm:p-[18px] shadow-[0_4px_18px_rgba(25,41,74,0.045)] print:hidden">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by topic or question..."
-              className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] outline-none focus:border-[#315FE8]"
-            />
-          </div>
+          {/* Search Box & Question List only when a question bank set exists */}
+          {data && (
+            <>
+              <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[14px] sm:p-[18px] shadow-[0_4px_18px_rgba(25,41,74,0.045)] print:hidden">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search by topic or question..."
+                  className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] outline-none focus:border-[#315FE8]"
+                />
+              </div>
 
-          {errorMessage && !showGenerator && <ErrorBanner message={errorMessage} />}
+              {errorMessage && !showGenerator && <ErrorBanner message={errorMessage} />}
 
-          {/* Question List */}
-          {filteredQuestions.length === 0 ? (
-            <EmptyState
-              icon={<HelpCircle className="w-6 h-6" />}
-              title="No matching questions"
-              description="Try clearing your search or switching subject filters."
-              action={
-                <SecondaryButton
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSubjectFilter('All');
-                    setActiveDifficulty('All');
-                    setActiveCategoryId('ALL');
-                  }}
-                >
-                  Reset Filters
-                </SecondaryButton>
-              }
-            />
-          ) : (
+              {filteredQuestions.length === 0 ? (
+                <EmptyState
+                  icon={<HelpCircle className="w-6 h-6" />}
+                  title="No matching questions"
+                  description="Try clearing your search or switching question categories."
+                  action={
+                    <SecondaryButton
+                      onClick={() => {
+                        setSearchQuery('');
+                        setActiveDifficulty('All');
+                        setActiveCategoryId('ALL');
+                      }}
+                    >
+                      Reset Filters
+                    </SecondaryButton>
+                  }
+                />
+              ) : (
             <div className="grid gap-[9px]">
               {filteredQuestions.map(({ q, badgeTitle }, idx) => {
                 const isOpen = expandedQuestion === q.id;
@@ -814,6 +744,8 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                 );
               })}
             </div>
+              )}
+            </>
           )}
         </div>
 
@@ -828,15 +760,15 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                 {displayQuestions.length}
               </b>
               <span className="text-[9px] text-[#748097] dark:text-slate-400">
-                {data ? 'Generated' : 'Sample questions'}
+                Questions
               </span>
             </div>
             <div className="rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] p-[12px]">
               <b className="block font-display text-[20px] tracking-[-0.7px] font-extrabold text-[#172033] dark:text-white tabular-nums">
-                {data ? savedQuestions.size : 4}
+                {savedQuestions.size}
               </b>
               <span className="text-[9px] text-[#748097] dark:text-slate-400">
-                {data ? 'Saved' : 'Subjects'}
+                Saved
               </span>
             </div>
           </div>
@@ -863,7 +795,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                   Trigonometry
                 </b>
                 <span className="block text-[9px] text-[#748097] dark:text-slate-400">
-                  Generate chapter questions →
+                  Fill topic in generator →
                 </span>
               </div>
             </button>
@@ -872,44 +804,34 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
             </p>
           </div>
 
-          <div className="space-y-2 pt-1 print:hidden">
-            {data ? (
-              <>
-                <SecondaryButton
-                  onClick={handleGenerateMore}
-                  disabled={isGeneratingMore || !isOnline}
-                  leftIcon={
-                    !isOnline ? (
-                      <WifiOff className="w-3.5 h-3.5 text-[#C27A25]" />
-                    ) : (
-                      <Sparkles className="w-3.5 h-3.5 text-[#315FE8]" />
-                    )
-                  }
-                  className="w-full !min-h-[36px] !rounded-[10px] !text-[11px] !font-bold"
-                >
-                  {isGeneratingMore ? 'Adding...' : 'More questions'}
-                </SecondaryButton>
-                <SecondaryButton
-                  onClick={() => {
-                    setData(null);
-                    setShowGenerator(true);
-                  }}
-                  leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
-                  className="w-full !min-h-[36px] !rounded-[10px] !text-[11px] !font-bold"
-                >
-                  New AI topic
-                </SecondaryButton>
-              </>
-            ) : (
+          {data && (
+            <div className="space-y-2 pt-1 print:hidden">
               <SecondaryButton
-                onClick={() => setShowGenerator((prev) => !prev)}
-                leftIcon={<Sparkles className="w-3.5 h-3.5 text-[#315FE8]" />}
+                onClick={handleGenerateMore}
+                disabled={isGeneratingMore || !isOnline}
+                leftIcon={
+                  !isOnline ? (
+                    <WifiOff className="w-3.5 h-3.5 text-[#C27A25]" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-[#315FE8]" />
+                  )
+                }
                 className="w-full !min-h-[36px] !rounded-[10px] !text-[11px] !font-bold"
               >
-                {showGenerator ? 'Hide AI generator' : 'Generate AI questions'}
+                {isGeneratingMore ? 'Adding...' : 'More questions'}
               </SecondaryButton>
-            )}
-          </div>
+              <SecondaryButton
+                onClick={() => {
+                  setData(null);
+                  setShowGenerator(true);
+                }}
+                leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+                className="w-full !min-h-[36px] !rounded-[10px] !text-[11px] !font-bold"
+              >
+                New AI topic
+              </SecondaryButton>
+            </div>
+          )}
         </aside>
       </div>
     </div>
