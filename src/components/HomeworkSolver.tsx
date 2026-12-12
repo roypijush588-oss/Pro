@@ -18,9 +18,9 @@ export function HomeworkSolver() {
   const notes = useStore((state) => state.notes);
   const addNote = useStore((state) => state.addNote);
   const recordStudyActivity = useStore((state) => state.recordStudyActivity);
+  const aiLanguage = useStore((state) => state.aiLanguage);
 
   const [subject, setSubject] = useState('Mathematics');
-  const [answerLanguage, setAnswerLanguage] = useState('English');
   const [text, setText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -72,14 +72,18 @@ export function HomeworkSolver() {
 
     const promptPayload = [
       `Subject: ${subject}.`,
-      answerLanguage !== 'English' ? `Answer Language: ${answerLanguage}.` : '',
+      aiLanguage !== 'Auto' ? `Answer Language: ${aiLanguage}.` : '',
       text.trim() || 'Solve the problem shown in the attached image step by step.',
     ]
       .filter(Boolean)
       .join(' ');
 
     try {
-      const result = await solveHomework(promptPayload, imageUrl || undefined);
+      const result = await solveHomework(
+        promptPayload,
+        imageUrl || undefined,
+        aiLanguage !== 'Auto' ? aiLanguage : undefined
+      );
       if (result && result.trim()) {
         const title = deriveHistoryTitle(text, result, `${subject} Homework Solution`);
         setSolution(result);
@@ -150,7 +154,7 @@ export function HomeworkSolver() {
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div>
             <SelectField
               label="Subject"
               value={subject}
@@ -163,16 +167,6 @@ export function HomeworkSolver() {
               <option value="Geography">Geography</option>
               <option value="English">English</option>
               <option value="Bengali">Bengali</option>
-            </SelectField>
-
-            <SelectField
-              label="Answer language"
-              value={answerLanguage}
-              onChange={(e) => setAnswerLanguage(e.target.value)}
-            >
-              <option value="Bengali">Bengali</option>
-              <option value="English">English</option>
-              <option value="Hindi">Hindi</option>
             </SelectField>
           </div>
 

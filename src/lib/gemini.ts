@@ -16,6 +16,23 @@ interface ClientCacheEntry {
 
 const clientResponseCache = new Map<string, ClientCacheEntry>();
 const clientInFlightRequests = new Map<string, Promise<unknown>>();
+const LANGUAGE_EXEMPT_ENDPOINTS = new Set([
+  'image-search',
+  'transcribe-audio',
+  'speech',
+  'translate',
+]);
+
+let defaultAiResponseLanguage = 'Auto';
+
+export function setDefaultAiResponseLanguage(language: string): void {
+  const trimmed = typeof language === 'string' ? language.trim() : '';
+  defaultAiResponseLanguage = trimmed || 'Auto';
+}
+
+export function getDefaultAiResponseLanguage(): string {
+  return defaultAiResponseLanguage;
+}
 
 export class GeminiRequestError extends Error {
   status: number;
@@ -91,7 +108,17 @@ function setClientCached(key: string, value: unknown): void {
 }
 
 async function postGemini<T>(endpoint: string, payload: Record<string, unknown>): Promise<T> {
-  const cacheKey = buildClientCacheKey(endpoint, payload);
+  const shouldAttachLanguage =
+    !LANGUAGE_EXEMPT_ENDPOINTS.has(endpoint) &&
+    payload.language === undefined &&
+    defaultAiResponseLanguage &&
+    defaultAiResponseLanguage !== 'Auto';
+
+  const effectivePayload = shouldAttachLanguage
+    ? { ...payload, language: defaultAiResponseLanguage }
+    : payload;
+
+  const cacheKey = buildClientCacheKey(endpoint, effectivePayload);
   const cached = getClientCached<T>(cacheKey);
   if (cached.hit) {
     return cached.value as T;
@@ -114,7 +141,7 @@ async function postGemini<T>(endpoint: string, payload: Record<string, unknown>)
         const response = await fetch(`/api/gemini/${endpoint}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(effectivePayload),
           signal: controller.signal,
         });
 
@@ -240,8 +267,12 @@ export async function generateInteractiveStudy(topic: string) {
   }>('interactive-study', { topic });
 }
 
-export async function solveHomework(text: string, imageUrl?: string) {
-  return postGemini<string>('homework', { text, imageUrl });
+export async function solveHomework(text: string, imageUrl?: string, language?: string) {
+  return postGemini<string>('homework', {
+    text,
+    imageUrl,
+    ...(language && language !== 'Auto' ? { language } : {}),
+  });
 }
 
 export async function createNotes(text: string, imageUrl?: string) {
@@ -360,3 +391,4 @@ export async function searchEducationalImages(query: string, limit = 2): Promise
 export async function transcribeAudio(audioDataUrl: string) {
   return postGemini<string>('transcribe-audio', { audioDataUrl });
 }
+

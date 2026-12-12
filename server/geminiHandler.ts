@@ -271,6 +271,14 @@ function validateSummaryOptions(raw: unknown): SummaryOptions {
   return { length, format, mode, language };
 }
 
+export function resolveSummaryOptions(rawOptions: unknown, rawTopLevelLanguage: unknown): SummaryOptions {
+  const baseOptions = validateSummaryOptions(rawOptions);
+  const rawLanguage = validateLanguage(rawTopLevelLanguage, '');
+  const language =
+    rawLanguage && !/^(?:auto|same as source)$/i.test(rawLanguage) ? rawLanguage : undefined;
+  return language ? { ...baseOptions, language } : baseOptions;
+}
+
 function validateStudyMode(value: unknown): StudyMode {
   if (value === undefined || value === null || value === '') {
     return 'Summary' as StudyMode;
@@ -439,10 +447,14 @@ export async function dispatchGeminiEndpoint(
     throw new HttpError(404, 'Unsupported AI endpoint.');
   }
 
+  const rawLanguage = validateLanguage(body.language, '');
+  const language =
+    rawLanguage && !/^(?:auto|same as source)$/i.test(rawLanguage) ? rawLanguage : undefined;
+
   switch (endpoint) {
     case 'summary': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH);
-      const options = validateSummaryOptions(body.options);
+      const options = resolveSummaryOptions(body.options, body.language);
       const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
       const rawUrl =
         typeof body.url === 'string' && body.url.trim().length > 0 ? body.url.trim() : undefined;
@@ -458,17 +470,17 @@ export async function dispatchGeminiEndpoint(
 
     case 'flashcards': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH, true);
-      return generateFlashcards(text);
+      return generateFlashcards(text, language);
     }
 
     case 'quiz': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH, true);
-      return generateQuiz(text);
+      return generateQuiz(text, language);
     }
 
     case 'interactive-study': {
       const topic = requireBoundedString(body.topic, 'Topic', MAX_TOPIC_INPUT_LENGTH, true);
-      return generateInteractiveStudy(topic);
+      return generateInteractiveStudy(topic, language);
     }
 
     case 'homework': {
@@ -477,7 +489,7 @@ export async function dispatchGeminiEndpoint(
       if (!text.trim() && !imageUrl) {
         throw new HttpError(400, 'Please provide a homework question or image.');
       }
-      return solveHomework(text, imageUrl);
+      return solveHomework(text, imageUrl, language);
     }
 
     case 'notes': {
@@ -486,7 +498,7 @@ export async function dispatchGeminiEndpoint(
       if (!text.trim() && !imageUrl) {
         throw new HttpError(400, 'Please provide content or an image to create notes.');
       }
-      return createNotes(text, imageUrl);
+      return createNotes(text, imageUrl, language);
     }
 
     case 'questions': {
@@ -495,7 +507,7 @@ export async function dispatchGeminiEndpoint(
       if (!text.trim() && !imageUrl) {
         throw new HttpError(400, 'Please provide content or an image to generate questions.');
       }
-      return generateQuestions(text, imageUrl);
+      return generateQuestions(text, imageUrl, language);
     }
 
     case 'revision': {
@@ -504,7 +516,7 @@ export async function dispatchGeminiEndpoint(
       if (!text.trim() && !imageUrl) {
         throw new HttpError(400, 'Please provide content or an image to generate revision material.');
       }
-      return generateRevisionContent(text, imageUrl);
+      return generateRevisionContent(text, imageUrl, language);
     }
 
     case 'practice': {
@@ -513,7 +525,7 @@ export async function dispatchGeminiEndpoint(
       if (!text.trim() && !imageUrl) {
         throw new HttpError(400, 'Please provide content or an image to generate practice material.');
       }
-      return generatePractice(text, imageUrl);
+      return generatePractice(text, imageUrl, language);
     }
 
     case 'structured-practice': {
@@ -522,7 +534,7 @@ export async function dispatchGeminiEndpoint(
       if (!text.trim() && !imageUrl) {
         throw new HttpError(400, 'Please provide content or an image to generate structured practice.');
       }
-      return generateStructuredPractice(text, imageUrl);
+      return generateStructuredPractice(text, imageUrl, language);
     }
 
     case 'structured-questions': {
@@ -531,7 +543,7 @@ export async function dispatchGeminiEndpoint(
       if (!text.trim() && !imageUrl) {
         throw new HttpError(400, 'Please provide content or an image to generate structured questions.');
       }
-      return generateStructuredQuestions(text, imageUrl);
+      return generateStructuredQuestions(text, imageUrl, language);
     }
 
     case 'study-lesson': {
@@ -540,7 +552,7 @@ export async function dispatchGeminiEndpoint(
       if (!topic.trim() && !imageUrl) {
         throw new HttpError(400, 'Please provide a topic or an image to generate a study lesson.');
       }
-      return generateStudyLesson(topic, imageUrl);
+      return generateStudyLesson(topic, imageUrl, language);
     }
 
     case 'study-chat': {
@@ -706,7 +718,7 @@ export async function dispatchGeminiEndpoint(
         selectedTool = body.selectedTool as typeof selectedTool;
       }
 
-      return studyChat(sanitizedMessages, sanitizedRoadmap, selectedTool);
+      return studyChat(sanitizedMessages, sanitizedRoadmap, selectedTool, language);
     }
 
     case 'image-search': {
@@ -725,7 +737,7 @@ export async function dispatchGeminiEndpoint(
     case 'chat-summary': {
       const summary = requireBoundedString(body.summary, 'Summary context', MAX_TEXT_INPUT_LENGTH);
       const question = requireBoundedString(body.question, 'Question', MAX_QUESTION_INPUT_LENGTH, true);
-      return chatWithSummary(summary, question);
+      return chatWithSummary(summary, question, language);
     }
 
     case 'educational-text': {
@@ -733,7 +745,7 @@ export async function dispatchGeminiEndpoint(
       const mode = validateStudyMode(body.mode);
       const difficulty = validateDifficulty(body.difficulty);
       const previousTopics = validatePreviousTopics(body.previousTopics);
-      return generateEducationalContentFromText(text, mode, difficulty, previousTopics);
+      return generateEducationalContentFromText(text, mode, difficulty, previousTopics, language);
     }
 
     case 'educational-image': {
@@ -773,13 +785,14 @@ export async function dispatchGeminiEndpoint(
         mode,
         difficulty,
         additionalPrompt || undefined,
-        previousTopics
+        previousTopics,
+        language
       );
     }
 
     case 'deep-dive': {
       const text = requireBoundedString(body.text, 'Topic text', MAX_TEXT_INPUT_LENGTH, true);
-      return generateDeepDiveContentFromText(text);
+      return generateDeepDiveContentFromText(text, language);
     }
 
     case 'speech': {

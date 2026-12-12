@@ -21,6 +21,7 @@ import {
 import {
   MAX_TEXT_INPUT_LENGTH,
   handleGeminiRequest,
+  resolveSummaryOptions,
   sendGeminiError,
 } from '../server/geminiHandler.ts';
 import {
@@ -49,6 +50,7 @@ import {
   sanitizeImageQuery,
   stripHtmlToText,
 } from '../server/ai/imageRetrieval.ts';
+import { buildFeaturePromptPrefix, classifyStudyRequest } from '../server/ai/requestClassifier.ts';
 import { prepareTextForSpeech, splitTextIntoSpeechChunks } from '../src/lib/speechText.ts';
 
 function createMockReq(options: {
@@ -1084,3 +1086,103 @@ test('image-search endpoint: validates query/limit and dispatches clean retrieve
   assert.equal(resBody.result.length, 1);
   assert.equal(resBody.result[0].id, 'commons-1');
 });
+
+// --- 8. AI Response Language Preference Tests ---
+
+test('AI response language: classifier forces explicit language over prompt script and preserves Auto detection', () => {
+  const forcedBengali = classifyStudyRequest({
+    feature: 'study',
+    text: 'Explain photosynthesis in 3 bullet points.',
+    summaryLanguage: 'Bengali',
+  });
+  assert.equal(forcedBengali.languageHint, 'Bengali');
+  assert.equal(forcedBengali.explicitLanguageForced, true);
+  const bengaliPrefix = buildFeaturePromptPrefix(forcedBengali);
+  assert.match(bengaliPrefix, /STRICT OUTPUT LANGUAGE: Write your ENTIRE response strictly in Bengali/);
+  assert.match(bengaliPrefix, /EVEN IF the user's prompt/);
+
+  const forcedEnglish = classifyStudyRequest({
+    feature: 'practice',
+    text: 'সালোকসংশ্লেষ কী?',
+    summaryLanguage: 'English',
+  });
+  assert.equal(forcedEnglish.languageHint, 'English');
+  assert.equal(forcedEnglish.explicitLanguageForced, true);
+  const englishPrefix = buildFeaturePromptPrefix(forcedEnglish);
+  assert.match(englishPrefix, /STRICT OUTPUT LANGUAGE: Write your ENTIRE response strictly in English/);
+
+  const autoEnglish = classifyStudyRequest({
+    feature: 'questions',
+    text: 'Generate 5 MCQs on Newton laws',
+    summaryLanguage: 'Auto',
+  });
+  assert.equal(autoEnglish.languageHint, 'English');
+  assert.equal(autoEnglish.explicitLanguageForced, false);
+});
+
+test('AI response language: handleGeminiRequest validates, forwards, and isolates cache per language', async () => {
+  const limiter = createRateLimiter({
+    env: {
+      NODE_ENV: 'production',
+      UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+      UPSTASH_REDIS_REST_TOKEN: 'test-token',
+    },
+    distributedBackend: createMemoryUpstashBackend(20),
+  });
+
+  const invalidLangReq = createMockReq({
+    body: { text: 'Explain cell division', language: 'Klingon<script>' },
+  });
+  const invalidLangMock = createMockRes();
+  await handleGeminiRequest(invalidLangReq, invalidLangMock.res, 'quiz', { rateLimiter: limiter });
+  assert.equal(invalidLangMock.res.statusCode, 400);
+
+  let dispatcherCalls = 0;
+  const seenLanguages: Array<unknown> = [];
+
+  const bengaliReq = createMockReq({
+    body: { text: 'Explain photosynthesis basics for exam cache test', language: 'Bengali' },
+  });
+  const bengaliMock = createMockRes();
+  await handleGeminiRequest(bengaliReq, bengaliMock.res, 'flashcards', {
+    rateLimiter: limiter,
+    dispatcher: async (_endpoint, body) => {
+      dispatcherCalls += 1;
+      seenLanguages.push(body.language);
+      return [{ front: 'সালোকসংশ্লেষ', back: 'আলোক শক্তির রাসায়নিক শক্তিতে রূপান্তর' }];
+    },
+  });
+  assert.equal(bengaliMock.res.statusCode, 200);
+  assert.equal(
+    bengaliMock.getBodyJson<{ result: Array<{ front: string }> }>().result[0].front,
+    'সালোকসংশ্লেষ'
+  );
+
+  // Same text with English must NOT reuse the Bengali cached entry
+  const englishReq = createMockReq({
+    body: { text: 'Explain photosynthesis basics for exam cache test', language: 'English' },
+  });
+  const englishMock = createMockRes();
+  await handleGeminiRequest(englishReq, englishMock.res, 'flashcards', {
+    rateLimiter: limiter,
+    dispatcher: async (_endpoint, body) => {
+      dispatcherCalls += 1;
+      seenLanguages.push(body.language);
+      return [{ front: 'Photosynthesis', back: 'Light energy converted into chemical energy' }];
+    },
+  });
+  assert.equal(englishMock.res.statusCode, 200);
+  assert.equal(
+    englishMock.getBodyJson<{ result: Array<{ front: string }> }>().result[0].front,
+    'Photosynthesis'
+  );
+  assert.equal(dispatcherCalls, 2);
+  assert.deepEqual(seenLanguages, ['Bengali', 'English']);
+
+  // Top-level Settings language overrides stale summary options.language
+  const overridden = resolveSummaryOptions({ language: 'English' }, 'Bengali');
+  assert.equal(overridden.language, 'Bengali');
+  const autoPreserved = resolveSummaryOptions({ language: 'Same as source' }, 'Auto');
+  assert.equal(autoPreserved.language, 'Same as source');
+});
+

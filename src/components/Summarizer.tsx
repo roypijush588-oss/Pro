@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -84,12 +84,20 @@ export function Summarizer({
   const [fileTextContent, setFileTextContent] = useState('');
   const [fileContextNote, setFileContextNote] = useState('');
 
-  const [options, setOptions] = useState<SummaryOptions>({
+  const aiLanguage = useStore((state) => state.aiLanguage);
+  const [options, setOptions] = useState<SummaryOptions>(() => ({
     length: '50%',
     format: 'Paragraph',
     mode: 'Study notes',
-    language: 'Bengali',
-  });
+    language: aiLanguage === 'Auto' ? 'Same as source' : aiLanguage,
+  }));
+
+  useEffect(() => {
+    setOptions((prev) => ({
+      ...prev,
+      language: aiLanguage === 'Auto' ? 'Same as source' : aiLanguage,
+    }));
+  }, [aiLanguage]);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [isMakingFlashcards, setIsMakingFlashcards] = useState(false);
@@ -183,12 +191,13 @@ export function Summarizer({
 
     try {
       let summaryText = '';
+      const effectiveLanguage = aiLanguage === 'Auto' ? 'Same as source' : aiLanguage;
       const subjectPrefix =
         subject !== 'General' ? `Subject focus: ${subject} (Class 10 WBBSE Madhyamik). ` : '';
       const langNote =
-        options.language === 'Same as source'
+        effectiveLanguage === 'Same as source'
           ? 'Match the language of the source material.'
-          : `Write the summary in ${options.language}.`;
+          : `Write the summary strictly in ${effectiveLanguage}, even if the prompt or source is in another language.`;
 
       if (sourceTab === 'upload' && uploadKind === 'pdf') {
         const pdfPrompt = `${subjectPrefix}Create a structured ${options.mode} summary of the attached PDF document ("${uploadName}"). Length target: ${options.length} of source detail. Format: ${options.format}. ${langNote} Use clean headings, key formulas or definitions, and bullet takeaways.${fileContextNote.trim() ? ` Focus instructions: ${fileContextNote.trim()}` : ''}`;
@@ -207,7 +216,7 @@ export function Summarizer({
       } else {
         const effectiveOptions: SummaryOptions = {
           ...options,
-          language: options.language === 'Same as source' ? 'English' : options.language,
+          language: effectiveLanguage,
         };
 
         const rawText =
@@ -502,60 +511,46 @@ export function Summarizer({
           )}
 
           {/* Generation Settings matching .field-row */}
-          <div className="grid grid-cols-2 gap-[7px] sm:gap-[10px]">
-            <div className="grid gap-[6px]">
-              <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
-                Subject
-              </label>
-              <select
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
-              >
-                <option value="Mathematics">Mathematics</option>
-                <option value="Physical Science">Physical Science</option>
-                <option value="Life Science">Life Science</option>
-                <option value="History">History</option>
-                <option value="Geography">Geography</option>
-                <option value="Bengali">Bengali</option>
-                <option value="English">English</option>
-                <option value="General">General</option>
-              </select>
+          <div className="space-y-[7px] sm:space-y-[10px]">
+            <div className="grid grid-cols-2 gap-[7px] sm:gap-[10px]">
+              <div className="grid gap-[6px]">
+                <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
+                  Subject
+                </label>
+                <select
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+                >
+                  <option value="Mathematics">Mathematics</option>
+                  <option value="Physical Science">Physical Science</option>
+                  <option value="Life Science">Life Science</option>
+                  <option value="History">History</option>
+                  <option value="Geography">Geography</option>
+                  <option value="Bengali">Bengali</option>
+                  <option value="English">English</option>
+                  <option value="General">General</option>
+                </select>
+              </div>
+
+              <div className="grid gap-[6px]">
+                <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
+                  Summary style
+                </label>
+                <select
+                  value={options.mode}
+                  onChange={(e) => setOptions({ ...options, mode: e.target.value })}
+                  className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+                >
+                  <option value="Study notes">Exam-ready notes</option>
+                  <option value="Simple explanation">Detailed explanation</option>
+                  <option value="Exam revision mode">Quick revision</option>
+                  <option value="Key points only">Key points only</option>
+                </select>
+              </div>
             </div>
 
-            <div className="grid gap-[6px]">
-              <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
-                Output language
-              </label>
-              <select
-                value={options.language}
-                onChange={(e) => setOptions({ ...options, language: e.target.value })}
-                className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
-              >
-                <option value="Bengali">Bengali</option>
-                <option value="English">English</option>
-                <option value="Hindi">Hindi</option>
-                <option value="Same as source">Same as source</option>
-              </select>
-            </div>
-
-            <div className="grid gap-[6px]">
-              <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
-                Summary style
-              </label>
-              <select
-                value={options.mode}
-                onChange={(e) => setOptions({ ...options, mode: e.target.value })}
-                className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
-              >
-                <option value="Study notes">Exam-ready notes</option>
-                <option value="Simple explanation">Detailed explanation</option>
-                <option value="Exam revision mode">Quick revision</option>
-                <option value="Key points only">Key points only</option>
-              </select>
-            </div>
-
-            <div className="grid grid-cols-2 gap-[6px]">
+            <div className="grid grid-cols-2 gap-[7px] sm:gap-[10px]">
               <div className="grid gap-[6px]">
                 <label className="text-[10px] font-bold text-[#566177] dark:text-slate-300">
                   Length
@@ -563,7 +558,7 @@ export function Summarizer({
                 <select
                   value={options.length}
                   onChange={(e) => setOptions({ ...options, length: e.target.value })}
-                  className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[8px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+                  className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
                 >
                   <option value="25%">Short</option>
                   <option value="50%">Medium</option>
@@ -577,7 +572,7 @@ export function Summarizer({
                 <select
                   value={options.format}
                   onChange={(e) => setOptions({ ...options, format: e.target.value })}
-                  className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[8px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+                  className="w-full border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#0E1628] px-[11px] py-[10px] text-[11px] text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
                 >
                   <option value="Paragraph">Paragraph</option>
                   <option value="Bullet points">Bullets</option>

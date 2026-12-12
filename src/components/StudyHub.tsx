@@ -757,7 +757,7 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
             <h3 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white tracking-[-0.25px] mb-[10px]">
               Quick access
             </h3>
-            <div className="grid grid-cols-3 gap-[7px] sm:gap-[9px]">
+            <div className="grid grid-cols-2 gap-[7px] sm:gap-[9px]">
               {quickTools.map((tool) => (
                 <button
                   key={tool.tab}

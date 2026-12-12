@@ -78,6 +78,7 @@ export interface RequestClassification {
   requestedCategories: string[];
   excludedCategories: string[];
   languageHint: string;
+  explicitLanguageForced: boolean;
   bilingualRequested: boolean;
   strictSourceOnly: boolean;
   wantsVisualOrTable: boolean;
@@ -91,30 +92,42 @@ const HINDI_CHAR_RE = /[\u0900-\u097F]/;
 function detectLanguageHint(
   text: string,
   explicitLanguage?: string
-): { languageHint: string; bilingualRequested: boolean } {
+): { languageHint: string; explicitLanguageForced: boolean; bilingualRequested: boolean } {
   const lower = text.toLowerCase();
   const bilingualRequested =
     /\bbilingual\b|\bin brackets\b|\bin parentheses\b|\benglish terms?\b|\bwith english\b|পাশে ইংরেজি|ইংরেজি টার্ম/.test(
       lower
     );
 
-  if (explicitLanguage && explicitLanguage.trim() && explicitLanguage.trim().toLowerCase() !== "english") {
-    return { languageHint: explicitLanguage.trim(), bilingualRequested };
+  const trimmedExplicit = explicitLanguage?.trim();
+  const isAutoExplicit = !trimmedExplicit || /^(?:auto|same as source)$/i.test(trimmedExplicit);
+  if (!isAutoExplicit) {
+    return {
+      languageHint: trimmedExplicit,
+      explicitLanguageForced: true,
+      bilingualRequested,
+    };
   }
 
   if (/\b(?:in|using)\s+bengali\b|\bbangla\b|বাংলায়|বাংলাতে/i.test(text) || BENGALI_CHAR_RE.test(text)) {
     return {
       languageHint: "Bengali",
+      explicitLanguageForced: false,
       bilingualRequested: bilingualRequested || /[a-zA-Z]{3,}/.test(text),
     };
   }
 
   if (/\b(?:in|using)\s+hindi\b|हिंदी\s*में/i.test(text) || HINDI_CHAR_RE.test(text)) {
-    return { languageHint: "Hindi", bilingualRequested };
+    return {
+      languageHint: "Hindi",
+      explicitLanguageForced: false,
+      bilingualRequested,
+    };
   }
 
   return {
-    languageHint: explicitLanguage?.trim() || "English",
+    languageHint: "English",
+    explicitLanguageForced: false,
     bilingualRequested,
   };
 }
@@ -311,7 +324,10 @@ export function classifyStudyRequest(input: ClassifyRequestInput): RequestClassi
   const selectedTool: StudyToolMode = input.selectedTool ?? "auto";
 
   const subject = detectSubjectDomain(text);
-  const { languageHint, bilingualRequested } = detectLanguageHint(text, input.summaryLanguage);
+  const { languageHint, explicitLanguageForced, bilingualRequested } = detectLanguageHint(
+    text,
+    input.summaryLanguage
+  );
   const { exactCount, requestedCategories, excludedCategories } = detectQuestionConstraints(text);
   const explicitBroadTeach = isBroadTeachingPrompt(text, hasAttachments);
   const broadTeach =
@@ -450,6 +466,7 @@ export function classifyStudyRequest(input: ClassifyRequestInput): RequestClassi
     requestedCategories,
     excludedCategories,
     languageHint,
+    explicitLanguageForced,
     bilingualRequested,
     strictSourceOnly,
     wantsVisualOrTable,
@@ -530,7 +547,13 @@ Order logically by content: Core Idea -> Necessary Terms/Prerequisites -> Mechan
 export function buildFeaturePromptPrefix(classification: RequestClassification): string {
   const constraints: string[] = [];
 
-  if (classification.languageHint !== "English" || classification.bilingualRequested) {
+  if (classification.explicitLanguageForced) {
+    constraints.push(
+      classification.bilingualRequested
+        ? `STRICT OUTPUT LANGUAGE: Write your ENTIRE response strictly in ${classification.languageHint} (keeping technical terms consistent using **native term (English term)** notation), EVEN IF the user's prompt, command, or source text is written in English or another language.`
+        : `STRICT OUTPUT LANGUAGE: Write your ENTIRE response strictly in ${classification.languageHint} (all headings, explanations, questions, answer options, answers, summaries, flashcards, and labels), EVEN IF the user's prompt, command, or source material is written in English or another language.`
+    );
+  } else if (classification.languageHint !== "English" || classification.bilingualRequested) {
     constraints.push(
       classification.bilingualRequested
         ? `Language requirement: Write explanations clearly in ${classification.languageHint} and keep technical terms consistent using **native term (English term)** notation.`

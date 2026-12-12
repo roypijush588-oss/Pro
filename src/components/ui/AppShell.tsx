@@ -8,6 +8,7 @@ import {
   FileText,
   GraduationCap,
   HelpCircle,
+  Languages,
   LayoutGrid,
   ListChecks,
   MessageSquare,
@@ -28,7 +29,12 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { getEffectiveStudyActivity, ThemeMode, useStore } from '../../store/useStore';
+import {
+  AI_LANGUAGE_OPTIONS,
+  getEffectiveStudyActivity,
+  ThemeMode,
+  useStore,
+} from '../../store/useStore';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { inferHistoryOrigin } from '../../lib/historyUtils';
 import { renderOriginIcon } from '../HistoryView';
@@ -208,6 +214,8 @@ export function AppShell({
     pendingSummaries,
     theme,
     setTheme,
+    aiLanguage,
+    setAiLanguage,
     studyActivity,
     setDailyGoalTarget,
     clearLibrary,
@@ -857,7 +865,7 @@ export function AppShell({
         title="More tools"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-[8px]">
+          <div className="grid grid-cols-4 gap-[8px]">
             {NAV_ITEMS.filter((item) => MORE_TOOL_IDS.includes(item.id)).map((item) => {
               const Icon = item.icon;
               const isActive =
@@ -898,7 +906,7 @@ export function AppShell({
                   Settings & Daily Target
                 </span>
                 <span className="block text-[10px] text-[#748097] dark:text-slate-400">
-                  Theme, goal target ({studyActivity.dailyGoalTarget}/day), offline cache
+                  Theme, AI language ({aiLanguage}), target ({studyActivity.dailyGoalTarget}/day)
                 </span>
               </span>
             </span>
@@ -912,7 +920,7 @@ export function AppShell({
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         title="App Settings & Storage"
-        description="Customize appearance, daily study target, and offline cache."
+        description="Customize appearance, AI response language, daily target, and offline cache."
         maxWidthClass="sm:max-w-md"
       >
         <div className="space-y-4">
@@ -933,6 +941,39 @@ export function AppShell({
                 { value: 'system', label: 'Auto', icon: <Monitor className="w-3.5 h-3.5" /> },
               ]}
             />
+          </div>
+
+          <div className="space-y-2 p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D]">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="settings-ai-language"
+                className="flex items-center gap-1.5 text-sm font-semibold text-[#172033] dark:text-slate-100"
+              >
+                <Languages className="w-4 h-4 text-[#315FE8] dark:text-blue-400 shrink-0" />
+                <span>AI Response Language</span>
+              </label>
+              <span className="text-xs font-semibold text-[#315FE8] dark:text-blue-300">
+                {aiLanguage}
+              </span>
+            </div>
+            <select
+              id="settings-ai-language"
+              aria-label="AI response language"
+              value={aiLanguage}
+              onChange={(e) => setAiLanguage(e.target.value)}
+              className="w-full min-h-[38px] border border-[#D9E0EC] dark:border-[#24324D] rounded-[10px] bg-white dark:bg-[#131C31] px-3 py-2 text-xs font-medium text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8]"
+            >
+              {AI_LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[#748097] dark:text-slate-400">
+              {aiLanguage === 'Auto'
+                ? 'Matches the language of your prompt or source material.'
+                : `Summaries, quizzes, flashcards, notes, homework & chat will respond in ${aiLanguage}.`}
+            </p>
           </div>
 
           <div className="flex items-center justify-between gap-3 p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D]">

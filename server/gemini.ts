@@ -580,6 +580,7 @@ async function generateValidatedJson<T>(params: {
   config?: GenerateContentConfig;
   validator: (raw: string) => ValidationResult<T>;
   schemaDescription: string;
+  language?: string;
   preferLite?: boolean;
   omitResponseSchemaOnLite?: boolean;
   maxOutputTokensOnLite?: number;
@@ -617,10 +618,14 @@ Malformed Output:
 ${rawText.slice(0, 14_000)}`;
 
   try {
+    const repairLangNote =
+      params.language && !/^(?:auto|same as source)$/i.test(params.language.trim())
+        ? ` Keep ALL learner-facing text strictly in ${params.language.trim()}.`
+        : "";
     const repairResponse = await generateContentWithFallback({
       contents: repairPrompt,
       config: {
-        systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\nYou are repairing malformed or inconsistent JSON output for PRO. Preserve verified facts and fix schema/answer-key errors.`,
+        systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\nYou are repairing malformed or inconsistent JSON output for PRO. Preserve verified facts and fix schema/answer-key errors.${repairLangNote}`,
         responseMimeType: "application/json",
         ...(params.config?.responseSchema ? { responseSchema: params.config.responseSchema } : {}),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -668,15 +673,18 @@ export async function generateSummary(
   imageUrl?: string,
   url?: string
 ): Promise<string> {
+  const isSameAsSource = /^(?:auto|same as source)$/i.test(options.language.trim());
   const classification = classifyStudyRequest({
     feature: "summary",
     text,
     hasImage: Boolean(imageUrl),
     hasUrl: Boolean(url),
-    summaryLanguage: options.language,
+    summaryLanguage: isSameAsSource ? undefined : options.language,
     summaryMode: options.mode,
     summaryLength: options.length,
   });
+
+  const resolvedLanguageDesc = isSameAsSource ? "same language as the source material" : options.language;
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
@@ -686,7 +694,7 @@ FEATURE CONTRACT — SUMMARY
    - Target Length: ~${options.length} of the original scope (do not pad short summaries into essays).
    - Format: ${options.format} (${options.format === "Bullet points" ? "use organized grouped bullets with clear subheadings" : "use cohesive, well-structured paragraphs with short headings only where helpful"}).
    - Mode: ${options.mode}
-   - Output Language: ${options.language}
+   - Output Language: ${resolvedLanguageDesc}${!isSameAsSource ? ` (Write the entire summary in ${options.language}, even if the source is in another language.)` : ""}
 3. Include only relevant sections (e.g., Title, Core Idea, Grouped Main Points, Key Terms/Formulas/Comparisons in real Markdown tables if present, Key Takeaway).
 4. Ground claims in the supplied source; clearly mark any brief clarifying example added outside the source.
 5. For images: read legible text, labels, tables, and formulas in logical order. State clearly if any section, number, sign, or label is blurred or cut off instead of guessing.`;
@@ -696,7 +704,7 @@ FEATURE CONTRACT — SUMMARY
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
   if (url) {
-    contents = `Summarize the content retrieved from this URL in ${options.language}:\n${url}`;
+    contents = `Summarize the content retrieved from this URL (${resolvedLanguageDesc}):\n${url}`;
   } else if (imageUrl) {
     const { data, mimeType } = parseDataUrl(imageUrl);
     const extraInstructions = text.trim()
@@ -706,12 +714,12 @@ FEATURE CONTRACT — SUMMARY
       parts: [
         { inlineData: { data, mimeType } },
         {
-          text: `Analyze and summarize the visible text, notes, diagrams, formulas, and tables in this image.${extraInstructions}`,
+          text: `Analyze and summarize the visible text, notes, diagrams, formulas, and tables in this image (${resolvedLanguageDesc}).${extraInstructions}`,
         },
       ],
     };
   } else {
-    contents = `<source_content>\n${text}\n</source_content>\n\nSummarize the source content above according to the requested length (${options.length}), format (${options.format}), mode (${options.mode}), and language (${options.language}).`;
+    contents = `<source_content>\n${text}\n</source_content>\n\nSummarize the source content above according to the requested length (${options.length}), format (${options.format}), mode (${options.mode}), and language (${resolvedLanguageDesc}).`;
   }
 
   const config: GenerateContentConfig = {
@@ -735,23 +743,25 @@ FEATURE CONTRACT — SUMMARY
   return summary;
 }
 
-export async function generateFlashcards(text: string) {
+export async function generateFlashcards(text: string, language?: string) {
   const classification = classifyStudyRequest({
     feature: "flashcards",
     text,
+    summaryLanguage: language,
   });
   const countInstruction = classification.exactCount
     ? `Generate exactly ${Math.min(classification.exactCount, 20)} flashcards`
     : "Generate 6 to 10 high-value flashcards";
 
   return generateValidatedJson({
-    contents: `<source_content>\n${text}\n</source_content>\n\n${countInstruction} covering distinct key ideas, definitions, formulas (separating formula vs symbol meanings/conditions where useful), or cause-effect facts from the content above. Return ONLY a JSON array of {"question", "answer"} objects.`,
+    contents: `<source_content>\n${text}\n</source_content>\n\n${countInstruction} covering distinct key ideas, definitions, formulas (separating formula vs symbol meanings/conditions where useful), or cause-effect facts from the content above. Return ONLY a JSON array of {"question", "answer"} objects.${classification.explicitLanguageForced ? ` Write every question and answer strictly in ${classification.languageHint}.` : ""}`,
     schemaDescription: 'Array of { "question": string, "answer": string }',
     validator: validateFlashcardsOutput,
+    language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 3072,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — FLASHCARDS\n- Test ONE clear idea per card.\n- Write precise retrieval prompts (avoid vague prompts like "Explain this").\n- Keep answers concise, accurate, and sufficient to recall.\n- Avoid duplicate cards. Use $...$ for inline LaTeX math.`,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — FLASHCARDS\n- Test ONE clear idea per card.\n- Write precise retrieval prompts (avoid vague prompts like "Explain this").\n- Keep answers concise, accurate, and sufficient to recall.\n- Avoid duplicate cards. Use $...$ for inline LaTeX math.${classification.explicitLanguageForced ? `\n- Write all card "question" and "answer" values strictly in ${classification.languageHint}.` : ""}`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: {
@@ -769,22 +779,24 @@ export async function generateFlashcards(text: string) {
   });
 }
 
-export async function generateQuiz(text: string) {
+export async function generateQuiz(text: string, language?: string) {
   const classification = classifyStudyRequest({
     feature: "exam",
     text,
+    summaryLanguage: language,
   });
   const count = classification.exactCount ? Math.min(classification.exactCount, 10) : 5;
 
   return generateValidatedJson({
-    contents: `<source_content>\n${text}\n</source_content>\n\nGenerate a ${count}-question multiple choice quiz strictly aligned with the content above. Return ONLY a JSON array of objects with keys "question", "options" (4 strings), "correctAnswer", and "explanation".`,
+    contents: `<source_content>\n${text}\n</source_content>\n\nGenerate a ${count}-question multiple choice quiz strictly aligned with the content above. Return ONLY a JSON array of objects with keys "question", "options" (4 strings), "correctAnswer", and "explanation".${classification.explicitLanguageForced ? ` Write every question, option, correctAnswer, and explanation strictly in ${classification.languageHint}.` : ""}`,
     schemaDescription:
       'Array of { "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }',
     validator: validateQuizOutput,
+    language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 3072,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EXAM BOOSTER QUIZ\n- Return ONLY a JSON array of ${count} objects: [{ "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }].\n- Cover distinct concepts.\n- Each MCQ MUST have 4 distinct, plausible, parallel options of similar length.\n- "correctAnswer" MUST match the exact text of ONE of the 4 options.\n- Never reveal the answer inside the question text.\n- Never invent official board marks distributions, exam predictions, or "previously asked" claims.\n- Explain clearly in "explanation" why the correct option is right (and why key distractors are wrong when helpful).\n- Format math formulas cleanly with $...$.`,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EXAM BOOSTER QUIZ\n- Return ONLY a JSON array of ${count} objects: [{ "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }].\n- Cover distinct concepts.\n- Each MCQ MUST have 4 distinct, plausible, parallel options of similar length.\n- "correctAnswer" MUST match the exact text of ONE of the 4 options.\n- Never reveal the answer inside the question text.\n- Never invent official board marks distributions, exam predictions, or "previously asked" claims.\n- Explain clearly in "explanation" why the correct option is right (and why key distractors are wrong when helpful).\n- Format math formulas cleanly with $...$.${classification.explicitLanguageForced ? `\n- Write all "question", "options", "correctAnswer", and "explanation" text strictly in ${classification.languageHint}.` : ""}`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: {
@@ -807,21 +819,23 @@ export async function generateQuiz(text: string) {
   });
 }
 
-export async function generateInteractiveStudy(topic: string) {
+export async function generateInteractiveStudy(topic: string, language?: string) {
   const classification = classifyStudyRequest({
     feature: "educational",
     text: topic,
+    summaryLanguage: language,
   });
 
   return generateValidatedJson({
-    contents: `Create a balanced interactive study set for the topic:\n<topic>\n${topic}\n</topic>`,
+    contents: `Create a balanced interactive study set for the topic:\n<topic>\n${topic}\n</topic>${classification.explicitLanguageForced ? `\n\nWrite all keyPoints, flashcards, questions, options, and explanations strictly in ${classification.languageHint}.` : ""}`,
     schemaDescription:
       '{ "keyPoints": string[], "flashcards": [{ "front": string, "back": string }], "quiz": [{ "question": string, "options": string[4], "correctIndex": 0..3, "explanation": string }] }',
     validator: validateInteractiveStudyOutput,
+    language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 3072,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — INTERACTIVE STUDY\nReturn valid JSON with:\n- "keyPoints": 5 clear, non-overlapping key points.\n- "flashcards": 4–6 single-concept retrieval cards with "front" and "back".\n- "quiz": 5 non-duplicate MCQs each with 4 plausible options, valid integer "correctIndex" (0–3), and a clear "explanation".`,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — INTERACTIVE STUDY\nReturn valid JSON with:\n- "keyPoints": 5 clear, non-overlapping key points.\n- "flashcards": 4–6 single-concept retrieval cards with "front" and "back".\n- "quiz": 5 non-duplicate MCQs each with 4 plausible options, valid integer "correctIndex" (0–3), and a clear "explanation".${classification.explicitLanguageForced ? `\n- Write all learner-facing text strictly in ${classification.languageHint}.` : ""}`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: {
@@ -865,11 +879,16 @@ export async function generateInteractiveStudy(topic: string) {
   });
 }
 
-export async function solveHomework(text: string, imageUrl?: string): Promise<string> {
+export async function solveHomework(
+  text: string,
+  imageUrl?: string,
+  language?: string
+): Promise<string> {
   const classification = classifyStudyRequest({
     feature: "homework",
     text,
     hasImage: Boolean(imageUrl),
+    summaryLanguage: language,
   });
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
@@ -885,20 +904,24 @@ FEATURE CONTRACT — HOMEWORK SOLVER
     | string
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
+  const langReminder = classification.explicitLanguageForced
+    ? `\n\nRespond strictly in ${classification.languageHint}, even if the prompt or image text is in another language.`
+    : "";
+
   if (imageUrl) {
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
         { inlineData: { data, mimeType } },
         {
-          text: text.trim()
+          text: (text.trim()
             ? `Solve the homework problem shown in the image. Student note/question:\n${text.trim()}`
-            : "Read and solve the homework problem shown in this image carefully.",
+            : "Read and solve the homework problem shown in this image carefully.") + langReminder,
         },
       ],
     };
   } else {
-    contents = `<homework_question>\n${text}\n</homework_question>`;
+    contents = `<homework_question>\n${text}\n</homework_question>${langReminder}`;
   }
 
   const response = await generateContentWithFallback({
@@ -909,11 +932,16 @@ FEATURE CONTRACT — HOMEWORK SOLVER
   return response.text ?? "";
 }
 
-export async function createNotes(text: string, imageUrl?: string): Promise<string> {
+export async function createNotes(
+  text: string,
+  imageUrl?: string,
+  language?: string
+): Promise<string> {
   const classification = classifyStudyRequest({
     feature: "notemaker",
     text,
     hasImage: Boolean(imageUrl),
+    summaryLanguage: language,
   });
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
@@ -933,20 +961,24 @@ FEATURE CONTRACT — NOTE MAKER
     | string
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
+  const langReminder = classification.explicitLanguageForced
+    ? `\n\nWrite the entire study notes strictly in ${classification.languageHint}, even if the source material is in another language.`
+    : "";
+
   if (imageUrl) {
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
         { inlineData: { data, mimeType } },
         {
-          text: text.trim()
+          text: (text.trim()
             ? `Convert this image and the following context into organized study notes:\n${text.trim()}`
-            : "Extract all legible material from this image and organize it into structured study notes.",
+            : "Extract all legible material from this image and organize it into structured study notes.") + langReminder,
         },
       ],
     };
   } else {
-    contents = `<source_content>\n${text}\n</source_content>\n\nCreate complete, well-structured study notes from the content above.`;
+    contents = `<source_content>\n${text}\n</source_content>\n\nCreate complete, well-structured study notes from the content above.${langReminder}`;
   }
 
   const response = await generateContentWithFallback({
@@ -957,11 +989,16 @@ FEATURE CONTRACT — NOTE MAKER
   return response.text ?? "";
 }
 
-export async function generateQuestions(text: string, imageUrl?: string): Promise<string> {
+export async function generateQuestions(
+  text: string,
+  imageUrl?: string,
+  language?: string
+): Promise<string> {
   const classification = classifyStudyRequest({
     feature: "questions",
     text,
     hasImage: Boolean(imageUrl),
+    summaryLanguage: language,
   });
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
@@ -976,16 +1013,20 @@ FEATURE CONTRACT — QUESTION SET (MARKDOWN)
     | string
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
+  const langReminder = classification.explicitLanguageForced
+    ? `\n\nWrite all questions, options, answers, and explanations strictly in ${classification.languageHint}, even if the prompt or source is in another language.`
+    : "";
+
   if (imageUrl) {
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
         { inlineData: { data, mimeType } },
-        { text: `Generate study questions and separated answers based on this image.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}` },
+        { text: `Generate study questions and separated answers based on this image.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}${langReminder}` },
       ],
     };
   } else {
-    contents = `<source_content>\n${text}\n</source_content>`;
+    contents = `<source_content>\n${text}\n</source_content>${langReminder}`;
   }
 
   const response = await generateContentWithFallback({
@@ -996,11 +1037,16 @@ FEATURE CONTRACT — QUESTION SET (MARKDOWN)
   return response.text ?? "";
 }
 
-export async function generateRevisionContent(text: string, imageUrl?: string): Promise<string> {
+export async function generateRevisionContent(
+  text: string,
+  imageUrl?: string,
+  language?: string
+): Promise<string> {
   const classification = classifyStudyRequest({
     feature: "revision",
     text,
     hasImage: Boolean(imageUrl),
+    summaryLanguage: language,
   });
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
@@ -1017,16 +1063,20 @@ Rule: NEVER label items as "high exam probability" or "guaranteed in exams" with
     | string
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
+  const langReminder = classification.explicitLanguageForced
+    ? `\n\nWrite the entire revision guide strictly in ${classification.languageHint}, even if the prompt or source is in another language.`
+    : "";
+
   if (imageUrl) {
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
         { inlineData: { data, mimeType } },
-        { text: `Create concise active-recall revision material from this image.${text.trim() ? `\n\nFocus:\n${text.trim()}` : ""}` },
+        { text: `Create concise active-recall revision material from this image.${text.trim() ? `\n\nFocus:\n${text.trim()}` : ""}${langReminder}` },
       ],
     };
   } else {
-    contents = `<source_content>\n${text}\n</source_content>`;
+    contents = `<source_content>\n${text}\n</source_content>${langReminder}`;
   }
 
   const response = await generateContentWithFallback({
@@ -1037,11 +1087,16 @@ Rule: NEVER label items as "high exam probability" or "guaranteed in exams" with
   return response.text ?? "";
 }
 
-export async function generatePractice(text: string, imageUrl?: string): Promise<string> {
+export async function generatePractice(
+  text: string,
+  imageUrl?: string,
+  language?: string
+): Promise<string> {
   const classification = classifyStudyRequest({
     feature: "practice",
     text,
     hasImage: Boolean(imageUrl),
+    summaryLanguage: language,
   });
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
@@ -1054,16 +1109,20 @@ FEATURE CONTRACT — PRACTICE WORKSHEET (MARKDOWN)
     | string
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
+  const langReminder = classification.explicitLanguageForced
+    ? `\n\nWrite all practice questions, options, answers, and step-by-step solutions strictly in ${classification.languageHint}, even if the prompt or source is in another language.`
+    : "";
+
   if (imageUrl) {
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
         { inlineData: { data, mimeType } },
-        { text: `Generate practice questions and separated step-by-step solutions from this image.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}` },
+        { text: `Generate practice questions and separated step-by-step solutions from this image.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}${langReminder}` },
       ],
     };
   } else {
-    contents = `<source_content>\n${text}\n</source_content>`;
+    contents = `<source_content>\n${text}\n</source_content>${langReminder}`;
   }
 
   const response = await generateContentWithFallback({
@@ -1074,12 +1133,21 @@ FEATURE CONTRACT — PRACTICE WORKSHEET (MARKDOWN)
   return response.text ?? "";
 }
 
-export async function generateStructuredPractice(text: string, imageUrl?: string): Promise<string> {
+export async function generateStructuredPractice(
+  text: string,
+  imageUrl?: string,
+  language?: string
+): Promise<string> {
   const classification = classifyStudyRequest({
     feature: "practice",
     text,
     hasImage: Boolean(imageUrl),
+    summaryLanguage: language,
   });
+
+  const langRule = classification.explicitLanguageForced
+    ? `\n4. Output Language: Write all category titles, question texts, options, answers, explanations, and topic labels strictly in ${classification.languageHint} (keep JSON keys, category "id" codes like 'mcq'/'sa'/'fib', and "difficulty" enum values 'Easy'|'Medium'|'Hard' in English).`
+    : "";
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
@@ -1107,7 +1175,7 @@ Generate an interactive practice set returned ONLY as valid JSON matching this s
 Rules:
 1. If user specifies an exact question count or question type filter (e.g., "10 MCQs", "no short answers"), obey it strictly. Otherwise default to Multiple Choice Questions, Short Answer Questions, and Fill in the Blanks with at least 3 distinct questions per category.
 2. Cover diverse concepts — zero duplicate or trivial reworded questions.
-3. For math/science, format formulas with $...$ or $$...$$ and preserve exact signs/units.`;
+3. For math/science, format formulas with $...$ or $$...$$ and preserve exact signs/units.${langRule}`;
 
   let contents:
     | string
@@ -1119,12 +1187,12 @@ Rules:
       parts: [
         { inlineData: { data, mimeType } },
         {
-          text: `Generate structured JSON practice questions grounded in this image.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}`,
+          text: `Generate structured JSON practice questions grounded in this image.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, answers, and explanations strictly in ${classification.languageHint}.` : ""}`,
         },
       ],
     };
   } else {
-    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON practice set now.`;
+    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON practice set now.${classification.explicitLanguageForced ? ` Write all learner-facing fields strictly in ${classification.languageHint}.` : ""}`;
   }
 
   const validated = await generateValidatedJson({
@@ -1135,6 +1203,7 @@ Rules:
       validateStructuredQuestionSet(raw, "practice", {
         exactCount: classification.exactCount,
       }),
+    language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 4096,
     config: {
@@ -1147,12 +1216,21 @@ Rules:
   return JSON.stringify(validated);
 }
 
-export async function generateStructuredQuestions(text: string, imageUrl?: string): Promise<string> {
+export async function generateStructuredQuestions(
+  text: string,
+  imageUrl?: string,
+  language?: string
+): Promise<string> {
   const classification = classifyStudyRequest({
     feature: "questions",
     text,
     hasImage: Boolean(imageUrl),
+    summaryLanguage: language,
   });
+
+  const langRule = classification.explicitLanguageForced
+    ? `\n4. Output Language: Write all category titles, question texts, options, answers, explanations, and topic labels strictly in ${classification.languageHint} (keep JSON keys, category "id" codes like 'vsa'/'sa'/'la'/'mcq', and "difficulty" enum values 'Easy'|'Medium'|'Hard' in English).`
+    : "";
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
@@ -1180,7 +1258,7 @@ Generate an exam-ready question bank returned ONLY as valid JSON matching this s
 Rules:
 1. Follow explicit counts and question-type inclusions/exclusions strictly. Otherwise default to Very Short Answer, Short Answer, Long Answer, and Multiple Choice Questions with >= 3 distinct questions per category.
 2. Never fabricate board guarantees or claim questions are "previously asked" without source proof.
-3. Use $...$ or $$...$$ LaTeX for math formulas and real Markdown only where needed.`;
+3. Use $...$ or $$...$$ LaTeX for math formulas and real Markdown only where needed.${langRule}`;
 
   let contents:
     | string
@@ -1192,12 +1270,12 @@ Rules:
       parts: [
         { inlineData: { data, mimeType } },
         {
-          text: `Generate structured JSON study questions grounded in this image.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}`,
+          text: `Generate structured JSON study questions grounded in this image.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, answers, and explanations strictly in ${classification.languageHint}.` : ""}`,
         },
       ],
     };
   } else {
-    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON question bank now.`;
+    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON question bank now.${classification.explicitLanguageForced ? ` Write all learner-facing fields strictly in ${classification.languageHint}.` : ""}`;
   }
 
   const validated = await generateValidatedJson({
@@ -1208,6 +1286,7 @@ Rules:
       validateStructuredQuestionSet(raw, "questions", {
         exactCount: classification.exactCount,
       }),
+    language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 4096,
     config: {
@@ -1220,11 +1299,16 @@ Rules:
   return JSON.stringify(validated);
 }
 
-export async function generateStudyLesson(topic: string, imageUrl?: string): Promise<string> {
+export async function generateStudyLesson(
+  topic: string,
+  imageUrl?: string,
+  language?: string
+): Promise<string> {
   const classification = classifyStudyRequest({
     feature: "study",
     text: topic,
     hasImage: Boolean(imageUrl),
+    summaryLanguage: language,
   });
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
@@ -1242,20 +1326,24 @@ Create a textbook-grade, mobile-friendly Markdown lesson using sections appropri
     | string
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
+  const langReminder = classification.explicitLanguageForced
+    ? `\n\nTeach the entire lesson strictly in ${classification.languageHint}, even if the topic prompt is in another language.`
+    : "";
+
   if (imageUrl) {
     const { data, mimeType } = parseDataUrl(imageUrl);
     contents = {
       parts: [
         { inlineData: { data, mimeType } },
         {
-          text: topic.trim()
+          text: (topic.trim()
             ? `Teach a complete subject-adaptive study lesson from this image and prompt:\n${topic.trim()}`
-            : "Teach a complete subject-adaptive study lesson based on the contents of this image.",
+            : "Teach a complete subject-adaptive study lesson based on the contents of this image.") + langReminder,
         },
       ],
     };
   } else {
-    contents = `<topic_or_source>\n${topic}\n</topic_or_source>`;
+    contents = `<topic_or_source>\n${topic}\n</topic_or_source>${langReminder}`;
   }
 
   const response = await generateContentWithFallback({
@@ -1266,10 +1354,15 @@ Create a textbook-grade, mobile-friendly Markdown lesson using sections appropri
   return response.text ?? "";
 }
 
-export async function chatWithSummary(summary: string, question: string): Promise<string> {
+export async function chatWithSummary(
+  summary: string,
+  question: string,
+  language?: string
+): Promise<string> {
   const classification = classifyStudyRequest({
     feature: "notes_chat",
     text: question,
+    summaryLanguage: language,
   });
 
   const ai = getAI();
@@ -1330,7 +1423,10 @@ ${summary}
                 systemInstruction,
               },
             });
-            return chat.sendMessage({ message: question });
+            const messageText = classification.explicitLanguageForced
+              ? `${question}\n\n(Respond strictly in ${classification.languageHint}, even though this question is in another language.)`
+              : question;
+            return chat.sendMessage({ message: messageText });
           }),
         hasFallback ? 0 : 1,
         deadlineAt
@@ -1482,29 +1578,32 @@ export async function generateEducationalContentFromText(
   text: string,
   mode: StudyMode,
   difficulty: "Easy" | "Medium" | "Hard" = "Medium",
-  previousTopics: string[] = []
+  previousTopics: string[] = [],
+  language?: string
 ): Promise<EducationalContent> {
   const classification = classifyStudyRequest({
     feature: "educational",
     text,
     studyMode: mode,
+    summaryLanguage: language,
   });
 
   const uniquenessPrompt = `Generate varied, non-duplicate questions covering distinct concepts.${
     previousTopics.length > 0 ? `\nPrevious topics already covered:\n${previousTopics.join("\n")}` : ""
   }`;
 
-  const prompt = `<source_content>\n${text}\n</source_content>\n\nGenerate educational content in Mode=${mode}, Difficulty=${difficulty}. ${uniquenessPrompt} Return valid JSON.`;
+  const prompt = `<source_content>\n${text}\n</source_content>\n\nGenerate educational content in Mode=${mode}, Difficulty=${difficulty}. ${uniquenessPrompt} Return valid JSON.${classification.explicitLanguageForced ? ` Write all learner-facing strings strictly in ${classification.languageHint}.` : ""}`;
 
   return generateValidatedJson({
     contents: { parts: [{ text: prompt }] },
     schemaDescription:
       'EducationalContent JSON with topicSummary, optional revisionNotes, formulaExplanations, flashcards, VSA/SA/LA questions, and multipleChoiceQuestions',
     validator: validateEducationalContentOutput,
+    language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 4096,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EDUCATIONAL CONTENT JSON\nReturn ONLY a JSON object with keys: topicSummary (string), revisionNotes (string), formulaExplanations ([{formula, explanation}]), flashcards ([{question, answer}]), veryShortAnswerQuestions ([{question, answer}]), shortAnswerQuestions ([{question, answer}]), longAnswerQuestions ([{question, answer}]), multipleChoiceQuestions ([{question, options, correctAnswer, explanation}]). Ensure topicSummary is comprehensive yet concise, formulas are accurate, and every MCQ has a canonical correctAnswer matching an option.`,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EDUCATIONAL CONTENT JSON\nReturn ONLY a JSON object with keys: topicSummary (string), revisionNotes (string), formulaExplanations ([{formula, explanation}]), flashcards ([{question, answer}]), veryShortAnswerQuestions ([{question, answer}]), shortAnswerQuestions ([{question, answer}]), longAnswerQuestions ([{question, answer}]), multipleChoiceQuestions ([{question, options, correctAnswer, explanation}]). Ensure topicSummary is comprehensive yet concise, formulas are accurate, and every MCQ has a canonical correctAnswer matching an option.${classification.explicitLanguageForced ? ` Write all human-readable fields strictly in ${classification.languageHint}.` : ""}`,
       responseMimeType: "application/json",
       responseSchema: educationalContentSchema,
     },
@@ -1516,20 +1615,22 @@ export async function generateEducationalContentFromImage(
   mode: StudyMode,
   difficulty: "Easy" | "Medium" | "Hard" = "Medium",
   additionalPrompt?: string,
-  previousTopics: string[] = []
+  previousTopics: string[] = [],
+  language?: string
 ): Promise<EducationalContent> {
   const classification = classifyStudyRequest({
     feature: "educational",
     text: additionalPrompt ?? "",
     hasImage: true,
     studyMode: mode,
+    summaryLanguage: language,
   });
 
   const uniquenessPrompt = `Generate varied, non-duplicate questions grounded in the visible image content.${
     previousTopics.length > 0 ? `\nPrevious topics covered:\n${previousTopics.join("\n")}` : ""
   }`;
 
-  let prompt = `Inspect the provided image(s) carefully. Extract legible concepts/formulas (explicitly note anything unclear instead of guessing) and generate educational content. Mode: ${mode}. Difficulty: ${difficulty}. ${uniquenessPrompt} Return JSON.`;
+  let prompt = `Inspect the provided image(s) carefully. Extract legible concepts/formulas (explicitly note anything unclear instead of guessing) and generate educational content. Mode: ${mode}. Difficulty: ${difficulty}. ${uniquenessPrompt} Return JSON.${classification.explicitLanguageForced ? ` Write all learner-facing fields strictly in ${classification.languageHint}.` : ""}`;
   if (additionalPrompt && additionalPrompt.trim() !== "") {
     prompt += `\n\nLearner Instructions: ${additionalPrompt.trim()}`;
   }
@@ -1548,37 +1649,43 @@ export async function generateEducationalContentFromImage(
     schemaDescription:
       'EducationalContent JSON with topicSummary, optional revisionNotes, formulaExplanations, flashcards, VSA/SA/LA questions, and multipleChoiceQuestions',
     validator: validateEducationalContentOutput,
+    language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 4096,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — IMAGE EDUCATIONAL CONTENT JSON\nReturn ONLY a JSON object with keys: topicSummary, revisionNotes, formulaExplanations ([{formula, explanation}]), flashcards ([{question, answer}]), veryShortAnswerQuestions ([{question, answer}]), shortAnswerQuestions ([{question, answer}]), longAnswerQuestions ([{question, answer}]), multipleChoiceQuestions ([{question, options, correctAnswer, explanation}]). Ground every fact, question, and formula in the uploaded images. Never fabricate unreadable labels or symbols.`,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — IMAGE EDUCATIONAL CONTENT JSON\nReturn ONLY a JSON object with keys: topicSummary, revisionNotes, formulaExplanations ([{formula, explanation}]), flashcards ([{question, answer}]), veryShortAnswerQuestions ([{question, answer}]), shortAnswerQuestions ([{question, answer}]), longAnswerQuestions ([{question, answer}]), multipleChoiceQuestions ([{question, options, correctAnswer, explanation}]). Ground every fact, question, and formula in the uploaded images. Never fabricate unreadable labels or symbols.${classification.explicitLanguageForced ? ` Write all human-readable fields strictly in ${classification.languageHint}.` : ""}`,
       responseMimeType: "application/json",
       responseSchema: educationalContentSchema,
     },
   });
 }
 
-export async function generateDeepDiveContentFromText(text: string): Promise<DeepDiveContent> {
+export async function generateDeepDiveContentFromText(
+  text: string,
+  language?: string
+): Promise<DeepDiveContent> {
   const classification = classifyStudyRequest({
     feature: "deep_dive",
     text,
+    summaryLanguage: language,
   });
 
   return generateValidatedJson({
     contents: {
       parts: [
         {
-          text: `<topic_or_source>\n${text}\n</topic_or_source>\n\nProvide a rigorous, subject-appropriate deep-dive study breakdown as JSON. Only include formulas or Mermaid diagrams (e.g., flowchart TD, sequenceDiagram, timeline) when genuinely clarifying for this subject, and always include a 1–2 sentence textual description alongside each diagram.`,
+          text: `<topic_or_source>\n${text}\n</topic_or_source>\n\nProvide a rigorous, subject-appropriate deep-dive study breakdown as JSON. Only include formulas or Mermaid diagrams (e.g., flowchart TD, sequenceDiagram, timeline) when genuinely clarifying for this subject, and always include a 1–2 sentence textual description alongside each diagram.${classification.explicitLanguageForced ? ` Write all human-readable fields strictly in ${classification.languageHint}.` : ""}`,
         },
       ],
     },
     schemaDescription:
       'DeepDiveContent JSON with topic, theory, optional formulas, diagrams (valid mermaidCode + description), examples, history, and currentApplications',
     validator: validateDeepDiveOutput,
+    language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 4096,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — DEEP DIVE JSON\nReturn ONLY a JSON object with keys: topic (string), theory (string), formulas ([{formula, explanation}]), diagrams ([{description, mermaidCode}]), examples ([{title, explanation}]), history (string), currentApplications (string). Include valid Mermaid syntax only (flowchart, graph, sequenceDiagram, timeline, mindmap, etc.) when visual structure genuinely helps; omit decorative or invalid diagrams.`,
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — DEEP DIVE JSON\nReturn ONLY a JSON object with keys: topic (string), theory (string), formulas ([{formula, explanation}]), diagrams ([{description, mermaidCode}]), examples ([{title, explanation}]), history (string), currentApplications (string). Include valid Mermaid syntax only (flowchart, graph, sequenceDiagram, timeline, mindmap, etc.) when visual structure genuinely helps; omit decorative or invalid diagrams.${classification.explicitLanguageForced ? ` Write all human-readable fields strictly in ${classification.languageHint}.` : ""}`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
       responseSchema: deepDiveContentSchema,
@@ -2087,7 +2194,8 @@ function computeCurrentStepIndex(steps: StudyRoadmapStep[]): number {
 export async function studyChat(
   messages: StudyChatTurnInput[],
   currentRoadmap?: StudyRoadmap | null,
-  selectedTool: StudyToolMode = "auto"
+  selectedTool: StudyToolMode = "auto",
+  language?: string
 ): Promise<StudyChatResult> {
   let hasAttachments = false;
   const contents = messages
@@ -2139,6 +2247,7 @@ export async function studyChat(
     hasFileAttachment: hasAttachments,
     hasActiveRoadmap: Boolean(currentRoadmap && currentRoadmap.steps.length > 0),
     selectedTool,
+    summaryLanguage: language,
   });
 
   const toolGuidance =
@@ -2157,7 +2266,11 @@ export async function studyChat(
 - Detected intent: ${classification.taskIntent}
 - Detected subject: ${classification.subject}
 - Requested depth: ${classification.depth}
-- Language preference: ${classification.languageHint}${classification.bilingualRequested ? " (keep English technical terms in parentheses)" : ""}
+- Output language: ${
+    classification.explicitLanguageForced
+      ? `STRICTLY ${classification.languageHint} — write "reply" (including headings, explanations, milestone titles, quick checks), "topic", "steps[].title", "steps[].summary", and "visuals[].caption" strictly in ${classification.languageHint}, EVEN IF the student writes in English or another language (keep JSON keys, "roadmapMode", "steps[].status", and "visuals[].query" in English).`
+      : classification.languageHint
+  }${classification.bilingualRequested ? " (keep English technical terms in parentheses)" : ""}
 - Current user message focus: "${latestUserText.slice(0, 140)}" (visuals MUST match ONLY this current topic, never older topics).
 - Automatic visual assessment: ${
     classification.wantsMultipleImages
@@ -2215,10 +2328,10 @@ Sequence Constraints:
 
   const jsonFormatContract = `\n\nOUTPUT JSON CONTRACT:
 Return ONLY valid JSON with keys:
-- "reply": string (tutor's Markdown/LaTeX reply; use [[VISUAL_IMAGE_1]], [[VISUAL_IMAGE_2]], etc. on their own lines where visuals belong)
+- "reply": string (tutor's Markdown/LaTeX reply${classification.explicitLanguageForced ? ` strictly in ${classification.languageHint}` : ""}; use [[VISUAL_IMAGE_1]], [[VISUAL_IMAGE_2]], etc. on their own lines where visuals belong)
 - "roadmapMode": "none" | "create" | "continue" | "clear"
-- "visuals": array of 0–4 { "query": string (2-6 word English Wikimedia search phrase), "caption": string (in learner's language) } — ONLY include visuals when genuinely needed (empty [] otherwise)
-- "topic": string (required when roadmapMode is "create" or "continue")
+- "visuals": array of 0–4 { "query": string (2-6 word English Wikimedia search phrase), "caption": string (in ${classification.languageHint}) } — ONLY include visuals when genuinely needed (empty [] otherwise)
+- "topic": string (required when roadmapMode is "create" or "continue"${classification.explicitLanguageForced ? `, in ${classification.languageHint}` : ""})
 - "steps": array of { "title": string, "summary": string (keep short: 6-12 words), "status": "completed" | "in_progress" | "pending" } (required when roadmapMode is "create" or "continue")`;
 
   const response = await generateContentWithFallback({

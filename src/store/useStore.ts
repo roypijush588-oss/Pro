@@ -1,11 +1,12 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type {
-  RetrievedImage,
-  StudyChatAttachment,
-  StudyRoadmap,
-  StudyToolMode,
-  SummaryOptions,
+import {
+  setDefaultAiResponseLanguage,
+  type RetrievedImage,
+  type StudyChatAttachment,
+  type StudyRoadmap,
+  type StudyToolMode,
+  type SummaryOptions,
 } from '../lib/gemini';
 import {
   formatChatTranscriptMarkdown,
@@ -149,6 +150,28 @@ export interface PendingSummary {
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ToastTone = 'info' | 'success' | 'warning' | 'danger';
 
+export const AI_LANGUAGE_OPTIONS = [
+  { value: 'Auto', label: 'Auto (Match prompt)' },
+  { value: 'English', label: 'English' },
+  { value: 'Bengali', label: 'Bengali (বাংলা)' },
+  { value: 'Hindi', label: 'Hindi (हिन्दी)' },
+  { value: 'Spanish', label: 'Spanish (Español)' },
+  { value: 'French', label: 'French (Français)' },
+  { value: 'Arabic', label: 'Arabic (العربية)' },
+  { value: 'German', label: 'German (Deutsch)' },
+  { value: 'Portuguese', label: 'Portuguese (Português)' },
+  { value: 'Japanese', label: 'Japanese (日本語)' },
+] as const;
+
+export function normalizeAiLanguage(value: unknown): string {
+  if (typeof value !== 'string') return 'Auto';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 50 || !/^[\p{L}\p{N}\s().-]+$/u.test(trimmed)) {
+    return 'Auto';
+  }
+  return trimmed;
+}
+
 export interface ToastItem {
   id: string;
   title: string;
@@ -251,8 +274,10 @@ interface AppState {
   activeQuizSetId: string | null;
   studyActivity: StudyActivity;
   theme: ThemeMode;
+  aiLanguage: string;
   toasts: ToastItem[];
   setTheme: (theme: ThemeMode) => void;
+  setAiLanguage: (language: string) => void;
   setActiveFlashcardSetId: (id: string | null) => void;
   setActiveQuizSetId: (id: string | null) => void;
   recordStudyActivity: (points?: number) => void;
@@ -301,8 +326,14 @@ export const useStore = create<AppState>()(
       activeQuizSetId: null,
       studyActivity: DEFAULT_STUDY_ACTIVITY,
       theme: 'light',
+      aiLanguage: 'Auto',
       toasts: [],
       setTheme: (theme) => set({ theme }),
+      setAiLanguage: (language) => {
+        const normalized = normalizeAiLanguage(language);
+        setDefaultAiResponseLanguage(normalized);
+        set({ aiLanguage: normalized });
+      },
       setActiveFlashcardSetId: (id) => set({ activeFlashcardSetId: id }),
       setActiveQuizSetId: (id) => set({ activeQuizSetId: id }),
       recordStudyActivity: (points = 1) =>
@@ -535,6 +566,7 @@ export const useStore = create<AppState>()(
         activeChatSessionId: state.activeChatSessionId,
         studyActivity: state.studyActivity,
         theme: state.theme,
+        aiLanguage: state.aiLanguage,
       }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<AppState>;
@@ -699,6 +731,8 @@ export const useStore = create<AppState>()(
           persisted.theme === 'dark' || persisted.theme === 'system' || persisted.theme === 'light'
             ? persisted.theme
             : 'light';
+        const safeAiLanguage = normalizeAiLanguage(persisted.aiLanguage);
+        setDefaultAiResponseLanguage(safeAiLanguage);
         return {
           ...currentState,
           ...persisted,
@@ -713,6 +747,7 @@ export const useStore = create<AppState>()(
           activeQuizSetId: null,
           studyActivity: safeStudyActivity,
           theme: safeTheme,
+          aiLanguage: safeAiLanguage,
           toasts: [],
         };
       },

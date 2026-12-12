@@ -19,6 +19,7 @@ import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
 import { OfflineBanner } from './components/OfflineBanner';
 import { useStore, type Note } from './store/useStore';
 import { inferHistoryOrigin } from './lib/historyUtils';
+import { setDefaultAiResponseLanguage } from './lib/gemini';
 
 const VALID_TABS = new Set([
   'home',
@@ -61,8 +62,13 @@ function App() {
   const resumeChatSession = useStore((state) => state.resumeChatSession);
   const flashcardSets = useStore((state) => state.flashcardSets);
   const theme = useStore((state) => state.theme);
+  const aiLanguage = useStore((state) => state.aiLanguage);
   const toasts = useStore((state) => state.toasts);
   const dismissToast = useStore((state) => state.dismissToast);
+
+  useEffect(() => {
+    setDefaultAiResponseLanguage(aiLanguage);
+  }, [aiLanguage]);
 
   // Sync Tailwind dark class + meta theme-color with persisted store preference
   useEffect(() => {
