@@ -1,3 +1,9 @@
+import type {
+  LearningMemoryType,
+  QuickDoubtActionKind,
+  VisualRectifyResult,
+} from '../types/liveTutor';
+
 export interface SummaryOptions {
   length: string; // '25%', '50%', '75%'
   format: string; // 'Paragraph', 'Bullet points'
@@ -21,6 +27,7 @@ const LANGUAGE_EXEMPT_ENDPOINTS = new Set([
   'transcribe-audio',
   'speech',
   'translate',
+  'memory-extract',
 ]);
 
 let defaultAiResponseLanguage = 'Auto';
@@ -391,4 +398,46 @@ export async function searchEducationalImages(query: string, limit = 2): Promise
 export async function transcribeAudio(audioDataUrl: string) {
   return postGemini<string>('transcribe-audio', { audioDataUrl });
 }
+
+export async function solveLiveDoubt(payload: {
+  selectedText: string;
+  question?: string;
+  action?: QuickDoubtActionKind;
+  pageTitle?: string;
+  pageRoute?: string;
+  sectionTitle?: string;
+  nearbyContext?: string;
+  imageUrl?: string;
+  memoriesText?: string;
+  includeVisual?: boolean;
+}): Promise<{ reply: string; visualRectify?: VisualRectifyResult }> {
+  return postGemini<{ reply: string; visualRectify?: VisualRectifyResult }>('live-doubt', payload);
+}
+
+export async function generateVisualRectify(payload: {
+  prompt: string;
+  selectedText?: string;
+  pageTitle?: string;
+  sectionTitle?: string;
+  nearbyContext?: string;
+  imageUrl?: string;
+  mode?: 'highlight' | 'math_rectify' | 'diagram' | 'compare';
+}): Promise<VisualRectifyResult> {
+  return postGemini<VisualRectifyResult>('visual-rectify', payload);
+}
+
+export async function extractLearningMemories(payload: {
+  conversationSummary: string;
+  subjectHint?: string;
+}): Promise<
+  Array<{
+    type: LearningMemoryType;
+    subject: string;
+    topic: string;
+    fact: string;
+  }>
+> {
+  return postGemini('memory-extract', payload);
+}
+
 

@@ -17,10 +17,17 @@ import {
   validateEducationalContentOutput,
   validateFlashcardsOutput,
   validateInteractiveStudyOutput,
+  validateMemoryExtractionOutput,
   validateQuizOutput,
   validateStructuredQuestionSet,
+  validateVisualRectifyOutput,
+  type ExtractedMemoryCandidate,
   type ValidationResult,
 } from "./ai/validateOutput.ts";
+import type {
+  QuickDoubtActionKind,
+  VisualRectifyResult,
+} from "../src/types/liveTutor.ts";
 
 const PRIMARY_TEXT_MODEL = "gemini-4-hydrogen";
 const FALLBACK_TEXT_MODEL = "gemini-3.5-flash-lite";
@@ -44,6 +51,35 @@ export class QuotaExceededError extends Error {
     this.retryAfterSeconds = retryAfterSeconds;
     this.model = model;
   }
+}
+
+let cachedLiveAi: GoogleGenAI | null = null;
+let cachedLiveApiKey = "";
+
+export function getLiveModelName(): string {
+  const configured = process.env.GEMINI_LIVE_MODEL?.trim();
+  return configured || "gemini-4-live";
+}
+
+export function getLiveAI(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not configured on the server.");
+  }
+  if (!cachedLiveAi || cachedLiveApiKey !== apiKey) {
+    cachedLiveAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: {
+        apiVersion: "v1beta",
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+    cachedLiveApiKey = apiKey;
+  }
+  return cachedLiveAi;
 }
 
 function getAI(apiVersion?: string): GoogleGenAI {
@@ -2654,3 +2690,257 @@ export async function transcribeAudio(audioDataUrl: string): Promise<string> {
 
   throw lastError ?? new Error("ETIMEDOUT: Model attempt timed out.");
 }
+
+export interface VisualRectifyInput {
+  prompt: string;
+  selectedText?: string;
+  pageTitle?: string;
+  sectionTitle?: string;
+  nearbyContext?: string;
+  imageUrl?: string;
+  language?: string;
+  mode?: "highlight" | "math_rectify" | "diagram" | "compare";
+}
+
+const VISUAL_RECTIFY_SYSTEM_INSTRUCTION = `${PRO_GLOBAL_INSTRUCTION}
+
+${PROMPT_INJECTION_DEFENSE_NOTE}
+
+FEATURE CONTRACT — PRO VISUAL RECTIFY SYSTEM
+You generate structured visual learning overlays, step-by-step math rectifications, comparisons, and Mermaid concept diagrams rendered safely inside PRO.
+Return ONLY valid JSON matching:
+{
+  "title": string (short clear title),
+  "summary": string (1-3 concise sentences explaining the key insight or correction),
+  "visualType": "annotated_snapshot" | "math_rectify" | "concept_diagram" | "comparison",
+  "highlights": [{ "x": 0..1, "y": 0..1, "w": 0..1, "h": 0..1, "label": string, "color": "blue" | "amber" | "emerald" | "rose" }],
+  "arrows": [{ "fromX": 0..1, "fromY": 0..1, "toX": 0..1, "toY": 0..1, "label": string, "color": "blue" | "amber" | "emerald" | "rose" }],
+  "labels": [{ "x": 0..1, "y": 0..1, "text": string, "tone": "info" | "correction" | "highlight" }],
+  "mathSteps": [{ "stepNumber": number, "label": string, "expression": string (LaTeX with $...$), "note": string, "isCorrection": boolean }],
+  "diagramMermaid": string (optional valid Mermaid diagram e.g. flowchart TD; omit if not helpful),
+  "comparison": { "incorrectTitle": string, "incorrectText": string, "correctTitle": string, "correctText": string, "keyTakeaway": string } (optional)
+}
+Rules:
+1. If an image/screenshot is provided, localize coordinates accurately in normalized [0, 1] space relative to the image bounds (x=0 left, y=0 top). Never fabricate illegible numbers or regions; if no specific image box is clear, leave highlights: [] and explain via mathSteps / diagramMermaid / comparison.
+2. When correcting an error or explaining a formula/solution, populate mathSteps with clear sequential LaTeX expressions ($...$) and set isCorrection: true on corrected steps.
+3. For processes, relationships, or cause-effect diagrams, provide valid Mermaid syntax starting with flowchart TD, sequenceDiagram, mindmap, etc. (never raw HTML or script tags).
+4. Keep bilingual Bengali/English terminology natural when the learner uses Bengali or mixed terms.`;
+
+export async function generateVisualRectify(
+  input: VisualRectifyInput
+): Promise<VisualRectifyResult> {
+  const combinedSource = [
+    input.pageTitle ? `Page: ${input.pageTitle}` : "",
+    input.sectionTitle ? `Section: ${input.sectionTitle}` : "",
+    input.selectedText ? `Selected Content:\n${input.selectedText}` : "",
+    input.nearbyContext ? `Nearby Context:\n${input.nearbyContext}` : "",
+    `Student Question / Request:\n${input.prompt}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const classification = classifyStudyRequest({
+    feature: "general",
+    text: `${input.prompt} ${input.selectedText ?? ""}`,
+    hasImage: Boolean(input.imageUrl),
+    summaryLanguage: input.language,
+  });
+
+  const langNote = classification.explicitLanguageForced
+    ? `\n\nWrite all human-readable fields strictly in ${classification.languageHint} (keep JSON keys, enum values, and Mermaid keywords in English).`
+    : classification.languageHint !== "English"
+      ? `\n\nRespond naturally in ${classification.languageHint} (keeping technical terms clear).`
+      : "";
+
+  const modeHint = input.mode ? `\nPreferred visual focus: ${input.mode}.` : "";
+
+  const textPrompt = `<study_context>\n${combinedSource}\n</study_context>${modeHint}${langNote}\n\nGenerate a clear PRO Visual Rectify JSON payload tailored to this doubt or screen content.`;
+
+  let contents: GenerateContentParameters["contents"] = textPrompt;
+  if (input.imageUrl) {
+    const { data, mimeType } = parseDataUrl(input.imageUrl);
+    contents = {
+      parts: [
+        { inlineData: { data, mimeType } },
+        { text: textPrompt },
+      ],
+    };
+  }
+
+  return generateValidatedJson<VisualRectifyResult>({
+    contents,
+    schemaDescription:
+      'VisualRectifyResult JSON with title, summary, visualType, highlights, arrows, labels, mathSteps, optional diagramMermaid, optional comparison',
+    validator: validateVisualRectifyOutput,
+    language: classification.languageHint,
+    omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 3072,
+    config: {
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\n${VISUAL_RECTIFY_SYSTEM_INSTRUCTION}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: "application/json",
+    },
+  });
+}
+
+export interface QuickDoubtSolveInput {
+  selectedText: string;
+  question?: string;
+  action?: QuickDoubtActionKind;
+  pageTitle?: string;
+  pageRoute?: string;
+  sectionTitle?: string;
+  nearbyContext?: string;
+  imageUrl?: string;
+  memoriesText?: string;
+  includeVisual?: boolean;
+  language?: string;
+}
+
+export interface QuickDoubtSolveOutput {
+  reply: string;
+  visualRectify?: VisualRectifyResult;
+}
+
+const ACTION_INSTRUCTIONS: Record<QuickDoubtActionKind, string> = {
+  explain_simply:
+    "Explain the selected concept in plain, intuitive language using a relatable everyday analogy and concise structure.",
+  step_by_step:
+    "Break the concept or problem down into clear, logical, numbered steps showing every key transition.",
+  give_example:
+    "Give 1–2 concrete worked examples or real-world applications connected directly to the selected material.",
+  with_diagram:
+    "Explain visually with a structured diagram / visual comparison breakdown so the learner can picture how the parts connect.",
+  follow_up:
+    "Answer the student's specific follow-up question directly while tying back to the highlighted selection.",
+  check_understanding:
+    "Briefly recap the core idea in 2 sentences, then pose 1–2 crisp diagnostic check questions (wait for the student's answer or give subtle hints without spoiling everything immediately).",
+};
+
+export async function solveQuickDoubt(
+  input: QuickDoubtSolveInput
+): Promise<QuickDoubtSolveOutput> {
+  const questionText = input.question?.trim() || "";
+  const actionInstruction = input.action
+    ? ACTION_INSTRUCTIONS[input.action]
+    : "Directly explain the selected passage or doubt clearly, connecting it to the surrounding context.";
+
+  const combinedText = `${questionText} ${input.selectedText} ${input.nearbyContext ?? ""}`.trim();
+  const classification = classifyStudyRequest({
+    feature: "study",
+    text: combinedText,
+    hasImage: Boolean(input.imageUrl),
+    summaryLanguage: input.language,
+  });
+
+  const memoryBlock = input.memoriesText?.trim()
+    ? `\n\nRELEVANT LEARNER MEMORY (use subtly to adapt explanation style and address past weak areas without sounding repetitive):\n${input.memoriesText.trim()}`
+    : "";
+
+  const contextBlock = [
+    input.pageTitle ? `Page: ${input.pageTitle}` : "",
+    input.pageRoute ? `Route: ${input.pageRoute}` : "",
+    input.sectionTitle ? `Section: ${input.sectionTitle}` : "",
+    `Selected Text:\n"${input.selectedText}"`,
+    input.nearbyContext ? `Nearby Educational Context:\n${input.nearbyContext}` : "",
+    questionText ? `Student Question:\n${questionText}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const systemInstruction = `${buildFeaturePromptPrefix(classification)}
+
+FEATURE CONTRACT — PRO QUICK DOUBT TUTOR
+- The learner highlighted a specific snippet inside PRO and tapped "Ask PRO".
+- Action goal: ${actionInstruction}
+- Understand the bigger topic/law/formula immediately from the selected text and nearby context (for instance, Newton's Laws, quadratic equations, photosynthesis, etc.) so the learner never has to re-explain what page they are reading.
+- Support Bengali, English, or mixed Bengali-English educational terminology smoothly (keep technical terms clear).
+- Format mathematical expressions cleanly with $...$ or $$...$$.${memoryBlock}`;
+
+  let contents: GenerateContentParameters["contents"] = `<quick_doubt_context>\n${contextBlock}\n</quick_doubt_context>`;
+  if (input.imageUrl) {
+    const { data, mimeType } = parseDataUrl(input.imageUrl);
+    contents = {
+      parts: [
+        { inlineData: { data, mimeType } },
+        { text: `<quick_doubt_context>\n${contextBlock}\n</quick_doubt_context>` },
+      ],
+    };
+  }
+
+  const wantsVisual =
+    Boolean(input.includeVisual) &&
+    (input.action === "with_diagram" ||
+      input.action === "step_by_step" ||
+      Boolean(input.imageUrl));
+
+  const [textResponse, visualResult] = await Promise.all([
+    generateContentWithFallback({
+      contents,
+      config: { systemInstruction },
+      budgetMs: 44_000,
+    }),
+    wantsVisual
+      ? generateVisualRectify({
+          prompt: questionText || actionInstruction,
+          selectedText: input.selectedText,
+          pageTitle: input.pageTitle,
+          sectionTitle: input.sectionTitle,
+          nearbyContext: input.nearbyContext,
+          imageUrl: input.imageUrl,
+          language: input.language,
+          mode:
+            input.action === "with_diagram"
+              ? "diagram"
+              : input.imageUrl
+                ? "highlight"
+                : "math_rectify",
+        }).catch(() => undefined)
+      : Promise.resolve(undefined),
+  ]);
+
+  const reply = textResponse.text?.trim() || "";
+  if (!reply) {
+    throw new Error("Could not generate an explanation for the selected doubt.");
+  }
+
+  return {
+    reply,
+    ...(visualResult ? { visualRectify: visualResult } : {}),
+  };
+}
+
+export async function extractLearningMemories(
+  conversationSummary: string,
+  subjectHint?: string
+): Promise<ExtractedMemoryCandidate[]> {
+  const prompt = `<session_excerpt>
+${conversationSummary.slice(0, 12_000)}
+</session_excerpt>
+${subjectHint ? `\nSubject hint: ${subjectHint.slice(0, 80)}` : ""}
+
+Extract 0 to 3 durable, genuinely helpful learning memory facts for the student's profile.
+Rules:
+- Focus ONLY on enduring facts useful for future tutoring:
+  * "preference": e.g., prefers Bengali explanations with English terms, prefers step-by-step examples, likes simple analogies.
+  * "weakness": recurring mistake or conceptual confusion (e.g., confuses sign changes when transposing terms, mixes up Newton's 1st and 3rd laws).
+  * "strength": topic or skill the learner demonstrated mastery in.
+  * "progress": topic/chapter milestone meaningfully studied or completed.
+  * "doubt": key unresolved or frequently revisited question.
+- Do NOT include transient chatter, greetings, or generic filler.
+- Return ONLY JSON: { "memories": [{ "type": "preference" | "weakness" | "strength" | "progress" | "doubt", "subject": string, "topic": string, "fact": string }] }.`;
+
+  return generateValidatedJson<ExtractedMemoryCandidate[]>({
+    contents: prompt,
+    schemaDescription: '{ "memories": [{ "type", "subject", "topic", "fact" }] }',
+    validator: validateMemoryExtractionOutput,
+    preferLite: true,
+    omitResponseSchemaOnLite: true,
+    maxOutputTokensOnLite: 1024,
+    config: {
+      systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\n${PROMPT_INJECTION_DEFENSE_NOTE}\n\nYou extract 0-3 concise, truthful, user-editable learning memory facts as valid JSON.`,
+      responseMimeType: "application/json",
+    },
+  });
+}
+

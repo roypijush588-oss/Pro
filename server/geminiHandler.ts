@@ -3,6 +3,7 @@ import {
   QuotaExceededError,
   chatWithSummary,
   createNotes,
+  extractLearningMemories,
   formatQuotaExceededMessage,
   generateDeepDiveContentFromText,
   generateEducationalContentFromImage,
@@ -18,12 +19,14 @@ import {
   generateStructuredQuestions,
   generateStudyLesson,
   generateSummary,
+  generateVisualRectify,
   isQuotaErrorMessage,
   normalizeAllowedImageMimeType,
   parseDataUrl,
   parseRetryAfterSeconds,
   retrieveEducationalImages,
   solveHomework,
+  solveQuickDoubt,
   studyChat,
   transcribeAudio,
   translateText,
@@ -36,6 +39,7 @@ import {
   type SummaryOptions,
 } from './gemini.ts';
 import type { StudyMode } from '../types.ts';
+import type { QuickDoubtActionKind } from '../src/types/liveTutor.ts';
 import type { ApiRequest, ApiResponse } from './httpUtils.ts';
 import {
   DEFAULT_MAX_BODY_BYTES,
@@ -69,6 +73,15 @@ export const MAX_STUDY_FILE_TEXT_LENGTH = 25_000;
 export const MAX_ROADMAP_STEPS = 10;
 
 const ALLOWED_STUDY_TOOLS = new Set(['auto', 'roadmap', 'quiz', 'solver', 'explain']);
+const ALLOWED_QUICK_DOUBT_ACTIONS = new Set<QuickDoubtActionKind>([
+  'explain_simply',
+  'step_by_step',
+  'give_example',
+  'with_diagram',
+  'follow_up',
+  'check_understanding',
+]);
+const ALLOWED_VISUAL_MODES = new Set(['highlight', 'math_rectify', 'diagram', 'compare']);
 
 export const ALLOWED_GEMINI_ENDPOINTS = new Set([
   'summary',
@@ -92,6 +105,9 @@ export const ALLOWED_GEMINI_ENDPOINTS = new Set([
   'speech',
   'transcribe-audio',
   'translate',
+  'live-doubt',
+  'visual-rectify',
+  'memory-extract',
 ]);
 
 const TEXT_ONLY_ENDPOINTS = new Set([
@@ -104,6 +120,7 @@ const TEXT_ONLY_ENDPOINTS = new Set([
   'deep-dive',
   'speech',
   'translate',
+  'memory-extract',
 ]);
 
 const ALLOWED_SUMMARY_LENGTHS = new Set(['25%', '50%', '75%']);
@@ -831,6 +848,86 @@ export async function dispatchGeminiEndpoint(
         throw new HttpError(400, 'targetLanguage is required for translation.');
       }
       return translateText(text, targetLanguage);
+    }
+
+    case 'live-doubt': {
+      const selectedText = requireBoundedString(body.selectedText, 'Selected text', 2_000, true);
+      const question = requireBoundedString(body.question, 'Question', MAX_QUESTION_INPUT_LENGTH);
+      const pageTitle = requireBoundedString(body.pageTitle, 'Page title', 160);
+      const pageRoute = requireBoundedString(body.pageRoute, 'Page route', 80);
+      const sectionTitle = requireBoundedString(body.sectionTitle, 'Section title', 180);
+      const nearbyContext = requireBoundedString(body.nearbyContext, 'Nearby context', 3_000);
+      const memoriesText = requireBoundedString(body.memoriesText, 'Memories context', 2_400);
+      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
+
+      let action: QuickDoubtActionKind | undefined;
+      if (body.action !== undefined && body.action !== null && body.action !== '') {
+        if (
+          typeof body.action !== 'string' ||
+          !ALLOWED_QUICK_DOUBT_ACTIONS.has(body.action as QuickDoubtActionKind)
+        ) {
+          throw new HttpError(400, 'Invalid quick doubt action.');
+        }
+        action = body.action as QuickDoubtActionKind;
+      }
+
+      return solveQuickDoubt({
+        selectedText,
+        question: question || undefined,
+        action,
+        pageTitle: pageTitle || undefined,
+        pageRoute: pageRoute || undefined,
+        sectionTitle: sectionTitle || undefined,
+        nearbyContext: nearbyContext || undefined,
+        imageUrl,
+        memoriesText: memoriesText || undefined,
+        includeVisual: Boolean(body.includeVisual),
+        language,
+      });
+    }
+
+    case 'visual-rectify': {
+      const prompt = requireBoundedString(
+        body.prompt,
+        'Visual rectify prompt',
+        MAX_QUESTION_INPUT_LENGTH,
+        true
+      );
+      const selectedText = requireBoundedString(body.selectedText, 'Selected text', 2_000);
+      const pageTitle = requireBoundedString(body.pageTitle, 'Page title', 160);
+      const sectionTitle = requireBoundedString(body.sectionTitle, 'Section title', 180);
+      const nearbyContext = requireBoundedString(body.nearbyContext, 'Nearby context', 3_000);
+      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
+
+      let mode: 'highlight' | 'math_rectify' | 'diagram' | 'compare' | undefined;
+      if (body.mode !== undefined && body.mode !== null && body.mode !== '') {
+        if (typeof body.mode !== 'string' || !ALLOWED_VISUAL_MODES.has(body.mode)) {
+          throw new HttpError(400, 'Invalid visual mode.');
+        }
+        mode = body.mode as typeof mode;
+      }
+
+      return generateVisualRectify({
+        prompt,
+        selectedText: selectedText || undefined,
+        pageTitle: pageTitle || undefined,
+        sectionTitle: sectionTitle || undefined,
+        nearbyContext: nearbyContext || undefined,
+        imageUrl,
+        language,
+        mode,
+      });
+    }
+
+    case 'memory-extract': {
+      const conversationSummary = requireBoundedString(
+        body.conversationSummary,
+        'Conversation summary',
+        15_000,
+        true
+      );
+      const subjectHint = requireBoundedString(body.subjectHint, 'Subject hint', 80);
+      return extractLearningMemories(conversationSummary, subjectHint || undefined);
     }
 
     default:

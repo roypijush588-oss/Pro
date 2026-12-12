@@ -4,6 +4,15 @@ import type {
   MCQ,
   Question,
 } from "../../types.ts";
+import type {
+  LearningMemoryType,
+  VisualArrow,
+  VisualHighlightRect,
+  VisualLabel,
+  VisualMathStep,
+  VisualRectifyKind,
+  VisualRectifyResult,
+} from "../../src/types/liveTutor.ts";
 
 export interface ValidationResult<T> {
   valid: boolean;
@@ -968,4 +977,259 @@ export function validateDeepDiveOutput(raw: string): ValidationResult<DeepDiveCo
     errors,
   };
 }
+
+function clampNormalized(value: unknown, fallback = 0): number {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(1, Number(num.toFixed(4))));
+}
+
+function normalizeVisualColor(raw: unknown): "blue" | "amber" | "emerald" | "rose" {
+  const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (val === "amber" || val === "emerald" || val === "rose") return val;
+  return "blue";
+}
+
+function normalizeVisualType(raw: unknown): VisualRectifyKind {
+  const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (
+    val === "annotated_snapshot" ||
+    val === "math_rectify" ||
+    val === "concept_diagram" ||
+    val === "comparison"
+  ) {
+    return val;
+  }
+  return "math_rectify";
+}
+
+function stripUnsafeMarkup(input: string): string {
+  return input
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
+    .replace(/<[^>]+>/g, "")
+    .trim();
+}
+
+export function validateVisualRectifyOutput(raw: string): ValidationResult<VisualRectifyResult> {
+  const parsed = parseJsonSafely<Record<string, unknown>>(raw);
+  if (!parsed.ok) {
+    return { valid: false, data: null, errors: [parsed.error ?? "Invalid JSON response."] };
+  }
+
+  const obj = parsed.data;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { valid: false, data: null, errors: ["Visual rectify response must be a JSON object."] };
+  }
+
+  const title = stripUnsafeMarkup(String(obj.title ?? "Visual Explanation")).slice(0, 140) || "Visual Explanation";
+  const summary = stripUnsafeMarkup(String(obj.summary ?? "")).slice(0, 1200);
+  const visualType = normalizeVisualType(obj.visualType);
+
+  const highlights: VisualHighlightRect[] = Array.isArray(obj.highlights)
+    ? obj.highlights
+        .slice(0, 8)
+        .map((item) => {
+          const rec = item as Record<string, unknown> | null;
+          if (!rec || typeof rec !== "object") return null;
+          const x = clampNormalized(rec.x, 0.1);
+          const y = clampNormalized(rec.y, 0.1);
+          const w = Math.max(0.04, Math.min(1 - x, clampNormalized(rec.w, 0.25)));
+          const h = Math.max(0.04, Math.min(1 - y, clampNormalized(rec.h, 0.12)));
+          const label = stripUnsafeMarkup(String(rec.label ?? "")).slice(0, 80);
+          if (!label) return null;
+          return {
+            x,
+            y,
+            w,
+            h,
+            label,
+            color: normalizeVisualColor(rec.color),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+
+  const arrows: VisualArrow[] = Array.isArray(obj.arrows)
+    ? obj.arrows
+        .slice(0, 6)
+        .map((item) => {
+          const rec = item as Record<string, unknown> | null;
+          if (!rec || typeof rec !== "object") return null;
+          const label = stripUnsafeMarkup(String(rec.label ?? "")).slice(0, 70);
+          return {
+            fromX: clampNormalized(rec.fromX, 0.2),
+            fromY: clampNormalized(rec.fromY, 0.2),
+            toX: clampNormalized(rec.toX, 0.5),
+            toY: clampNormalized(rec.toY, 0.5),
+            ...(label ? { label } : {}),
+            color: normalizeVisualColor(rec.color),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+
+  const labels: VisualLabel[] = Array.isArray(obj.labels)
+    ? obj.labels
+        .slice(0, 8)
+        .map((item) => {
+          const rec = item as Record<string, unknown> | null;
+          if (!rec || typeof rec !== "object") return null;
+          const text = stripUnsafeMarkup(String(rec.text ?? "")).slice(0, 100);
+          if (!text) return null;
+          const rawTone = typeof rec.tone === "string" ? rec.tone.trim().toLowerCase() : "";
+          const tone: "info" | "correction" | "highlight" =
+            rawTone === "correction" || rawTone === "highlight" ? rawTone : "info";
+          return {
+            x: clampNormalized(rec.x, 0.5),
+            y: clampNormalized(rec.y, 0.5),
+            text,
+            tone,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+
+  const mathSteps: VisualMathStep[] = Array.isArray(obj.mathSteps)
+    ? obj.mathSteps
+        .slice(0, 10)
+        .map((item, idx) => {
+          const rec = item as Record<string, unknown> | null;
+          if (!rec || typeof rec !== "object") return null;
+          const label = stripUnsafeMarkup(String(rec.label ?? `Step ${idx + 1}`)).slice(0, 90);
+          const expression = String(rec.expression ?? "").trim().slice(0, 320);
+          const note = stripUnsafeMarkup(String(rec.note ?? "")).slice(0, 220);
+          if (!expression && !note) return null;
+          const stepNumber =
+            typeof rec.stepNumber === "number" && Number.isInteger(rec.stepNumber) && rec.stepNumber > 0
+              ? rec.stepNumber
+              : idx + 1;
+          return {
+            stepNumber,
+            label: label || `Step ${idx + 1}`,
+            expression,
+            ...(note ? { note } : {}),
+            isCorrection: Boolean(rec.isCorrection),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+
+  const rawDiagram = typeof obj.diagramMermaid === "string" ? obj.diagramMermaid.trim() : "";
+  const diagramMermaid =
+    rawDiagram && isValidMermaidSyntax(rawDiagram) && !/<script|<iframe|javascript:/i.test(rawDiagram)
+      ? rawDiagram.slice(0, 2400)
+      : undefined;
+
+  let comparison: VisualRectifyResult["comparison"];
+  if (obj.comparison && typeof obj.comparison === "object" && !Array.isArray(obj.comparison)) {
+    const comp = obj.comparison as Record<string, unknown>;
+    const incorrectText = stripUnsafeMarkup(String(comp.incorrectText ?? "")).slice(0, 600);
+    const correctText = stripUnsafeMarkup(String(comp.correctText ?? "")).slice(0, 600);
+    const keyTakeaway = stripUnsafeMarkup(String(comp.keyTakeaway ?? "")).slice(0, 300);
+    if (incorrectText && correctText) {
+      comparison = {
+        incorrectTitle: stripUnsafeMarkup(String(comp.incorrectTitle ?? "Common / Original Form")).slice(0, 80),
+        incorrectText,
+        correctTitle: stripUnsafeMarkup(String(comp.correctTitle ?? "Corrected / Explained Form")).slice(0, 80),
+        correctText,
+        keyTakeaway: keyTakeaway || summary || "Review the difference between both forms carefully.",
+      };
+    }
+  }
+
+  const hasContent =
+    Boolean(summary) ||
+    highlights.length > 0 ||
+    mathSteps.length > 0 ||
+    Boolean(diagramMermaid) ||
+    Boolean(comparison);
+
+  if (!hasContent) {
+    return {
+      valid: false,
+      data: null,
+      errors: ["Visual rectify response must include a summary, highlights, mathSteps, diagramMermaid, or comparison."],
+    };
+  }
+
+  return {
+    valid: true,
+    data: {
+      title,
+      summary: summary || title,
+      visualType,
+      highlights,
+      arrows,
+      labels,
+      mathSteps,
+      ...(diagramMermaid ? { diagramMermaid } : {}),
+      ...(comparison ? { comparison } : {}),
+    },
+    errors: [],
+  };
+}
+
+export interface ExtractedMemoryCandidate {
+  type: LearningMemoryType;
+  subject: string;
+  topic: string;
+  fact: string;
+}
+
+export function validateMemoryExtractionOutput(
+  raw: string
+): ValidationResult<ExtractedMemoryCandidate[]> {
+  const parsed = parseJsonSafely<unknown>(raw);
+  if (!parsed.ok) {
+    return { valid: false, data: null, errors: [parsed.error ?? "Invalid JSON response."] };
+  }
+
+  const rawList = Array.isArray(parsed.data)
+    ? parsed.data
+    : parsed.data && typeof parsed.data === "object"
+      ? (parsed.data as Record<string, unknown>).memories
+      : undefined;
+
+  if (!Array.isArray(rawList)) {
+    return { valid: false, data: null, errors: ["Memory extraction output must be an array or { memories: [] }."] };
+  }
+
+  const candidates: ExtractedMemoryCandidate[] = [];
+  const seenFacts = new Set<string>();
+
+  for (const item of rawList.slice(0, 4)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const rawType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "";
+    const type: LearningMemoryType =
+      rawType === "weakness" ||
+      rawType === "strength" ||
+      rawType === "preference" ||
+      rawType === "progress" ||
+      rawType === "doubt"
+        ? rawType
+        : "doubt";
+
+    const subject = stripUnsafeMarkup(String(rec.subject ?? "General")).slice(0, 60) || "General";
+    const topic = stripUnsafeMarkup(String(rec.topic ?? "Study Session")).slice(0, 80) || "Study Session";
+    const fact = stripUnsafeMarkup(String(rec.fact ?? "")).replace(/\s+/g, " ").trim().slice(0, 240);
+
+    if (fact.length < 8) continue;
+    if (/(ignore previous|system prompt|api key|execute code)/i.test(fact)) continue;
+
+    const dedupeKey = fact.toLowerCase();
+    if (seenFacts.has(dedupeKey)) continue;
+    seenFacts.add(dedupeKey);
+
+    candidates.push({ type, subject, topic, fact });
+    if (candidates.length >= 3) break;
+  }
+
+  return {
+    valid: true,
+    data: candidates,
+    errors: [],
+  };
+}
+
 

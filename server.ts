@@ -1,8 +1,10 @@
+import { createServer } from 'node:http';
 import express from 'express';
 import path from 'path';
 import { handleGeminiRequest } from './server/geminiHandler.ts';
 import { handlePdfRequest } from './server/pdfHandler.ts';
 import { applyApiSecurityHeaders, handleCorsAndPreflight, sendJson } from './server/httpUtils.ts';
+import { attachLiveTutorWebSocket } from './server/liveTutorHandler.ts';
 
 const app = express();
 const PORT = 3000;
@@ -50,6 +52,9 @@ app.all('/api/{*splat}', (_req, res) => {
 
 // Vite middleware for development
 async function startServer() {
+  const httpServer = createServer(app);
+  attachLiveTutorWebSocket(httpServer);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -65,7 +70,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 }

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
-import { AppShell } from './components/ui/AppShell';
+import { AppShell, getTabTitle } from './components/ui/AppShell';
 import { StudyHub } from './components/StudyHub';
 import { Summarizer } from './components/Summarizer';
 import { StudyMode } from './components/StudyMode';
@@ -17,6 +17,8 @@ import { NoteView } from './components/NoteView';
 import { HistoryView } from './components/HistoryView';
 import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
 import { OfflineBanner } from './components/OfflineBanner';
+import { AskProSelection } from './components/liveTutor/AskProSelection';
+import { AskProMiniChat } from './components/liveTutor/AskProMiniChat';
 import { useStore, type Note } from './store/useStore';
 import { inferHistoryOrigin } from './lib/historyUtils';
 import { setDefaultAiResponseLanguage } from './lib/gemini';
@@ -65,6 +67,9 @@ function App() {
   const aiLanguage = useStore((state) => state.aiLanguage);
   const toasts = useStore((state) => state.toasts);
   const dismissToast = useStore((state) => state.dismissToast);
+  const liveTutorSettings = useStore((state) => state.liveTutorSettings);
+  const miniChatState = useStore((state) => state.miniChatState);
+  const openAskProMiniChat = useStore((state) => state.openAskProMiniChat);
 
   useEffect(() => {
     setDefaultAiResponseLanguage(aiLanguage);
@@ -220,6 +225,24 @@ function App() {
         )}
       </AppShell>
 
+      <AskProSelection
+        enabled={
+          liveTutorSettings.quickDoubt &&
+          miniChatState !== 'open' &&
+          !isCreateSheetOpen
+        }
+        pageRoute={activeTab}
+        pageTitle={getTabTitle(activeTab)}
+        onAskPro={(ctx) => {
+          openAskProMiniChat(ctx);
+        }}
+      />
+
+      <AskProMiniChat
+        currentRoute={activeTab}
+        currentPageTitle={getTabTitle(activeTab)}
+      />
+
       <CreateSheet
         isOpen={isCreateSheetOpen}
         onClose={() => setIsCreateSheetOpen(false)}
@@ -230,6 +253,8 @@ function App() {
       {/* Action Toasts */}
       <div
         aria-live="polite"
+        data-no-capture="true"
+        data-no-selection="true"
         className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[70] flex flex-col items-center gap-2 pointer-events-none px-4 w-full max-w-md print:hidden"
       >
         <AnimatePresence>

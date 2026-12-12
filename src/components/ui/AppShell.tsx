@@ -42,6 +42,8 @@ import { PWAInstallButton } from '../PWAInstallButton';
 import { BottomSheet, ConfirmDialog } from './Modal';
 import { SegmentedControl } from './SegmentedControl';
 import { StatusPill } from './StatusIndicator';
+import { MemoryPanel } from '../liveTutor/MemoryPanel';
+import { ScreenConsentModal } from '../liveTutor/ScreenConsentModal';
 
 export type NavTabId =
   | 'home'
@@ -181,7 +183,7 @@ const MORE_TOOL_IDS: Array<Exclude<NavTabId, 'note-view'>> = [
   'exam',
 ];
 
-function getTabTitle(tab: string): string {
+export function getTabTitle(tab: string): string {
   if (tab === 'note-view') return 'My Notes';
   if (tab === 'revision') return 'Revision Plan';
   return NAV_ITEMS.find((item) => item.id === tab)?.label ?? 'Overview';
@@ -220,10 +222,16 @@ export function AppShell({
     setDailyGoalTarget,
     clearLibrary,
     addToast,
+    liveTutorSettings,
+    setLiveTutorSetting,
+    memories,
+    pendingMemorySuggestions,
   } = useStore();
   const isOnline = useOnlineStatus();
   const [isToolsOpen, setIsToolsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isMemoryManagerOpen, setIsMemoryManagerOpen] = useState(false);
+  const [isScreenConsentOpen, setIsScreenConsentOpen] = useState(false);
   const [isConfirmClearOpen, setIsConfirmClearOpen] = useState(false);
   const [clearedNotice, setClearedNotice] = useState(false);
   const [globalQuery, setGlobalQuery] = useState('');
@@ -369,6 +377,8 @@ export function AppShell({
       {/* Desktop 238px Sidebar matching pro_app_ui */}
       <aside
         aria-label="Primary navigation"
+        data-no-capture="true"
+        data-no-selection="true"
         className="hidden md:flex flex-col shrink-0 w-[210px] lg:w-[238px] bg-white dark:bg-[#0C1425] border-r border-[#E7EBF3] dark:border-[#1E2B45] px-[15px] py-[20px] print:hidden"
       >
         {/* Brand Header */}
@@ -495,7 +505,11 @@ export function AppShell({
       {/* Main Content Column */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden print:overflow-visible">
         {/* Sticky Topbar matching pro_app_ui */}
-        <header className="sticky top-0 z-30 h-[57px] md:h-[67px] bg-white/90 dark:bg-[#09101D]/90 backdrop-blur-[16px] border-b border-[#E7EBF3] dark:border-[#1E2B45] px-[14px] md:px-[24px] lg:px-[31px] flex items-center justify-between gap-3 pt-safe shrink-0 print:hidden">
+        <header
+          data-no-capture="true"
+          data-no-selection="true"
+          className="sticky top-0 z-30 h-[57px] md:h-[67px] bg-white/90 dark:bg-[#09101D]/90 backdrop-blur-[16px] border-b border-[#E7EBF3] dark:border-[#1E2B45] px-[14px] md:px-[24px] lg:px-[31px] flex items-center justify-between gap-3 pt-safe shrink-0 print:hidden"
+        >
           {/* Mobile Brand matching .mobile-brand */}
           <button
             type="button"
@@ -709,6 +723,8 @@ export function AppShell({
         {/* Flat 5-Button Mobile Bottom Navigation matching pro_app_ui */}
         <nav
           aria-label="Mobile navigation"
+          data-no-capture="true"
+          data-no-selection="true"
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(68px+env(safe-area-inset-bottom))] bg-white/96 dark:bg-[#0C1425]/96 backdrop-blur-[15px] border-t border-[#E7EBF3] dark:border-[#1E2B45] flex justify-around items-center px-[5px] pb-[calc(7px+env(safe-area-inset-bottom))] pt-[7px] print:hidden"
         >
           <button
@@ -1011,6 +1027,95 @@ export function AppShell({
             </div>
           </div>
 
+          <div className="space-y-2.5 p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#748097] dark:text-slate-400">
+                PRO Live Tutor
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSettingsOpen(false);
+                  setIsMemoryManagerOpen(true);
+                }}
+                className="text-xs font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:underline"
+              >
+                Manage Memories ({memories.length + pendingMemorySuggestions.length})
+              </button>
+            </div>
+
+            {(
+              [
+                {
+                  key: 'quickDoubt',
+                  label: 'Quick Doubt',
+                  hint: 'Show Ask PRO action when selecting text',
+                },
+                {
+                  key: 'liveVoice',
+                  label: 'Live Voice',
+                  hint: 'Real-time Gemini Live spoken tutoring',
+                },
+                {
+                  key: 'screenAwareness',
+                  label: 'Screen Awareness',
+                  hint: 'Share visible PRO workspace only while live',
+                },
+                {
+                  key: 'persistentMemory',
+                  label: 'Persistent Memory',
+                  hint: 'Remember preferences and topics across sessions',
+                },
+                {
+                  key: 'visualExplanations',
+                  label: 'Visual Explanations',
+                  hint: 'Interactive highlights, steps & diagrams',
+                },
+              ] as const
+            ).map((item) => {
+              const checked = liveTutorSettings[item.key];
+              return (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between gap-3 py-1.5 border-t first:border-t-0 border-[#E7EBF3]/70 dark:border-[#24324D]/70"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-semibold text-[#172033] dark:text-slate-100">
+                      {item.label}
+                    </div>
+                    <div className="text-[11px] text-[#748097] dark:text-slate-400">
+                      {item.hint}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={checked}
+                    aria-label={item.label}
+                    onClick={() => {
+                      if (
+                        item.key === 'screenAwareness' &&
+                        !checked &&
+                        !liveTutorSettings.screenConsentGranted
+                      ) {
+                        setIsScreenConsentOpen(true);
+                        return;
+                      }
+                      setLiveTutorSetting(item.key, !checked);
+                    }}
+                    className={`min-h-[32px] min-w-[54px] px-2.5 rounded-xl text-[11px] font-bold transition-colors shrink-0 ${
+                      checked
+                        ? 'bg-[#192D5A] dark:bg-[#315FE8] text-white'
+                        : 'border border-[#DCE3F0] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#64748B] dark:text-slate-400'
+                    }`}
+                  >
+                    {checked ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
           <div className="flex items-center justify-between gap-3 p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D]">
             <span className="text-sm font-semibold text-[#172033] dark:text-slate-100">
               Connection Status
@@ -1068,6 +1173,26 @@ export function AppShell({
           )}
         </div>
       </BottomSheet>
+
+      <BottomSheet
+        isOpen={isMemoryManagerOpen}
+        onClose={() => setIsMemoryManagerOpen(false)}
+        title="PRO Learning Memory"
+        description="Inspect, approve, edit, export, or clear saved learning facts."
+        maxWidthClass="sm:max-w-lg"
+      >
+        <MemoryPanel />
+      </BottomSheet>
+
+      <ScreenConsentModal
+        isOpen={isScreenConsentOpen}
+        onAccept={() => {
+          setLiveTutorSetting('screenConsentGranted', true);
+          setLiveTutorSetting('screenAwareness', true);
+          setIsScreenConsentOpen(false);
+        }}
+        onDecline={() => setIsScreenConsentOpen(false)}
+      />
 
       <ConfirmDialog
         isOpen={isConfirmClearOpen}

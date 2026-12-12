@@ -34,7 +34,11 @@ export const PWAUpdatePrompt: React.FC = () => {
   }
 
   return (
-    <div className="fixed bottom-20 md:bottom-5 right-4 left-4 md:left-auto md:max-w-sm z-50">
+    <div
+      data-no-capture="true"
+      data-no-selection="true"
+      className="fixed bottom-20 md:bottom-5 right-4 left-4 md:left-auto md:max-w-sm z-50"
+    >
       {needRefresh ? (
         <div className="bg-gray-900 text-white rounded-2xl p-4 shadow-xl border border-gray-800 flex items-start gap-3">
           <div className="p-2 bg-blue-600/20 text-blue-400 rounded-xl shrink-0">

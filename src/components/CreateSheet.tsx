@@ -167,6 +167,8 @@ export function CreateSheet({ isOpen, onClose, onSelectTab, onOpenSettings }: Cr
     <AnimatePresence>
       {isOpen && (
         <div
+          data-no-capture="true"
+          data-no-selection="true"
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 print:hidden"
           role="dialog"
           aria-modal="true"

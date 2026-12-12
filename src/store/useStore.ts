@@ -14,6 +14,14 @@ import {
   parseLegacyChatTranscript,
   type HistoryOrigin,
 } from '../lib/historyUtils';
+import type {
+  LearningMemoryItem,
+  LiveTranscriptMessage,
+  LiveTutorSettings,
+  QuickDoubtContext,
+  VisualRectifyResult,
+} from '../types/liveTutor';
+import { mergeUniqueMemories, sanitizeMemoryInput } from '../services/memoryService';
 
 export type { HistoryOrigin };
 
@@ -190,6 +198,8 @@ export interface StudyChatMessage {
   createdAt: number;
   roadmapBefore?: StudyRoadmap | null;
   toolMode?: StudyToolMode;
+  visualRectify?: VisualRectifyResult;
+  snapshotPreviewUrl?: string;
 }
 
 function sanitizeChatMessagesForStorage(messages: StudyChatMessage[]): StudyChatMessage[] {
@@ -200,6 +210,7 @@ function sanitizeChatMessagesForStorage(messages: StudyChatMessage[]): StudyChat
     createdAt: msg.createdAt,
     ...(msg.toolMode ? { toolMode: msg.toolMode } : {}),
     ...(msg.roadmapBefore !== undefined ? { roadmapBefore: msg.roadmapBefore } : {}),
+    ...(msg.visualRectify ? { visualRectify: msg.visualRectify } : {}),
     ...(msg.images && msg.images.length > 0 ? { images: msg.images.slice(0, 4) } : {}),
     ...(msg.attachments && msg.attachments.length > 0
       ? {
@@ -262,6 +273,15 @@ function buildChatHistoryEntry(params: {
   };
 }
 
+const DEFAULT_LIVE_TUTOR_SETTINGS: LiveTutorSettings = {
+  quickDoubt: true,
+  liveVoice: true,
+  screenAwareness: false,
+  persistentMemory: true,
+  visualExplanations: true,
+  screenConsentGranted: false,
+};
+
 interface AppState {
   notes: Note[];
   flashcardSets: FlashcardSet[];
@@ -276,8 +296,38 @@ interface AppState {
   theme: ThemeMode;
   aiLanguage: string;
   toasts: ToastItem[];
+  liveTutorSettings: LiveTutorSettings;
+  memories: LearningMemoryItem[];
+  pendingMemorySuggestions: LearningMemoryItem[];
+  activeQuickDoubt: QuickDoubtContext | null;
+  miniChatState: 'closed' | 'open' | 'minimized';
+  miniChatMessages: LiveTranscriptMessage[];
+  liveTranscript: LiveTranscriptMessage[];
   setTheme: (theme: ThemeMode) => void;
   setAiLanguage: (language: string) => void;
+  setLiveTutorSetting: <K extends keyof LiveTutorSettings>(
+    key: K,
+    value: LiveTutorSettings[K]
+  ) => void;
+  setActiveQuickDoubt: (ctx: QuickDoubtContext | null) => void;
+  openAskProMiniChat: (ctx: QuickDoubtContext) => void;
+  minimizeAskProMiniChat: () => void;
+  reopenAskProMiniChat: () => void;
+  dismissAskProMiniChat: () => void;
+  addMiniChatMessage: (msg: LiveTranscriptMessage) => void;
+  updateMiniChatMessage: (id: string, patch: Partial<LiveTranscriptMessage>) => void;
+  clearMiniChatMessages: () => void;
+  addLiveTranscriptMessage: (msg: LiveTranscriptMessage) => void;
+  updateLiveTranscriptMessage: (id: string, patch: Partial<LiveTranscriptMessage>) => void;
+  clearLiveTranscript: () => void;
+  addMemories: (items: Array<Partial<LearningMemoryItem> & { fact: string }>) => void;
+  queueMemorySuggestions: (items: Array<Partial<LearningMemoryItem> & { fact: string }>) => void;
+  approveMemorySuggestion: (id: string) => void;
+  dismissMemorySuggestion: (id: string) => void;
+  updateMemory: (id: string, patch: Partial<Pick<LearningMemoryItem, 'fact' | 'subject' | 'topic' | 'type'>>) => void;
+  deleteMemory: (id: string) => void;
+  clearMemories: () => void;
+  touchMemoriesUsed: (ids: string[]) => void;
   setActiveFlashcardSetId: (id: string | null) => void;
   setActiveQuizSetId: (id: string | null) => void;
   recordStudyActivity: (points?: number) => void;
@@ -328,12 +378,143 @@ export const useStore = create<AppState>()(
       theme: 'light',
       aiLanguage: 'Auto',
       toasts: [],
+      liveTutorSettings: DEFAULT_LIVE_TUTOR_SETTINGS,
+      memories: [],
+      pendingMemorySuggestions: [],
+      activeQuickDoubt: null,
+      miniChatState: 'closed',
+      miniChatMessages: [],
+      liveTranscript: [],
       setTheme: (theme) => set({ theme }),
       setAiLanguage: (language) => {
         const normalized = normalizeAiLanguage(language);
         setDefaultAiResponseLanguage(normalized);
         set({ aiLanguage: normalized });
       },
+      setLiveTutorSetting: (key, value) =>
+        set((state) => ({
+          liveTutorSettings: {
+            ...state.liveTutorSettings,
+            [key]: value,
+          },
+        })),
+      setActiveQuickDoubt: (ctx) => set({ activeQuickDoubt: ctx }),
+      openAskProMiniChat: (ctx) =>
+        set((state) => {
+          const isSameDoubt =
+            state.activeQuickDoubt?.selectedText === ctx.selectedText &&
+            state.activeQuickDoubt?.pageRoute === ctx.pageRoute &&
+            state.miniChatMessages.length > 0;
+          return {
+            activeQuickDoubt: ctx,
+            miniChatState: 'open',
+            miniChatMessages: isSameDoubt ? state.miniChatMessages : [],
+          };
+        }),
+      minimizeAskProMiniChat: () =>
+        set((state) => ({
+          miniChatState: state.activeQuickDoubt || state.miniChatMessages.length > 0 ? 'minimized' : 'closed',
+        })),
+      reopenAskProMiniChat: () => set({ miniChatState: 'open' }),
+      dismissAskProMiniChat: () =>
+        set({
+          miniChatState: 'closed',
+          activeQuickDoubt: null,
+          miniChatMessages: [],
+        }),
+      addMiniChatMessage: (msg) =>
+        set((state) => ({
+          miniChatMessages: [...state.miniChatMessages.slice(-39), msg],
+        })),
+      updateMiniChatMessage: (id, patch) =>
+        set((state) => ({
+          miniChatMessages: state.miniChatMessages.map((m) =>
+            m.id === id ? { ...m, ...patch } : m
+          ),
+        })),
+      clearMiniChatMessages: () => set({ miniChatMessages: [] }),
+      addLiveTranscriptMessage: (msg) =>
+        set((state) => ({
+          liveTranscript: [...state.liveTranscript.slice(-49), msg],
+        })),
+      updateLiveTranscriptMessage: (id, patch) =>
+        set((state) => ({
+          liveTranscript: state.liveTranscript.map((m) =>
+            m.id === id ? { ...m, ...patch } : m
+          ),
+        })),
+      clearLiveTranscript: () => set({ liveTranscript: [] }),
+      addMemories: (items) =>
+        set((state) => {
+          const sanitized = items
+            .map((item) => sanitizeMemoryInput({ ...item, userApproved: true }))
+            .filter((m) => m.fact.length > 0);
+          return {
+            memories: mergeUniqueMemories(state.memories, sanitized),
+          };
+        }),
+      queueMemorySuggestions: (items) =>
+        set((state) => {
+          const existingFacts = new Set(
+            [...state.memories, ...state.pendingMemorySuggestions].map((m) =>
+              m.fact.toLowerCase()
+            )
+          );
+          const fresh = items
+            .map((item) => sanitizeMemoryInput({ ...item, userApproved: false }))
+            .filter((m) => m.fact.length > 0 && !existingFacts.has(m.fact.toLowerCase()));
+          return {
+            pendingMemorySuggestions: [
+              ...fresh,
+              ...state.pendingMemorySuggestions,
+            ].slice(0, 12),
+          };
+        }),
+      approveMemorySuggestion: (id) =>
+        set((state) => {
+          const target = state.pendingMemorySuggestions.find((m) => m.id === id);
+          if (!target) return state;
+          const approved = sanitizeMemoryInput({ ...target, userApproved: true });
+          return {
+            memories: mergeUniqueMemories(state.memories, [approved]),
+            pendingMemorySuggestions: state.pendingMemorySuggestions.filter((m) => m.id !== id),
+          };
+        }),
+      dismissMemorySuggestion: (id) =>
+        set((state) => ({
+          pendingMemorySuggestions: state.pendingMemorySuggestions.filter((m) => m.id !== id),
+        })),
+      updateMemory: (id, patch) =>
+        set((state) => ({
+          memories: state.memories.map((m) =>
+            m.id === id
+              ? sanitizeMemoryInput({
+                  ...m,
+                  ...patch,
+                  id: m.id,
+                  createdAt: m.createdAt,
+                  lastUsedAt: new Date().toISOString(),
+                  userApproved: m.userApproved,
+                })
+              : m
+          ),
+        })),
+      deleteMemory: (id) =>
+        set((state) => ({
+          memories: state.memories.filter((m) => m.id !== id),
+        })),
+      clearMemories: () => set({ memories: [], pendingMemorySuggestions: [] }),
+      touchMemoriesUsed: (ids) =>
+        set((state) => {
+          if (!ids.length) return state;
+          const idSet = new Set(ids);
+          const now = new Date().toISOString();
+          return {
+            memories: state.memories.map((m) =>
+              idSet.has(m.id) ? { ...m, lastUsedAt: now } : m
+            ),
+          };
+        }),
       setActiveFlashcardSetId: (id) => set({ activeFlashcardSetId: id }),
       setActiveQuizSetId: (id) => set({ activeQuizSetId: id }),
       recordStudyActivity: (points = 1) =>
@@ -567,6 +748,9 @@ export const useStore = create<AppState>()(
         studyActivity: state.studyActivity,
         theme: state.theme,
         aiLanguage: state.aiLanguage,
+        liveTutorSettings: state.liveTutorSettings,
+        memories: state.memories,
+        pendingMemorySuggestions: state.pendingMemorySuggestions,
       }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<AppState>;
@@ -597,6 +781,9 @@ export const useStore = create<AppState>()(
                       )
                     : undefined,
                   toolMode: m.toolMode,
+                  ...(m.visualRectify && typeof m.visualRectify === 'object'
+                    ? { visualRectify: m.visualRectify }
+                    : {}),
                   createdAt: typeof m.createdAt === 'number' ? m.createdAt : Date.now(),
                 }))
             : [];
@@ -733,6 +920,50 @@ export const useStore = create<AppState>()(
             : 'light';
         const safeAiLanguage = normalizeAiLanguage(persisted.aiLanguage);
         setDefaultAiResponseLanguage(safeAiLanguage);
+
+        const rawTutorSettings = (persisted.liveTutorSettings ?? {}) as Partial<LiveTutorSettings>;
+        const safeLiveTutorSettings: LiveTutorSettings = {
+          quickDoubt:
+            typeof rawTutorSettings.quickDoubt === 'boolean'
+              ? rawTutorSettings.quickDoubt
+              : DEFAULT_LIVE_TUTOR_SETTINGS.quickDoubt,
+          liveVoice:
+            typeof rawTutorSettings.liveVoice === 'boolean'
+              ? rawTutorSettings.liveVoice
+              : DEFAULT_LIVE_TUTOR_SETTINGS.liveVoice,
+          screenAwareness:
+            typeof rawTutorSettings.screenAwareness === 'boolean'
+              ? rawTutorSettings.screenAwareness
+              : DEFAULT_LIVE_TUTOR_SETTINGS.screenAwareness,
+          persistentMemory:
+            typeof rawTutorSettings.persistentMemory === 'boolean'
+              ? rawTutorSettings.persistentMemory
+              : DEFAULT_LIVE_TUTOR_SETTINGS.persistentMemory,
+          visualExplanations:
+            typeof rawTutorSettings.visualExplanations === 'boolean'
+              ? rawTutorSettings.visualExplanations
+              : DEFAULT_LIVE_TUTOR_SETTINGS.visualExplanations,
+          screenConsentGranted:
+            typeof rawTutorSettings.screenConsentGranted === 'boolean'
+              ? rawTutorSettings.screenConsentGranted
+              : false,
+        };
+
+        const safeMemories: LearningMemoryItem[] = Array.isArray(persisted.memories)
+          ? persisted.memories
+              .filter((m): m is LearningMemoryItem => Boolean(m && typeof m === 'object' && typeof m.fact === 'string'))
+              .map((m) => sanitizeMemoryInput({ ...m, userApproved: Boolean(m.userApproved) }))
+              .filter((m) => m.fact.length > 0)
+          : [];
+
+        const safePendingSuggestions: LearningMemoryItem[] = Array.isArray(persisted.pendingMemorySuggestions)
+          ? persisted.pendingMemorySuggestions
+              .filter((m): m is LearningMemoryItem => Boolean(m && typeof m === 'object' && typeof m.fact === 'string'))
+              .map((m) => sanitizeMemoryInput({ ...m, userApproved: false }))
+              .filter((m) => m.fact.length > 0)
+              .slice(0, 12)
+          : [];
+
         return {
           ...currentState,
           ...persisted,
@@ -748,6 +979,13 @@ export const useStore = create<AppState>()(
           studyActivity: safeStudyActivity,
           theme: safeTheme,
           aiLanguage: safeAiLanguage,
+          liveTutorSettings: safeLiveTutorSettings,
+          memories: safeMemories,
+          pendingMemorySuggestions: safePendingSuggestions,
+          activeQuickDoubt: null,
+          miniChatState: 'closed',
+          miniChatMessages: [],
+          liveTranscript: [],
           toasts: [],
         };
       },

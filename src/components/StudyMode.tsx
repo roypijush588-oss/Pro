@@ -1,9 +1,10 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Paperclip,
   ImagePlus,
   Image as ImageIcon,
   Mic,
+  MicOff,
   Square,
   ArrowUp,
   Volume2,
@@ -25,6 +26,15 @@ import {
   Layers,
   GraduationCap,
   Plus,
+  AudioLines,
+  Brain,
+  Eye,
+  EyeOff,
+  Pause,
+  Play,
+  PhoneOff,
+  RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import { MathContent } from './MathContent';
 import {
@@ -33,6 +43,8 @@ import {
   generateSpeech,
   generateFlashcards,
   generateQuiz,
+  generateVisualRectify as generateVisualRectifyApi,
+  extractLearningMemories,
   formatGeminiErrorMessage,
   type RetrievedImage,
   type StudyChatAttachment,
@@ -47,8 +59,16 @@ import {
   splitTextIntoSpeechChunks,
 } from '../lib/speechText';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useGeminiLive } from '../hooks/useGeminiLive';
+import { useScreenAwareness } from '../hooks/useScreenAwareness';
+import { captureProAppViewport, extractVisibleScreenTextSummary } from '../services/screenContextService';
 import { useStore, type StudyChatMessage } from '../store/useStore';
+import type { LiveTranscriptMessage } from '../types/liveTutor';
 import { RoadmapProgress } from './RoadmapProgress';
+import { BottomSheet } from './ui/Modal';
+import { MemoryPanel } from './liveTutor/MemoryPanel';
+import { ScreenConsentModal } from './liveTutor/ScreenConsentModal';
+import { VisualExplanationCard } from './liveTutor/VisualExplanationCard';
 
 interface StudyToolOption {
   id: StudyToolMode;
@@ -98,6 +118,9 @@ const STUDY_SUBJECTS = [
   'Bengali',
   'English',
 ];
+
+const LIVE_VOICE_OPTIONS = ['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir'] as const;
+const MIC_BAR_THRESHOLDS = [0.06, 0.18, 0.34, 0.52, 0.72];
 
 function renderToolIcon(tool: StudyToolMode, className = 'w-4 h-4') {
   switch (tool) {
@@ -443,6 +466,17 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const setActiveQuizSetId = useStore((state) => state.setActiveQuizSetId);
   const recordStudyActivity = useStore((state) => state.recordStudyActivity);
   const addToast = useStore((state) => state.addToast);
+  const liveTutorSettings = useStore((state) => state.liveTutorSettings);
+  const setLiveTutorSetting = useStore((state) => state.setLiveTutorSetting);
+  const activeQuickDoubt = useStore((state) => state.activeQuickDoubt);
+  const liveTranscript = useStore((state) => state.liveTranscript);
+  const updateLiveTranscriptMessage = useStore((state) => state.updateLiveTranscriptMessage);
+  const clearLiveTranscript = useStore((state) => state.clearLiveTranscript);
+  const memories = useStore((state) => state.memories);
+  const pendingMemorySuggestions = useStore((state) => state.pendingMemorySuggestions);
+  const queueMemorySuggestions = useStore((state) => state.queueMemorySuggestions);
+  const approveMemorySuggestion = useStore((state) => state.approveMemorySuggestion);
+  const dismissMemorySuggestion = useStore((state) => state.dismissMemorySuggestion);
   const isOnline = useOnlineStatus();
 
   const [subject, setSubject] = useState('Mathematics');
@@ -463,6 +497,43 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const [selectedTool, setSelectedTool] = useState<StudyToolMode>('auto');
   const [isToolMenuOpen, setIsToolMenuOpen] = useState(false);
   const [isMobileSetupOpen, setIsMobileSetupOpen] = useState(false);
+
+  const [selectedVoice, setSelectedVoice] = useState<string>('Zephyr');
+  const [isConsentModalOpen, setIsConsentModalOpen] = useState(false);
+  const [isMemoryModalOpen, setIsMemoryModalOpen] = useState(false);
+  const [visualLoadingId, setVisualLoadingId] = useState<string | null>(null);
+  const [isExtractingMemories, setIsExtractingMemories] = useState(false);
+
+  const {
+    connectionState,
+    isConnected: isLiveConnected,
+    isMicActive,
+    isMicMuted,
+    isSpeakerMuted,
+    isTutorSpeaking,
+    micLevel,
+    micPermissionDenied,
+    errorMessage: liveErrorMessage,
+    startSession: startLiveSession,
+    endSession: endLiveSession,
+    toggleMicMute,
+    toggleSpeakerMute,
+    sendTextMessage: sendLiveTextMessage,
+    sendVideoFrame,
+    sendContextUpdate,
+  } = useGeminiLive();
+
+  const screenAwareness = useScreenAwareness({
+    enabled: liveTutorSettings.screenAwareness,
+    consentGranted: liveTutorSettings.screenConsentGranted,
+    sessionActive: isLiveConnected,
+    pageRoute: 'study',
+    pageTitle: 'AI Study',
+    intervalMs: 3000,
+    onFrameCaptured: (snapshot) => {
+      sendVideoFrame(snapshot);
+    },
+  });
 
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -494,6 +565,43 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     autoSpeakRef.current = autoSpeak;
   }, [autoSpeak]);
 
+  // Sync Quick Doubt & Screen Awareness updates into an active Gemini Live session
+  const prevDoubtIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isLiveConnected) {
+      prevDoubtIdRef.current = activeQuickDoubt?.id ?? null;
+      return;
+    }
+    const nextDoubtId = activeQuickDoubt?.id ?? null;
+    if (nextDoubtId !== prevDoubtIdRef.current) {
+      prevDoubtIdRef.current = nextDoubtId;
+      sendContextUpdate({
+        screenAwarenessEnabled: liveTutorSettings.screenAwareness,
+        visualExplanationsEnabled: liveTutorSettings.visualExplanations,
+        quickDoubt: activeQuickDoubt,
+      });
+    }
+  }, [
+    activeQuickDoubt,
+    isLiveConnected,
+    liveTutorSettings.screenAwareness,
+    liveTutorSettings.visualExplanations,
+    sendContextUpdate,
+  ]);
+
+  useEffect(() => {
+    if (!isLiveConnected) return;
+    sendContextUpdate({
+      screenAwarenessEnabled: liveTutorSettings.screenAwareness,
+      visualExplanationsEnabled: liveTutorSettings.visualExplanations,
+    });
+  }, [
+    isLiveConnected,
+    liveTutorSettings.screenAwareness,
+    liveTutorSettings.visualExplanations,
+    sendContextUpdate,
+  ]);
+
   useEffect(() => {
     if (messages.length === 0) {
       lastPersistedSignatureRef.current = '';
@@ -504,7 +612,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     const roadmapSig = roadmap
       ? `${roadmap.topic}:${roadmap.currentStepIndex}:${roadmap.steps.map((s) => s.status).join(',')}`
       : '';
-    const sig = `${sessionId}|${messages.length}|${lastMsg?.id ?? ''}|${lastMsg?.text.length ?? 0}|${roadmapSig}`;
+    const sig = `${sessionId}|${messages.length}|${lastMsg?.id ?? ''}|${lastMsg?.text.length ?? 0}|${roadmapSig}|${Boolean(lastMsg?.visualRectify)}`;
     if (sig === lastPersistedSignatureRef.current) return;
     lastPersistedSignatureRef.current = sig;
 
@@ -522,7 +630,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   }, [activeChatSessionId]);
 
   useEffect(() => {
-    if (messages.length === 0 && !isSending) {
+    if (messages.length === 0 && liveTranscript.length === 0 && !isSending) {
       isInitialScrollRef.current = false;
       return;
     }
@@ -531,7 +639,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     const behavior: ScrollBehavior = isInitialScrollRef.current ? 'auto' : 'smooth';
     isInitialScrollRef.current = false;
     el.scrollTo({ top: el.scrollHeight, behavior });
-  }, [messages, isSending]);
+  }, [messages, liveTranscript, isSending]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -858,6 +966,18 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     const textToSend = (overrideText ?? inputText).trim();
     const attachmentsToSend = overrideAttachments ?? pendingAttachments;
     if (!textToSend && attachmentsToSend.length === 0) return;
+
+    // If a Gemini Live Voice session is active and no binary attachments are queued, forward directly into Live Voice
+    if (isLiveConnected && attachmentsToSend.length === 0 && !toolOverride) {
+      if (sendLiveTextMessage(textToSend)) {
+        if (clearComposer) {
+          setInputText('');
+        }
+        setIsToolMenuOpen(false);
+      }
+      return;
+    }
+
     if (isSending) return;
 
     if (!isOnline) {
@@ -1073,6 +1193,205 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     }
   };
 
+  const handleToggleScreenAwareness = () => {
+    if (!liveTutorSettings.screenAwareness) {
+      if (!liveTutorSettings.screenConsentGranted) {
+        setIsConsentModalOpen(true);
+        return;
+      }
+      setLiveTutorSetting('screenAwareness', true);
+    } else {
+      setLiveTutorSetting('screenAwareness', false);
+    }
+  };
+
+  const handleAcceptConsent = () => {
+    setLiveTutorSetting('screenConsentGranted', true);
+    setLiveTutorSetting('screenAwareness', true);
+    setIsConsentModalOpen(false);
+  };
+
+  const handleStartLive = async () => {
+    setErrorMessage(null);
+    if (!isOnline) {
+      setErrorMessage("You're offline. Gemini Live Voice requires an internet connection.");
+      return;
+    }
+    if (!liveTutorSettings.liveVoice) {
+      addToast({
+        title: 'Live Voice is turned off',
+        description: 'Enable Live Voice in Settings to start spoken Gemini Live tutoring.',
+        tone: 'info',
+      });
+      return;
+    }
+    stopAudioPlayback();
+    if (isRecording) cancelRecording();
+
+    const summary = extractVisibleScreenTextSummary();
+    await startLiveSession({
+      voiceName: selectedVoice,
+      quickDoubt: activeQuickDoubt,
+      screenMeta: {
+        pageRoute: 'study',
+        pageTitle: chapterTopic.trim() ? `AI Study · ${chapterTopic.trim()}` : `AI Study · ${subject}`,
+        visibleHeading: summary.visibleHeading,
+        visibleTextSummary: summary.visibleTextSummary,
+      },
+      enableMic: true,
+    });
+  };
+
+  const handleExtractMemories = useCallback(async () => {
+    if (!liveTutorSettings.persistentMemory || liveTranscript.length < 2 || isExtractingMemories) {
+      return;
+    }
+    setIsExtractingMemories(true);
+    try {
+      const summaryText = liveTranscript
+        .slice(-14)
+        .map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.text}`)
+        .join('\n');
+      const extracted = await extractLearningMemories({
+        conversationSummary: summaryText,
+        subjectHint: activeQuickDoubt?.subjectHint || subject,
+      });
+      if (extracted.length > 0) {
+        queueMemorySuggestions(extracted);
+        addToast({
+          title: `${extracted.length} learning memory suggestion${extracted.length > 1 ? 's' : ''} ready`,
+          description: 'Review and approve right inside AI Study or Memories.',
+          tone: 'info',
+        });
+      } else {
+        addToast({
+          title: 'No new durable memories found',
+          description: 'Your saved learning memory is already up to date.',
+          tone: 'info',
+        });
+      }
+    } catch {
+      addToast({
+        title: 'Could not extract memories right now',
+        tone: 'warning',
+      });
+    } finally {
+      setIsExtractingMemories(false);
+    }
+  }, [
+    activeQuickDoubt?.subjectHint,
+    addToast,
+    isExtractingMemories,
+    liveTranscript,
+    liveTutorSettings.persistentMemory,
+    queueMemorySuggestions,
+    subject,
+  ]);
+
+  const handleEndLive = async () => {
+    await endLiveSession();
+    if (
+      liveTutorSettings.persistentMemory &&
+      liveTranscript.length >= 3 &&
+      pendingMemorySuggestions.length === 0
+    ) {
+      void handleExtractMemories();
+    }
+  };
+
+  const handleVisualizeChatMessage = async (msg: StudyChatMessage) => {
+    if (!liveTutorSettings.visualExplanations || !isOnline) return;
+    setVisualLoadingId(msg.id);
+    try {
+      let imageUrl: string | undefined = activeQuickDoubt?.relatedImageDataUrl;
+      if (
+        !imageUrl &&
+        liveTutorSettings.screenAwareness &&
+        liveTutorSettings.screenConsentGranted
+      ) {
+        const snap =
+          screenAwareness.lastSnapshot ||
+          (await captureProAppViewport({
+            pageRoute: 'study',
+            pageTitle: 'AI Study',
+          }).catch(() => null));
+        if (snap) imageUrl = snap.imageDataUrl;
+      }
+
+      const result = await generateVisualRectifyApi({
+        prompt: `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
+        selectedText: activeQuickDoubt?.selectedText,
+        pageTitle: activeQuickDoubt?.pageTitle || 'AI Study',
+        sectionTitle: activeQuickDoubt?.sectionTitle || chapterTopic || subject,
+        nearbyContext: activeQuickDoubt?.nearbyContext,
+        imageUrl,
+      });
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                visualRectify: result,
+                ...(imageUrl && result.highlights.length > 0 ? { snapshotPreviewUrl: imageUrl } : {}),
+              }
+            : m
+        )
+      );
+    } catch (err) {
+      addToast({
+        title: 'Visual explanation unavailable',
+        description: formatGeminiErrorMessage(err, 'Could not generate visual card right now.'),
+        tone: 'warning',
+      });
+    } finally {
+      setVisualLoadingId(null);
+    }
+  };
+
+  const handleVisualizeLiveMessage = async (msg: LiveTranscriptMessage) => {
+    if (!liveTutorSettings.visualExplanations || !isOnline) return;
+    setVisualLoadingId(msg.id);
+    try {
+      let imageUrl: string | undefined = activeQuickDoubt?.relatedImageDataUrl;
+      if (
+        !imageUrl &&
+        liveTutorSettings.screenAwareness &&
+        liveTutorSettings.screenConsentGranted
+      ) {
+        const snap =
+          screenAwareness.lastSnapshot ||
+          (await captureProAppViewport({
+            pageRoute: 'study',
+            pageTitle: 'AI Study',
+          }).catch(() => null));
+        if (snap) imageUrl = snap.imageDataUrl;
+      }
+
+      const result = await generateVisualRectifyApi({
+        prompt: `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
+        selectedText: activeQuickDoubt?.selectedText,
+        pageTitle: activeQuickDoubt?.pageTitle || 'AI Study',
+        sectionTitle: activeQuickDoubt?.sectionTitle || chapterTopic || subject,
+        nearbyContext: activeQuickDoubt?.nearbyContext,
+        imageUrl,
+      });
+
+      updateLiveTranscriptMessage(msg.id, {
+        visualRectify: result,
+        ...(imageUrl && result.highlights.length > 0 ? { snapshotPreviewUrl: imageUrl } : {}),
+      });
+    } catch (err) {
+      addToast({
+        title: 'Visual explanation unavailable',
+        description: formatGeminiErrorMessage(err, 'Could not generate visual card right now.'),
+        tone: 'warning',
+      });
+    } finally {
+      setVisualLoadingId(null);
+    }
+  };
+
   const handleSaveChatToLibrary = () => {
     if (messages.length === 0 || savedToLibrary) return;
     const sessionId = activeChatSessionId || `chat-${messages[0]?.createdAt || Date.now()}`;
@@ -1088,7 +1407,11 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const handleNewChat = () => {
     stopAudioPlayback();
     if (isRecording) cancelRecording();
+    if (isLiveConnected || connectionState === 'connecting' || connectionState === 'reconnecting') {
+      void endLiveSession();
+    }
     clearMessages();
+    clearLiveTranscript();
     setInputText('');
     setPendingAttachments([]);
     setErrorMessage(null);
@@ -1219,6 +1542,8 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const isRoadmapFinished = totalSteps > 0 && completedSteps === totalSteps;
 
   const activeToolOption = STUDY_TOOL_OPTIONS.find((t) => t.id === selectedTool);
+  const isLiveConnecting = connectionState === 'connecting' || connectionState === 'reconnecting';
+  const hasComposerDraft = Boolean(inputText.trim() || pendingAttachments.length > 0);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:max-w-[1480px] lg:w-full lg:mx-auto lg:px-8 lg:py-5">
@@ -1299,7 +1624,10 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
             ref={chatScrollRef}
             className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-6 py-4 sm:py-5 bg-white dark:bg-[#0B1222] space-y-4"
           >
-            {messages.length === 0 ? (
+            {messages.length === 0 &&
+            liveTranscript.length === 0 &&
+            !isLiveConnected &&
+            !isLiveConnecting ? (
               <div className="max-w-2xl space-y-4">
                 <div className="flex items-start gap-2.5 sm:gap-3">
                   <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-[10px] bg-[#EDF2FF] dark:bg-[#1A2D55] border border-[#DCE5FD] dark:border-[#2C467A] text-[#315FE8] dark:text-[#60A5FA] flex items-center justify-center shrink-0 mt-0.5">
@@ -1307,7 +1635,11 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                   </div>
                   <div className="rounded-[6px_20px_20px_20px] bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3.5 text-[13px] sm:text-sm text-[#38465F] dark:text-slate-200 leading-relaxed space-y-2.5">
                     <p>
-                      Hi! Tell me a chapter, doubt, or upload a photo of a question. We&apos;ll go step by step:{' '}
+                      Hi! Tell me a chapter, doubt, upload a photo of a question, or tap the blue voice button for{' '}
+                      <strong className="font-semibold text-[#172033] dark:text-white">
+                        Gemini Live Voice
+                      </strong>
+                      . We&apos;ll go step by step:{' '}
                       <strong className="font-semibold text-[#172033] dark:text-white">
                         Teach → Ask → Evaluate → Continue
                       </strong>
@@ -1509,6 +1841,13 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                                 onZoom={(preview) => setPreviewImage(preview)}
                               />
 
+                              {msg.visualRectify && (
+                                <VisualExplanationCard
+                                  result={msg.visualRectify}
+                                  snapshotPreviewUrl={msg.snapshotPreviewUrl}
+                                />
+                              )}
+
                               <div className="flex items-center justify-between gap-1 pt-2 border-t border-[#E4E9F3] dark:border-[#22304D] overflow-x-auto hide-scrollbar">
                                 <button
                                   type="button"
@@ -1536,6 +1875,24 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                                     </>
                                   )}
                                 </button>
+
+                                {liveTutorSettings.visualExplanations &&
+                                  !msg.visualRectify &&
+                                  isOnline && (
+                                    <button
+                                      type="button"
+                                      disabled={visualLoadingId === msg.id}
+                                      onClick={() => void handleVisualizeChatMessage(msg)}
+                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 disabled:opacity-50"
+                                    >
+                                      {visualLoadingId === msg.id ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Layers className="w-3 h-3" />
+                                      )}
+                                      <span>Visualize</span>
+                                    </button>
+                                  )}
 
                                 <button
                                   type="button"
@@ -1641,6 +1998,185 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
               })
             )}
 
+            {/* Inline Gemini Live Voice Conversation Stream */}
+            {(liveTranscript.length > 0 || isLiveConnected || isLiveConnecting) && (
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[#315FE8] dark:text-[#60A5FA]">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        isLiveConnected
+                          ? 'bg-emerald-500 animate-pulse'
+                          : isLiveConnecting
+                            ? 'bg-amber-500 animate-pulse'
+                            : 'bg-[#315FE8]'
+                      }`}
+                    />
+                    <span>
+                      {isLiveConnected
+                        ? 'Gemini Live Voice Session'
+                        : isLiveConnecting
+                          ? 'Connecting Gemini Live...'
+                          : 'Recent Live Voice Transcript'}
+                    </span>
+                  </div>
+                  {!isLiveConnected && !isLiveConnecting && liveTranscript.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => clearLiveTranscript()}
+                      className="text-[11px] font-semibold text-[#64748B] hover:text-[#172033] dark:hover:text-white"
+                    >
+                      Clear voice transcript
+                    </button>
+                  )}
+                </div>
+
+                {liveTranscript.map((lmsg) => {
+                  if (lmsg.role === 'user') {
+                    return (
+                      <div key={lmsg.id} className="flex justify-end">
+                        <div className="max-w-[88%] sm:max-w-[78%] rounded-[20px] rounded-br-[6px] bg-[#192D5A] dark:bg-[#234394] text-white px-4 py-2.5 shadow-xs">
+                          <div className="flex items-center gap-1.5 text-[10px] font-semibold text-blue-200 mb-0.5">
+                            {lmsg.source === 'voice' && <Mic className="w-3 h-3" />}
+                            <span>{lmsg.source === 'voice' ? 'Spoken' : 'You'}</span>
+                            {lmsg.isPartial && <span className="opacity-80">· listening...</span>}
+                          </div>
+                          <p className="text-[13.5px] sm:text-sm leading-relaxed whitespace-pre-wrap">
+                            {lmsg.text}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={lmsg.id} className="flex justify-start">
+                      <div className="w-full max-w-[96%] sm:max-w-[92%] flex items-start gap-2.5 sm:gap-3">
+                        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-[10px] bg-[#EDF2FF] dark:bg-[#1A2D55] border border-[#DCE5FD] dark:border-[#2C467A] text-[#315FE8] dark:text-[#60A5FA] flex items-center justify-center shrink-0 mt-0.5">
+                          <Sparkles className="w-4 h-4" />
+                        </div>
+                        <div className="flex-1 min-w-0 rounded-[6px_20px_20px_20px] bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA]">
+                              <span>PRO Live Tutor</span>
+                              {lmsg.isPartial && (
+                                <span className="text-[#64748B] dark:text-slate-400 font-normal">
+                                  {isTutorSpeaking ? '· speaking...' : '· responding...'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              {liveTutorSettings.visualExplanations &&
+                                !lmsg.visualRectify &&
+                                !lmsg.isPartial &&
+                                lmsg.text &&
+                                isOnline && (
+                                  <button
+                                    type="button"
+                                    disabled={visualLoadingId === lmsg.id}
+                                    onClick={() => void handleVisualizeLiveMessage(lmsg)}
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-1 px-1.5 rounded-md disabled:opacity-50"
+                                  >
+                                    {visualLoadingId === lmsg.id ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Layers className="w-3 h-3" />
+                                    )}
+                                    <span>Visualize</span>
+                                  </button>
+                                )}
+                              <button
+                                type="button"
+                                onClick={() => void handleCopy(lmsg.id, lmsg.text)}
+                                aria-label="Copy live response"
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-1.5 rounded-md"
+                              >
+                                {copiedId === lmsg.id ? (
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+
+                          {lmsg.text && (
+                            <div className="text-[13px] sm:text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
+                              <MathContent variant="prose">{lmsg.text}</MathContent>
+                            </div>
+                          )}
+
+                          {lmsg.visualRectify && (
+                            <VisualExplanationCard
+                              result={lmsg.visualRectify}
+                              snapshotPreviewUrl={lmsg.snapshotPreviewUrl}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {liveTutorSettings.persistentMemory && pendingMemorySuggestions.length > 0 && (
+                  <div className="rounded-2xl border border-[#B9CAFF] dark:border-[#2C457A] bg-[#EDF2FF]/70 dark:bg-[#14203B] p-3 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#192D5A] dark:text-blue-200">
+                      <Brain className="w-3.5 h-3.5 text-[#315FE8] dark:text-[#60A5FA]" />
+                      <span>Save learning memory from this session?</span>
+                    </div>
+                    {pendingMemorySuggestions.slice(0, 2).map((s) => (
+                      <div
+                        key={s.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white dark:bg-[#0D1425] border border-[#DCE3F0] dark:border-[#24324D] px-3 py-2 text-xs"
+                      >
+                        <span className="text-[#172033] dark:text-slate-100 flex-1 min-w-[180px]">
+                          <strong className="text-[#315FE8] dark:text-[#60A5FA]">{s.topic}: </strong>
+                          {s.fact}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => approveMemorySuggestion(s.id)}
+                            className="min-h-[30px] px-2.5 rounded-lg bg-[#192D5A] dark:bg-[#315FE8] text-white text-[11px] font-semibold"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => dismissMemorySuggestion(s.id)}
+                            aria-label="Dismiss memory suggestion"
+                            className="min-h-[30px] min-w-[30px] rounded-lg border border-[#DCE3F0] dark:border-[#24324D] inline-flex items-center justify-center text-[#64748B]"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {liveTutorSettings.persistentMemory &&
+                  liveTranscript.length >= 2 &&
+                  pendingMemorySuggestions.length === 0 && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={isExtractingMemories}
+                        onClick={() => void handleExtractMemories()}
+                        className="min-h-[34px] px-3 rounded-xl border border-[#DCE3F0] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-xs font-semibold text-[#475569] dark:text-slate-300 hover:bg-[#F5F7FB] dark:hover:bg-[#1A253D] inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        {isExtractingMemories ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#315FE8]" />
+                        ) : (
+                          <Brain className="w-3.5 h-3.5 text-[#315FE8] dark:text-[#60A5FA]" />
+                        )}
+                        <span>Remember Key Insight</span>
+                      </button>
+                    </div>
+                  )}
+              </div>
+            )}
+
             {isSending && (
               <div className="flex items-center gap-2.5 text-xs font-semibold text-[#69758B] dark:text-slate-400">
                 <div className="w-7 h-7 rounded-[10px] bg-[#EDF2FF] dark:bg-[#1A2D55] text-[#315FE8] flex items-center justify-center shrink-0">
@@ -1652,50 +2188,259 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Inline Error Banner */}
-          {errorMessage && (
+          {/* Inline Error & Live Warnings */}
+          {(errorMessage || liveErrorMessage || screenAwareness.captureError || micPermissionDenied) && (
             <div
-              role="alert"
-              className="mx-3.5 mb-2 flex items-center justify-between gap-2.5 rounded-[12px] border border-red-200 dark:border-rose-500/35 bg-red-50 dark:bg-rose-500/10 px-3 py-2 text-xs text-red-700 dark:text-rose-300 shrink-0"
+              data-no-capture="true"
+              data-no-selection="true"
+              className="mx-3.5 mb-2 space-y-1.5 shrink-0"
             >
-              <span className="flex-1 min-w-0">{errorMessage}</span>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {canRetryLastTurn && (
-                  <button
-                    type="button"
-                    onClick={handleRetryLastTurn}
-                    disabled={isSending}
-                    className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
-                  >
-                    Retry
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErrorMessage(null);
-                    setCanRetryLastTurn(false);
-                  }}
-                  aria-label="Dismiss error"
-                  className="p-1"
+              {(errorMessage || liveErrorMessage) && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2.5 rounded-[12px] border border-red-200 dark:border-rose-500/35 bg-red-50 dark:bg-rose-500/10 px-3 py-2 text-xs text-red-700 dark:text-rose-300"
                 >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
+                  <span className="flex-1 min-w-0">{errorMessage || liveErrorMessage}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {liveErrorMessage && !isLiveConnected && !isLiveConnecting && (
+                      <button
+                        type="button"
+                        onClick={() => void handleStartLive()}
+                        className="px-2.5 py-1 rounded-lg bg-rose-700 text-white text-xs font-semibold hover:bg-rose-800"
+                      >
+                        Reconnect
+                      </button>
+                    )}
+                    {canRetryLastTurn && errorMessage && (
+                      <button
+                        type="button"
+                        onClick={handleRetryLastTurn}
+                        disabled={isSending}
+                        className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
+                      >
+                        Retry
+                      </button>
+                    )}
+                    {errorMessage && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMessage(null);
+                          setCanRetryLastTurn(false);
+                        }}
+                        aria-label="Dismiss error"
+                        className="p-1"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {screenAwareness.captureError && (
+                <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+                  {screenAwareness.captureError}
+                </div>
+              )}
+
+              {micPermissionDenied && (
+                <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                  Microphone access is blocked or unavailable. You can still type questions below and hear/read PRO&apos;s response.
+                </div>
+              )}
             </div>
           )}
 
-          {/* Bottom Docked Quick Actions + Capsule Composer */}
+          {/* Bottom Docked Live Controls + Capsule Composer */}
           <div
             ref={toolMenuRef}
+            data-no-capture="true"
+            data-no-selection="true"
             className="relative shrink-0 border-t border-[#E7EBF3] dark:border-[#1E2B45] bg-white dark:bg-[#0D1425] lg:dark:bg-[#131C31] px-3 sm:px-5 pt-2.5 pb-2.5 sm:pb-3.5 space-y-2"
           >
-            {/* Study Tools & Attachment Popover */}
+            {/* Active Live Voice & Screen Awareness Controls Strip */}
+            {(isLiveConnected || isLiveConnecting || liveTutorSettings.screenAwareness) && (
+              <div className="space-y-1.5">
+                {isLiveConnected && liveTutorSettings.screenAwareness && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#C7D6FA] dark:border-[#2C457A] bg-[#EDF2FF]/80 dark:bg-[#142240] px-3 py-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`h-2 w-2 rounded-full shrink-0 ${
+                          screenAwareness.isActivelySharing && !screenAwareness.isPaused
+                            ? 'bg-emerald-500 animate-pulse'
+                            : 'bg-amber-500'
+                        }`}
+                      />
+                      <span className="text-[11px] font-semibold text-[#192D5A] dark:text-blue-100 truncate">
+                        {screenAwareness.isPaused
+                          ? 'PRO Screen Sharing Paused'
+                          : screenAwareness.isActivelySharing
+                            ? 'Sharing Visible PRO Screen'
+                            : 'Preparing PRO Screen Context...'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={
+                          screenAwareness.isPaused
+                            ? screenAwareness.resumeSharing
+                            : screenAwareness.pauseSharing
+                        }
+                        className="min-h-[28px] px-2 rounded-lg border border-[#C7D6FA] dark:border-[#2D4782] bg-white dark:bg-[#0D1425] text-[11px] font-semibold text-[#192D5A] dark:text-blue-200 inline-flex items-center gap-1"
+                      >
+                        {screenAwareness.isPaused ? (
+                          <>
+                            <Play className="w-3 h-3" />
+                            <span>Resume</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="w-3 h-3" />
+                            <span>Pause</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={screenAwareness.isCapturing || screenAwareness.isPaused}
+                        onClick={() => void screenAwareness.refreshSnapshot()}
+                        aria-label="Refresh screen snapshot"
+                        className="min-h-[28px] px-2 rounded-lg border border-[#C7D6FA] dark:border-[#2D4782] bg-white dark:bg-[#0D1425] text-[11px] font-semibold text-[#192D5A] dark:text-blue-200 inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${screenAwareness.isCapturing ? 'animate-spin' : ''}`}
+                        />
+                        <span className="hidden sm:inline">Refresh</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleToggleScreenAwareness}
+                        className="min-h-[28px] px-2 rounded-lg bg-rose-600/10 text-rose-700 dark:text-rose-300 text-[11px] font-semibold"
+                      >
+                        Stop
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(isLiveConnected || isLiveConnecting) && (
+                      <>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#EDF2FF] dark:bg-[#1A2D55] text-[11px] font-bold text-[#315FE8] dark:text-[#60A5FA]">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                          <span>{isLiveConnecting ? 'Connecting Live...' : 'Live Voice On'}</span>
+                        </span>
+
+                        {isLiveConnected && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={!isMicActive}
+                              onClick={toggleMicMute}
+                              aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
+                              className={`min-h-[30px] px-2.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 ${
+                                isMicMuted || !isMicActive
+                                  ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+                                  : 'border-[#DCE3F0] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#172033] dark:text-slate-100'
+                              }`}
+                            >
+                              {isMicMuted || !isMicActive ? (
+                                <MicOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Mic className="w-3.5 h-3.5 text-[#315FE8] dark:text-[#60A5FA]" />
+                              )}
+                              <span>{isMicMuted ? 'Muted' : 'Mic'}</span>
+                              {isMicActive && !isMicMuted && (
+                                <span className="inline-flex items-end gap-0.5 h-3 ml-0.5" aria-hidden="true">
+                                  {MIC_BAR_THRESHOLDS.map((th, idx) => (
+                                    <span
+                                      key={th}
+                                      className={`w-0.5 rounded-full transition-colors ${
+                                        micLevel >= th
+                                          ? 'bg-[#315FE8] dark:bg-[#60A5FA]'
+                                          : 'bg-[#DCE3F0] dark:bg-[#24324D]'
+                                      } ${
+                                        idx === 0
+                                          ? 'h-1'
+                                          : idx === 1
+                                            ? 'h-1.5'
+                                            : idx === 2
+                                              ? 'h-2.5'
+                                              : idx === 3
+                                                ? 'h-2'
+                                                : 'h-3'
+                                      }`}
+                                    />
+                                  ))}
+                                </span>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={toggleSpeakerMute}
+                              aria-label={isSpeakerMuted ? 'Unmute tutor voice' : 'Mute tutor voice'}
+                              className={`min-h-[30px] px-2.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                                isSpeakerMuted
+                                  ? 'border-[#DCE3F0] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0D1425] text-[#64748B]'
+                                  : isTutorSpeaking
+                                    ? 'border-[#315FE8] bg-[#EDF2FF] dark:bg-[#1A2D55] text-[#315FE8] dark:text-[#60A5FA]'
+                                    : 'border-[#DCE3F0] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#172033] dark:text-slate-100'
+                              }`}
+                            >
+                              {isSpeakerMuted ? (
+                                <VolumeX className="w-3.5 h-3.5" />
+                              ) : (
+                                <Volume2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {isSpeakerMuted ? 'Audio Off' : isTutorSpeaking ? 'Speaking' : 'Audio'}
+                              </span>
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
+
+                    {!isLiveConnected && !isLiveConnecting && liveTutorSettings.screenAwareness && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#EDF2FF] dark:bg-[#1A2D55] text-[11px] font-semibold text-[#192D5A] dark:text-blue-200">
+                        <Eye className="w-3.5 h-3.5 text-[#315FE8]" />
+                        <span>Screen Awareness Ready</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={liveTutorSettings.screenAwareness}
+                    onClick={handleToggleScreenAwareness}
+                    className={`min-h-[30px] px-2.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                      liveTutorSettings.screenAwareness
+                        ? 'border-[#315FE8] bg-[#EDF2FF] dark:bg-[#1A2D55] text-[#192D5A] dark:text-blue-200'
+                        : 'border-[#DCE3F0] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#475569] dark:text-slate-300'
+                    }`}
+                  >
+                    {liveTutorSettings.screenAwareness ? (
+                      <Eye className="w-3.5 h-3.5 text-[#315FE8] dark:text-[#60A5FA]" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 text-[#64748B]" />
+                    )}
+                    <span>Screen: {liveTutorSettings.screenAwareness ? 'ON' : 'OFF'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* + Popover: Attachments, Live Vision & Memory, Study Modes */}
             {isToolMenuOpen && (
               <div
                 role="menu"
-                aria-label="Add attachments and study tools"
-                className="absolute bottom-full left-3 sm:left-5 mb-2 w-72 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-[#162038] border border-[#E7EBF3] dark:border-[#24324D] rounded-[16px] shadow-xl p-1.5 z-30 space-y-0.5"
+                aria-label="Add attachments, live vision, and study tools"
+                className="absolute bottom-full left-3 sm:left-5 mb-2 w-72 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-[#162038] border border-[#E7EBF3] dark:border-[#24324D] rounded-[16px] shadow-xl p-1.5 z-30 space-y-0.5 max-h-[70vh] overflow-y-auto"
               >
                 <div className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#748097] dark:text-slate-400">
                   Add to Chat
@@ -1733,6 +2478,66 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                     <span className="block text-xs font-bold">Attach File</span>
                     <span className="block text-[10px] text-[#748097] dark:text-slate-400">
                       PDF (up to 2.2 MB) or TXT note
+                    </span>
+                  </div>
+                </button>
+
+                <div className="pt-1 mt-1 border-t border-[#E7EBF3] dark:border-[#24324D]">
+                  <div className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#748097] dark:text-slate-400">
+                    Live Vision &amp; Memory
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsToolMenuOpen(false);
+                    handleToggleScreenAwareness();
+                  }}
+                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-[#1E2B48]"
+                >
+                  {liveTutorSettings.screenAwareness ? (
+                    <Eye className="w-4 h-4 text-[#315FE8] shrink-0" />
+                  ) : (
+                    <EyeOff className="w-4 h-4 text-[#748097] shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold">Screen Awareness</span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
+                          liveTutorSettings.screenAwareness
+                            ? 'bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-200'
+                            : 'bg-[#F0F2F7] dark:bg-[#1A253B] text-[#748097]'
+                        }`}
+                      >
+                        {liveTutorSettings.screenAwareness ? 'ON' : 'OFF'}
+                      </span>
+                    </div>
+                    <span className="block text-[10px] text-[#748097] dark:text-slate-400">
+                      Share visible PRO page while live
+                    </span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsToolMenuOpen(false);
+                    setIsMemoryModalOpen(true);
+                  }}
+                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-[#1E2B48]"
+                >
+                  <Brain className="w-4 h-4 text-[#315FE8] shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold">Learning Memories</span>
+                      <span className="text-[10px] font-bold tabular-nums text-[#748097] dark:text-slate-400">
+                        {memories.length + pendingMemorySuggestions.length}
+                      </span>
+                    </div>
+                    <span className="block text-[10px] text-[#748097] dark:text-slate-400">
+                      Inspect, edit, or clear saved facts
                     </span>
                   </div>
                 </button>
@@ -1895,9 +2700,9 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
               aria-label="Attach pictures or files"
             />
 
-            {/* Unified Capsule Composer Bar */}
+            {/* Unified Capsule Composer Bar (+ | Ask PRO anything... | Mic | Live Voice / Send) */}
             {isRecording ? (
-              <div className="flex items-center justify-between gap-3 rounded-[26px] border border-red-200 dark:border-rose-500/40 bg-red-50/70 dark:bg-rose-500/10 px-4 py-2">
+              <div className="flex items-center justify-between gap-3 rounded-full border border-red-200 dark:border-rose-500/40 bg-red-50/70 dark:bg-rose-500/10 px-4 py-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-red-600 dark:text-rose-400">
                   <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" />
                   <span>Listening... {formatDuration(recordingSeconds)}</span>
@@ -1928,14 +2733,14 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                   disabled={isSending || isTranscribing}
                   aria-haspopup="menu"
                   aria-expanded={isToolMenuOpen}
-                  aria-label="Add photo, file, or study tool"
+                  aria-label="Add photo, file, screen awareness, or study tool"
                   className={`w-9 h-9 inline-flex items-center justify-center rounded-full transition-colors shrink-0 disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40 ${
-                    selectedTool !== 'auto' || isToolMenuOpen
+                    selectedTool !== 'auto' || isToolMenuOpen || liveTutorSettings.screenAwareness
                       ? 'text-[#315FE8] bg-[#EDF2FF] dark:bg-[#1D325E] dark:text-blue-300'
-                      : 'text-[#69758B] dark:text-slate-300 hover:bg-[#EDF2FF]/70 dark:hover:bg-[#1D2D50] hover:text-[#315FE8]'
+                      : 'text-[#172033] dark:text-slate-200 hover:bg-[#EDF2FF]/70 dark:hover:bg-[#1D2D50] hover:text-[#315FE8]'
                   }`}
                 >
-                  <Paperclip className="w-4 h-4" />
+                  <Plus className="w-[18px] h-[18px]" />
                 </button>
 
                 <textarea
@@ -1954,54 +2759,94 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                   placeholder={
                     isTranscribing
                       ? 'Transcribing voice...'
-                      : activeToolOption?.placeholder ?? 'Ask Pro anything...'
+                      : isLiveConnected
+                        ? 'Type to send to Live Voice...'
+                        : activeToolOption?.placeholder ?? 'Ask PRO anything...'
                   }
-                  aria-label="Message your study tutor"
+                  aria-label="Ask PRO anything"
                   className="flex-1 min-w-0 min-h-[36px] max-h-28 py-1.5 px-1 text-[13px] sm:text-sm text-[#172033] dark:text-slate-100 placeholder:text-[#8E99AD] dark:placeholder:text-slate-500 bg-transparent outline-none resize-none leading-6"
                 />
 
-                <button
-                  type="button"
-                  onClick={() => void startVoiceRecording()}
-                  disabled={isSending || isTranscribing}
-                  aria-label="Talk to tutor"
-                  className="w-9 h-9 inline-flex items-center justify-center rounded-full text-[#69758B] dark:text-slate-300 hover:text-[#315FE8] hover:bg-[#EDF2FF]/70 dark:hover:bg-[#1D2D50] disabled:opacity-45 shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
-                >
-                  {isTranscribing ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#315FE8]" />
-                  ) : (
-                    <Mic className="w-4 h-4" />
-                  )}
-                </button>
+                {!isLiveConnected && !isLiveConnecting && (
+                  <button
+                    type="button"
+                    onClick={() => void startVoiceRecording()}
+                    disabled={isSending || isTranscribing}
+                    aria-label="Voice dictation"
+                    title="Dictate question"
+                    className="w-9 h-9 inline-flex items-center justify-center rounded-full text-[#172033] dark:text-slate-200 hover:text-[#315FE8] hover:bg-[#EDF2FF]/70 dark:hover:bg-[#1D2D50] disabled:opacity-45 shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
+                  >
+                    {isTranscribing ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#315FE8]" />
+                    ) : (
+                      <Mic className="w-[18px] h-[18px]" />
+                    )}
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => void sendMessage()}
-                  disabled={
-                    isSending ||
-                    isTranscribing ||
-                    (!inputText.trim() && pendingAttachments.length === 0)
-                  }
-                  aria-label="Send message"
-                  className={`w-9 h-9 inline-flex items-center justify-center rounded-full transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40 ${
-                    inputText.trim() || pendingAttachments.length > 0
-                      ? 'bg-[#192D5A] dark:bg-[#315FE8] text-white hover:bg-[#315FE8] dark:hover:bg-[#2448C7]'
-                      : 'bg-[#E9EEF7] dark:bg-[#1A243C] text-[#94A3B8] cursor-not-allowed'
-                  }`}
-                >
-                  {isSending ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <ArrowUp className="w-4 h-4" />
-                  )}
-                </button>
+                {hasComposerDraft ? (
+                  <button
+                    type="button"
+                    onClick={() => void sendMessage()}
+                    disabled={isSending || isTranscribing}
+                    aria-label="Send message"
+                    className="w-9 h-9 inline-flex items-center justify-center rounded-full bg-[#192D5A] dark:bg-[#315FE8] text-white hover:bg-[#315FE8] dark:hover:bg-[#2448C7] transition-colors shrink-0 disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
+                  >
+                    {isSending ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ArrowUp className="w-[17px] h-[17px]" />
+                    )}
+                  </button>
+                ) : isLiveConnected || isLiveConnecting ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleEndLive()}
+                    aria-label={isLiveConnecting ? 'Cancel Live Voice' : 'End Live Voice'}
+                    title={isLiveConnecting ? 'Cancel Live Voice' : 'End Live Voice'}
+                    className={`w-9 h-9 inline-flex items-center justify-center rounded-full text-white transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40 ${
+                      isLiveConnecting
+                        ? 'bg-[#315FE8] hover:bg-[#2448C7]'
+                        : 'bg-rose-600 hover:bg-rose-700'
+                    }`}
+                  >
+                    {isLiveConnecting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <PhoneOff className="w-4 h-4" />
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartLive()}
+                    disabled={!liveTutorSettings.liveVoice || isTranscribing}
+                    aria-label={
+                      liveTutorSettings.liveVoice
+                        ? 'Start Gemini Live Voice'
+                        : 'Live Voice disabled in settings'
+                    }
+                    title={
+                      liveTutorSettings.liveVoice
+                        ? 'Start Gemini Live Voice'
+                        : 'Enable Live Voice in Settings'
+                    }
+                    className="w-9 h-9 inline-flex items-center justify-center rounded-full bg-[#315FE8] hover:bg-[#2448C7] text-white shadow-[0_2px_10px_rgba(49,95,232,0.3)] transition-colors shrink-0 disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
+                  >
+                    <AudioLines className="w-[17px] h-[17px]" />
+                  </button>
+                )}
               </div>
             )}
           </div>
         </div>
 
         {/* Desktop Companion Sidebar */}
-        <aside className="hidden lg:flex flex-col gap-3 min-h-0 overflow-y-auto hide-scrollbar">
+        <aside
+          data-no-capture="true"
+          data-no-selection="true"
+          className="hidden lg:flex flex-col gap-3 min-h-0 overflow-y-auto hide-scrollbar"
+        >
           {/* Starter Prompts */}
           <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-4 shadow-[0_4px_18px_rgba(25,41,74,0.04)] space-y-2.5">
             <h2 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white tracking-tight">
@@ -2080,6 +2925,70 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                 </button>
               )}
             </div>
+          </div>
+
+          {/* Live Vision & Persistent Memory Card */}
+          <div className="rounded-[16px] bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <b className="text-[11px] font-extrabold text-[#172033] dark:text-white">
+                Live Vision &amp; Memory
+              </b>
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  isLiveConnected ? 'bg-emerald-500 animate-pulse' : 'bg-[#315FE8]'
+                }`}
+              />
+            </div>
+
+            <select
+              aria-label="Live tutor voice selection"
+              value={selectedVoice}
+              onChange={(e) => setSelectedVoice(e.target.value)}
+              disabled={isLiveConnected || isLiveConnecting}
+              className="w-full h-9 px-2.5 rounded-[9px] border border-[#D9E0EC] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628] text-xs font-semibold text-[#172033] dark:text-slate-100 outline-none focus:border-[#315FE8] disabled:opacity-50"
+            >
+              {LIVE_VOICE_OPTIONS.map((v) => (
+                <option key={v} value={v}>
+                  {v} Live Voice
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={liveTutorSettings.screenAwareness}
+              onClick={handleToggleScreenAwareness}
+              className={`w-full py-2 px-2.5 rounded-[9px] border text-[11px] font-semibold flex items-center justify-between transition-colors ${
+                liveTutorSettings.screenAwareness
+                  ? 'border-[#315FE8] bg-[#EDF2FF] dark:bg-[#1A2D55] text-[#192D5A] dark:text-blue-200'
+                  : 'border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628] text-[#536078] dark:text-slate-300'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                {liveTutorSettings.screenAwareness ? (
+                  <Eye className="w-3.5 h-3.5 text-[#315FE8]" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
+                <span>Screen Awareness</span>
+              </span>
+              <span className="font-bold">{liveTutorSettings.screenAwareness ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsMemoryModalOpen(true)}
+              className="w-full py-2 px-2.5 rounded-[9px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628] hover:border-[#315FE8] text-[11px] font-semibold text-[#172033] dark:text-slate-200 flex items-center justify-between transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Brain className="w-3.5 h-3.5 text-[#315FE8]" />
+                <span>Memories</span>
+              </span>
+              <span className="tabular-nums text-[10px] font-bold text-[#748097] dark:text-slate-400">
+                {memories.length + pendingMemorySuggestions.length}
+              </span>
+            </button>
           </div>
 
           {/* Keep Source Close */}
@@ -2161,6 +3070,22 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
           </div>
         </div>
       )}
+
+      <BottomSheet
+        isOpen={isMemoryModalOpen}
+        onClose={() => setIsMemoryModalOpen(false)}
+        title="PRO Learning Memory"
+        description="Inspect, approve, edit, export, or clear saved learning facts."
+        maxWidthClass="sm:max-w-lg"
+      >
+        <MemoryPanel />
+      </BottomSheet>
+
+      <ScreenConsentModal
+        isOpen={isConsentModalOpen}
+        onAccept={handleAcceptConsent}
+        onDecline={() => setIsConsentModalOpen(false)}
+      />
     </div>
   );
 }
