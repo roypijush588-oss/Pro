@@ -68,9 +68,7 @@ export function useScreenAwareness({
   useEffect(() => {
     if (!enabled || !consentGranted || !sessionActive) {
       lastHashRef.current = '';
-      if (!enabled || !consentGranted) {
-        setLastSnapshot(null);
-      }
+      setLastSnapshot(null);
       setIsPaused(false);
       setCaptureError(null);
     }

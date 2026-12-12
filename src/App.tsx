@@ -19,6 +19,8 @@ import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
 import { OfflineBanner } from './components/OfflineBanner';
 import { AskProSelection } from './components/liveTutor/AskProSelection';
 import { AskProMiniChat } from './components/liveTutor/AskProMiniChat';
+import { LiveTutorDock } from './components/liveTutor/LiveTutorDock';
+import { LiveTutorProvider } from './contexts/LiveTutorContext';
 import { useStore, type Note } from './store/useStore';
 import { inferHistoryOrigin } from './lib/historyUtils';
 import { setDefaultAiResponseLanguage } from './lib/gemini';
@@ -153,7 +155,11 @@ function App() {
   };
 
   return (
-    <>
+    <LiveTutorProvider
+      activeTab={activeTab}
+      activePageTitle={getTabTitle(activeTab)}
+      onNavigateToStudy={() => handleTabChange('study')}
+    >
       <AppShell
         activeTab={activeTab}
         onTabChange={handleTabChange}
@@ -243,6 +249,8 @@ function App() {
         currentPageTitle={getTabTitle(activeTab)}
       />
 
+      <LiveTutorDock />
+
       <CreateSheet
         isOpen={isCreateSheetOpen}
         onClose={() => setIsCreateSheetOpen(false)}
@@ -303,7 +311,7 @@ function App() {
       </div>
 
       <PWAUpdatePrompt />
-    </>
+    </LiveTutorProvider>
   );
 }
 

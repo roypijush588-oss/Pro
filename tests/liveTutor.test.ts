@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
 import test from 'node:test';
+import { WebSocket } from 'ws';
+import liveTutorApiHandler from '../api/live-tutor.ts';
+import {
+  computeScriptProcessorBufferSize,
+  computeWorkletTargetFrames,
+  float32ToPcm16Base64,
+  LivePcmPlayer,
+  parsePcmSampleRate,
+} from '../src/lib/liveAudio.ts';
 import {
   exportMemoriesAsJson,
   formatMemoriesForPrompt,
@@ -16,8 +26,10 @@ import {
 } from '../server/ai/validateOutput.ts';
 import { handleGeminiRequest } from '../server/geminiHandler.ts';
 import {
+  attachLiveTutorWebSocket,
   buildLiveConnectConfig,
   buildLiveTutorSystemInstruction,
+  LIVE_TUTOR_WS_PATH,
   validateLiveClientMessage,
 } from '../server/liveTutorHandler.ts';
 import { createRateLimiter, type DistributedLimiterBackend } from '../server/rateLimiter.ts';
@@ -358,3 +370,191 @@ test('geminiHandler: validates live-doubt, visual-rectify, and memory-extract en
   assert.equal(validMemoryMock.res.statusCode, 200);
   assert.equal(validMemoryMock.getBodyJson<{ result: Array<{ topic: string }> }>().result[0].topic, 'Inertia');
 });
+
+// --- 5. Live Tutor 2.0: Low-Latency Audio, Session Resumption & WebSocket Bridge ---
+
+test('liveAudio: calculates ~32ms dynamic worklet frames, fallback sizes, and mono 16kHz PCM16', () => {
+  assert.equal(computeWorkletTargetFrames(16_000), 512);
+  assert.equal(computeWorkletTargetFrames(48_000), 1536);
+  assert.equal(computeWorkletTargetFrames(44_100), 1411);
+
+  assert.equal(computeScriptProcessorBufferSize(16_000), 512);
+  assert.equal(computeScriptProcessorBufferSize(48_000), 1024);
+
+  const input = new Float32Array([0, 0.5, -0.5, 1.2, -1.2]);
+  const encoded = float32ToPcm16Base64(input, 16_000);
+  assert.ok(encoded.base64.length > 0);
+  assert.ok(encoded.rms > 0.5 && encoded.rms <= 1);
+
+  // 48kHz -> 16kHz downsampling (512 * 3 = 1536 samples -> 512 PCM16 samples = 1024 bytes)
+  const samples48k = new Float32Array(1536).fill(0.25);
+  const resampled = float32ToPcm16Base64(samples48k, 48_000);
+  const decodedBytes = Buffer.from(resampled.base64, 'base64');
+  assert.equal(decodedBytes.byteLength, 512 * 2);
+});
+
+test('liveTutorHandler: includes sessionResumption handle and validates resumptionHandle safely', () => {
+  const startWithHandle = validateLiveClientMessage(
+    JSON.stringify({
+      type: 'start',
+      voiceName: 'Kore',
+      resumptionHandle: 'resume-token-abc-123',
+      screenAwarenessEnabled: false,
+    })
+  );
+  assert.equal(startWithHandle.ok, true);
+  if (startWithHandle.ok && startWithHandle.data.type === 'start') {
+    assert.equal(startWithHandle.data.resumptionHandle, 'resume-token-abc-123');
+  }
+
+  const freshCfg = buildLiveConnectConfig({ voiceName: 'Zephyr' });
+  assert.deepEqual(freshCfg.sessionResumption, {});
+
+  const resumedCfg = buildLiveConnectConfig({
+    voiceName: 'Zephyr',
+    sessionResumptionHandle: 'handle-xyz-999',
+  });
+  assert.deepEqual(resumedCfg.sessionResumption, { handle: 'handle-xyz-999' });
+});
+
+test('api/live-tutor & attachLiveTutorWebSocket: handles HTTP 426 cleanly and upgrades /api/live-tutor WebSocket idempotently', async () => {
+  const httpReq = createMockReq({ method: 'GET', headers: {} });
+  const httpRes = createMockRes();
+  await liveTutorApiHandler(httpReq, httpRes.res);
+  assert.equal(httpRes.res.statusCode, 426);
+  assert.equal(httpRes.getBodyJson<{ websocketPath: string }>().websocketPath, LIVE_TUTOR_WS_PATH);
+
+  const server = createServer((req, res) => {
+    void liveTutorApiHandler(req as ApiRequest, res as ApiResponse);
+  });
+  const wss1 = attachLiveTutorWebSocket(server);
+  const wss2 = attachLiveTutorWebSocket(server);
+  assert.equal(wss1, wss2);
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+
+  try {
+    const clientWs = new WebSocket(`ws://127.0.0.1:${address.port}${LIVE_TUTOR_WS_PATH}`);
+    await new Promise<void>((resolve, reject) => {
+      clientWs.once('open', () => resolve());
+      clientWs.once('error', reject);
+    });
+
+    // Sending audio before "start"/"ready" must NOT crash or receive a false "ready"
+    clientWs.send(JSON.stringify({ type: 'audio', data: Buffer.from([0, 0, 1, 0]).toString('base64') }));
+    clientWs.send(JSON.stringify({ type: 'stop' }));
+
+    const closedMsg = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      clientWs.once('message', (data) => {
+        try {
+          resolve(JSON.parse(data.toString()) as Record<string, unknown>);
+        } catch (err) {
+          reject(err);
+        }
+      });
+      clientWs.once('error', reject);
+    });
+    assert.equal(closedMsg.type, 'closed');
+
+    clientWs.close();
+  } finally {
+    wss1.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('LivePcmPlayer: syncs server epoch on ready/interrupted without discarding live audio chunks', async () => {
+  assert.equal(parsePcmSampleRate('audio/pcm;rate=24000'), 24_000);
+  assert.equal(parsePcmSampleRate('audio/pcm;rate=16000'), 16_000);
+  assert.equal(parsePcmSampleRate(undefined), 24_000);
+
+  let startedCount = 0;
+  let lastCreatedRate = 0;
+
+  class MockAudioContext {
+    state = 'running';
+    currentTime = 0;
+    sampleRate = 24_000;
+    destination = {};
+    onstatechange: (() => void) | null = null;
+    constructor(opts?: { sampleRate?: number }) {
+      if (opts?.sampleRate) this.sampleRate = opts.sampleRate;
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect() {}, disconnect() {} };
+    }
+    createBuffer(_ch: number, length: number, rate: number) {
+      lastCreatedRate = rate;
+      return {
+        duration: length / rate,
+        copyToChannel() {},
+      };
+    }
+    createBufferSource() {
+      return {
+        buffer: null,
+        onended: null as (() => void) | null,
+        connect() {},
+        disconnect() {},
+        start() {
+          startedCount += 1;
+        },
+        stop() {},
+      };
+    }
+    async resume() {
+      this.state = 'running';
+    }
+    async close() {
+      this.state = 'closed';
+    }
+  }
+
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = { AudioContext: MockAudioContext };
+
+  try {
+    const player = new LivePcmPlayer();
+    player.prepare();
+    const prepareStarts = startedCount; // 1 silent unlock start
+
+    // Local startSession cleanup must NOT push playbackEpoch ahead of server epoch 0 or 1
+    player.stopAll(false);
+    player.stopAll(false);
+    assert.equal(player.getPlaybackEpoch(), 0);
+
+    player.syncEpoch(1);
+    const twoSamples = Buffer.from([0x10, 0x20, 0x30, 0x40]).toString('base64');
+
+    // Stale chunk from epoch 0 is discarded
+    player.enqueuePcm16Base64(twoSamples, 0, 'audio/pcm;rate=24000');
+    assert.equal(startedCount, prepareStarts);
+
+    // Current chunk from epoch 1 plays cleanly
+    player.enqueuePcm16Base64(twoSamples, 1, 'audio/pcm;rate=24000');
+    assert.equal(startedCount, prepareStarts + 1);
+    assert.equal(lastCreatedRate, 24_000);
+
+    // Server interruption advances target epoch to 2
+    player.stopAll(2);
+    assert.equal(player.getPlaybackEpoch(), 2);
+    player.enqueuePcm16Base64(twoSamples, 1, 'audio/pcm;rate=24000');
+    assert.equal(startedCount, prepareStarts + 1);
+
+    player.enqueuePcm16Base64(twoSamples, 2, 'audio/pcm;rate=16000');
+    assert.equal(startedCount, prepareStarts + 2);
+    assert.equal(lastCreatedRate, 16_000);
+
+    await player.dispose();
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  }
+});
+
+

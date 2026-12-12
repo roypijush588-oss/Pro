@@ -27,6 +27,7 @@ const MIN_VIDEO_INTERVAL_MS = 900;
 const MAX_SESSION_DURATION_MS = 20 * 60_000;
 
 const ALLOWED_VOICES = new Set(["Zephyr", "Kore", "Puck", "Charon", "Fenrir"]);
+const attachedHttpServers = new WeakMap<HttpServer, WebSocketServer>();
 
 export interface LiveMemoryContextInput {
   type?: string;
@@ -56,6 +57,7 @@ export type LiveClientInboundMessage =
       type: "start";
       voiceName?: string;
       language?: string;
+      resumptionHandle?: string;
       screenAwarenessEnabled?: boolean;
       visualExplanationsEnabled?: boolean;
       quickDoubt?: LiveQuickDoubtPayload;
@@ -158,10 +160,10 @@ export function buildLiveTutorSystemInstruction(params: {
     `ROLE — PRO LIVE VISION VOICE TUTOR
 You are conducting a real-time spoken voice tutoring session inside the PRO web application.
 SPEAKING STYLE FOR REAL-TIME AUDIO:
-- Speak naturally, warmly, and concisely like a real private teacher — typically 2 to 5 spoken sentences per turn before pausing so the student can interrupt or ask follow-ups.
+- Speak naturally, warmly, and concisely like a real private teacher — typically 2 to 4 crisp spoken sentences per turn before pausing so the student can interrupt or ask follow-ups naturally.
 - NEVER read raw markdown syntax aloud (do not say "asterisk asterisk", "hashtag", or read raw LaTeX backslashes aloud; pronounce formulas naturally, e.g., "F equals m times a" or "x squared plus 5x").
-- Support English, Bengali (বাংলা), and natural mixed Bengali-English educational terminology seamlessly (follow whichever language the learner speaks or prefers).
-- Wait cleanly when interrupted by the learner and adapt immediately to their new question.`,
+- Support English, Bengali (বাংলা), and natural mixed Bengali-English (Banglish) educational terminology seamlessly — always mirror whichever language or mix the student speaks unless they ask to switch.
+- Expect live voice barge-in: if interrupted mid-explanation, stop immediately without repeating yourself and directly answer what the learner just asked.`,
   ];
 
   const cleanLang = cleanBoundedText(params.language, 40);
@@ -246,12 +248,14 @@ export function validateLiveClientMessage(
   switch (type) {
     case "start": {
       const voiceCandidate = cleanBoundedText(obj.voiceName, 24);
+      const resumptionHandle = cleanBoundedText(obj.resumptionHandle, 1_024) || undefined;
       return {
         ok: true,
         data: {
           type: "start",
           voiceName: ALLOWED_VOICES.has(voiceCandidate) ? voiceCandidate : "Zephyr",
           language: cleanBoundedText(obj.language, 40) || undefined,
+          resumptionHandle,
           screenAwarenessEnabled: Boolean(obj.screenAwarenessEnabled),
           visualExplanationsEnabled: obj.visualExplanationsEnabled !== false,
           quickDoubt: sanitizeQuickDoubt(obj.quickDoubt),
@@ -376,6 +380,7 @@ function mapLiveErrorToPublicMessage(err: unknown): string {
 export function buildLiveConnectConfig(params: {
   voiceName?: string;
   language?: string;
+  sessionResumptionHandle?: string;
   screenAwarenessEnabled?: boolean;
   visualExplanationsEnabled?: boolean;
   quickDoubt?: LiveQuickDoubtPayload;
@@ -428,6 +433,9 @@ export function buildLiveConnectConfig(params: {
         },
       },
     },
+    sessionResumption: params.sessionResumptionHandle
+      ? { handle: params.sessionResumptionHandle }
+      : {},
     inputAudioTranscription: {},
     outputAudioTranscription: {},
     systemInstruction,
@@ -436,10 +444,16 @@ export function buildLiveConnectConfig(params: {
 }
 
 export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServer {
+  const existing = attachedHttpServers.get(httpServer);
+  if (existing) {
+    return existing;
+  }
+
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_WS_MESSAGE_BYTES,
   });
+  attachedHttpServers.set(httpServer, wss);
 
   const liveRateLimiter = createRateLimiter();
 
@@ -489,6 +503,9 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
   wss.on("connection", (ws: WebSocket) => {
     let liveSession: Session | null = null;
     let isClosing = false;
+    let isGeminiReady = false;
+    let activeResumptionHandle: string | undefined;
+    let responseEpoch = 0;
     let screenAwarenessEnabled = false;
     let visualExplanationsEnabled = true;
     let lastVideoAt = 0;
@@ -514,6 +531,7 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
     function cleanupSession(): void {
       if (isClosing) return;
       isClosing = true;
+      isGeminiReady = false;
       clearTimeout(sessionTimeoutTimer);
       // Wipe any ephemeral screen snapshot immediately from memory
       latestEphemeralSnapshot = undefined;
@@ -603,6 +621,8 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
     }
 
     async function connectGeminiLive(startMsg: Extract<LiveClientInboundMessage, { type: "start" }>) {
+      isGeminiReady = false;
+      responseEpoch += 1;
       if (liveSession) {
         try {
           liveSession.close();
@@ -618,12 +638,14 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
       latestScreenMeta = startMsg.screenMeta;
       latestMemories = startMsg.memories ?? [];
       latestLanguage = startMsg.language;
+      activeResumptionHandle = startMsg.resumptionHandle;
 
       const ai = getLiveAI();
       const model = getLiveModelName();
       const config = buildLiveConnectConfig({
         voiceName: startMsg.voiceName,
         language: latestLanguage,
+        sessionResumptionHandle: activeResumptionHandle,
         screenAwarenessEnabled,
         visualExplanationsEnabled,
         quickDoubt: latestQuickDoubt,
@@ -644,7 +666,28 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
             if (isClosing) return;
 
             if (message.setupComplete) {
-              safeSendWs(ws, { type: "ready" });
+              isGeminiReady = true;
+              safeSendWs(ws, {
+                type: "ready",
+                resumed: Boolean(activeResumptionHandle),
+                epoch: responseEpoch,
+              });
+            }
+
+            if (message.sessionResumptionUpdate) {
+              const { newHandle, resumable } = message.sessionResumptionUpdate;
+              safeSendWs(ws, {
+                type: "session_resumption",
+                handle: typeof newHandle === "string" && newHandle ? newHandle : undefined,
+                resumable: Boolean(resumable),
+              });
+            }
+
+            if (message.goAway) {
+              safeSendWs(ws, {
+                type: "go_away",
+                timeLeft: message.goAway.timeLeft,
+              });
             }
 
             if (message.toolCall?.functionCalls?.length) {
@@ -655,7 +698,10 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
             if (!content) return;
 
             if (content.interrupted) {
-              safeSendWs(ws, { type: "interrupted" });
+              responseEpoch += 1;
+              safeSendWs(ws, { type: "interrupted", epoch: responseEpoch });
+              // Drop any trailing audio parts attached to the same interrupted message
+              return;
             }
 
             if (content.inputTranscription?.text) {
@@ -682,13 +728,14 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
                     type: "audio",
                     data: part.inlineData.data,
                     mimeType: part.inlineData.mimeType || "audio/pcm;rate=24000",
+                    epoch: responseEpoch,
                   });
                 }
               }
             }
 
             if (content.turnComplete) {
-              safeSendWs(ws, { type: "turn_complete" });
+              safeSendWs(ws, { type: "turn_complete", epoch: responseEpoch });
             }
           },
           onerror: (err: unknown) => {
@@ -700,10 +747,12 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
               safeSendWs(ws, {
                 type: "error",
                 message: mapLiveErrorToPublicMessage(err),
+                resumptionFailed: Boolean(activeResumptionHandle && !isGeminiReady),
               });
             }
           },
           onclose: () => {
+            isGeminiReady = false;
             if (!isClosing) {
               safeSendWs(ws, { type: "closed" });
               cleanupSession();
@@ -740,6 +789,7 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
               safeSendWs(ws, {
                 type: "error",
                 message: mapLiveErrorToPublicMessage(err),
+                resumptionFailed: Boolean(msg.resumptionHandle && !isGeminiReady),
               });
             }
           });
@@ -747,7 +797,7 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
         }
 
         case "audio": {
-          if (liveSession) {
+          if (liveSession && isGeminiReady) {
             liveSession.sendRealtimeInput({
               audio: {
                 data: msg.data,
@@ -759,14 +809,14 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
         }
 
         case "audio_end": {
-          if (liveSession) {
+          if (liveSession && isGeminiReady) {
             liveSession.sendRealtimeInput({ audioStreamEnd: true });
           }
           break;
         }
 
         case "video": {
-          if (!liveSession || !screenAwarenessEnabled) return;
+          if (!liveSession || !isGeminiReady || !screenAwarenessEnabled) return;
           const now = Date.now();
           if (now - lastVideoAt < MIN_VIDEO_INTERVAL_MS) return;
           lastVideoAt = now;
@@ -786,7 +836,7 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
         }
 
         case "text": {
-          if (liveSession) {
+          if (liveSession && isGeminiReady) {
             liveSession.sendRealtimeInput({ text: msg.text });
           }
           break;
@@ -811,7 +861,7 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
           if (msg.memories !== undefined) {
             latestMemories = msg.memories;
           }
-          if (liveSession) {
+          if (liveSession && isGeminiReady) {
             liveSession.sendContextUpdate({
               systemInstruction: buildLiveTutorSystemInstruction({
                 language: latestLanguage,

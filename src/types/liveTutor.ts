@@ -132,6 +132,17 @@ export type LiveConnectionState =
   | 'error'
   | 'closed';
 
+export type TutorLiveActivityState =
+  | 'idle'
+  | 'connecting'
+  | 'reconnecting'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'muted'
+  | 'error'
+  | 'closed';
+
 export interface ScreenSnapshotPayload {
   imageDataUrl: string;
   base64Jpeg: string;
