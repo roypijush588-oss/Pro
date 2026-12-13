@@ -34,7 +34,7 @@ export function ScreenConsentModal({
                 id="screen-consent-title"
                 className="font-display text-base font-bold text-[#172033] dark:text-white"
               >
-                Enable PRO Screen Awareness?
+                Enable Pro Screen Awareness?
               </h3>
               <p className="text-xs text-[#748097] dark:text-slate-400">
                 Strict app-only visual context for Live Tutor
@@ -56,10 +56,10 @@ export function ScreenConsentModal({
             <ShieldCheck className="w-4 h-4 text-[#315FE8] dark:text-[#60A5FA] shrink-0 mt-0.5" />
             <div>
               <p className="font-semibold text-[#172033] dark:text-slate-100">
-                Only visible PRO study content
+                Only visible Pro study content
               </p>
               <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5 leading-relaxed">
-                Gemini only sees the active study workspace inside PRO while your Live session is running. It never accesses other browser tabs, other apps, or your device screen.
+                Gemini only sees the active study workspace inside Pro while your Live session is running. It never accesses other browser tabs, other apps, or your device screen.
               </p>
             </div>
           </div>
@@ -90,7 +90,7 @@ export function ScreenConsentModal({
             onClick={onAccept}
             className="min-h-[44px] px-4 rounded-xl bg-[#192D5A] dark:bg-[#315FE8] text-white text-xs font-semibold hover:opacity-95 transition-opacity"
           >
-            Allow PRO Screen Awareness
+            Allow Pro Screen Awareness
           </button>
         </div>
       </div>

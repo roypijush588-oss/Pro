@@ -246,7 +246,7 @@ export function VisualExplanationCard({
   return (
     <section
       className="my-3 rounded-2xl border border-[#DCE3F0] dark:border-[#24324D] bg-[#F8FAFE] dark:bg-[#0F172A] overflow-hidden shadow-xs"
-      aria-label={`PRO Visual Rectify: ${result.title}`}
+      aria-label={`Pro Visual Rectify: ${result.title}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[#E6ECF7] dark:border-[#24324D] bg-[#EDF2FF]/70 dark:bg-[#131C31]">
         <div className="flex items-center gap-2 min-w-0">
@@ -255,7 +255,7 @@ export function VisualExplanationCard({
           </div>
           <div className="min-w-0">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#315FE8] dark:text-[#60A5FA]">
-              PRO VISUAL RECTIFY
+              Pro Visual Rectify
             </div>
             <h4 className="text-sm font-semibold text-[#172033] dark:text-slate-100 truncate">
               {result.title}

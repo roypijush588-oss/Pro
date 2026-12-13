@@ -22,9 +22,9 @@ function getActivityLabel(
     case 'reconnecting':
       return 'Reconnecting Live...';
     case 'speaking':
-      return 'PRO is speaking';
+      return 'Pro is speaking';
     case 'thinking':
-      return 'PRO is thinking...';
+      return 'Pro is thinking...';
     case 'muted':
       return isMicActive ? 'Mic muted' : 'Mic unavailable';
     case 'error':

@@ -1030,7 +1030,7 @@ export function AppShell({
           <div className="space-y-2.5 p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#748097] dark:text-slate-400">
-                PRO Live Tutor
+                Pro Live Tutor
               </span>
               <button
                 type="button"
@@ -1049,7 +1049,7 @@ export function AppShell({
                 {
                   key: 'quickDoubt',
                   label: 'Quick Doubt',
-                  hint: 'Show Ask PRO action when selecting text',
+                  hint: 'Show Ask Pro action when selecting text',
                 },
                 {
                   key: 'liveVoice',
@@ -1059,7 +1059,7 @@ export function AppShell({
                 {
                   key: 'screenAwareness',
                   label: 'Screen Awareness',
-                  hint: 'Share visible PRO workspace only while live',
+                  hint: 'Share visible Pro workspace only while live',
                 },
                 {
                   key: 'persistentMemory',
@@ -1177,7 +1177,7 @@ export function AppShell({
       <BottomSheet
         isOpen={isMemoryManagerOpen}
         onClose={() => setIsMemoryManagerOpen(false)}
-        title="PRO Learning Memory"
+        title="Pro Learning Memory"
         description="Inspect, approve, edit, export, or clear saved learning facts."
         maxWidthClass="sm:max-w-lg"
       >

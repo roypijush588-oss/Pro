@@ -21,6 +21,7 @@ interface LiveTutorChatProps {
   persistentMemoryEnabled: boolean;
   pendingSuggestions: LearningMemoryItem[];
   isExtractingMemories?: boolean;
+  hasUnextractedMemories?: boolean;
   visualLoadingId?: string | null;
   onVisualizeMessage: (message: LiveTranscriptMessage) => void;
   onExtractMemories: () => void;
@@ -36,6 +37,7 @@ export function LiveTutorChat({
   persistentMemoryEnabled,
   pendingSuggestions,
   isExtractingMemories = false,
+  hasUnextractedMemories = true,
   visualLoadingId,
   onVisualizeMessage,
   onExtractMemories,
@@ -66,10 +68,10 @@ export function LiveTutorChat({
           <Sparkles className="w-5 h-5" />
         </div>
         <h3 className="font-display text-sm sm:text-base font-bold text-[#172033] dark:text-white">
-          PRO Live Vision Tutor
+          Pro Live Vision Tutor
         </h3>
         <p className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-          Start a real-time Gemini Live voice session, tap a quick suggestion above, or type a doubt below. Turn on Screen Awareness if you want PRO to see your current study page.
+          Start a real-time Gemini Live voice session, tap a quick suggestion above, or type a doubt below. Turn on Screen Awareness if you want Pro to see your current study page.
         </p>
       </div>
     );
@@ -107,7 +109,7 @@ export function LiveTutorChat({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA]">
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>PRO Tutor</span>
+                  <span>Pro Tutor</span>
                   {msg.isPartial && (
                     <span className="text-[#64748B] dark:text-slate-400 font-normal">
                       {isTutorSpeaking ? '· speaking...' : '· responding...'}
@@ -167,7 +169,7 @@ export function LiveTutorChat({
         <div className="flex justify-start">
           <div className="rounded-2xl border border-[#E4E9F3] dark:border-[#24324D] bg-white dark:bg-[#131C31] px-4 py-3 flex items-center gap-2 text-xs sm:text-sm text-[#475569] dark:text-slate-300">
             <Loader2 className="w-4 h-4 animate-spin text-[#315FE8] dark:text-[#60A5FA]" />
-            <span>PRO is analyzing your doubt...</span>
+            <span>Pro is analyzing your doubt...</span>
           </div>
         </div>
       )}
@@ -213,6 +215,7 @@ export function LiveTutorChat({
       {/* Quick Extract Memory Action after substantial conversation */}
       {persistentMemoryEnabled &&
         messages.length >= 2 &&
+        hasUnextractedMemories &&
         pendingSuggestions.length === 0 &&
         !isSolvingText && (
           <div className="flex justify-end">

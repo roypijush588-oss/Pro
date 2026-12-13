@@ -49,7 +49,10 @@ export interface LiveTutorContextValue extends ReturnType<typeof useGeminiLive> 
   isMemoryModalOpen: boolean;
   setIsMemoryModalOpen: (open: boolean) => void;
   isExtractingMemories: boolean;
-  extractMemoriesFromTranscript: (subjectHint?: string) => Promise<void>;
+  extractMemoriesFromTranscript: (
+    subjectHint?: string,
+    options?: { manual?: boolean }
+  ) => Promise<void>;
   navigateToStudy: () => void;
 }
 
@@ -66,8 +69,9 @@ export function LiveTutorProvider({
   const setLiveTutorSetting = useStore((s) => s.setLiveTutorSetting);
   const activeQuickDoubt = useStore((s) => s.activeQuickDoubt);
   const liveTranscript = useStore((s) => s.liveTranscript);
-  const pendingMemorySuggestions = useStore((s) => s.pendingMemorySuggestions);
-  const queueMemorySuggestions = useStore((s) => s.queueMemorySuggestions);
+  const lastExtractedTranscriptKey = useStore((s) => s.lastExtractedTranscriptKey);
+  const setLastExtractedTranscriptKey = useStore((s) => s.setLastExtractedTranscriptKey);
+  const addMemories = useStore((s) => s.addMemories);
   const addToast = useStore((s) => s.addToast);
 
   const [selectedVoice, setSelectedVoice] = useState<LiveVoiceName>('Zephyr');
@@ -97,7 +101,7 @@ export function LiveTutorProvider({
     onFrameCaptured: sendVideoFrame,
   });
 
-  // Sync active PRO route/page metadata automatically into live session when navigating across tabs
+  // Sync active Pro route/page metadata automatically into live session when navigating across tabs
   const prevContextSigRef = useRef('');
   useEffect(() => {
     if (!isConnected) {
@@ -160,13 +164,22 @@ export function LiveTutorProvider({
   }, [setLiveTutorSetting]);
 
   const extractMemoriesFromTranscript = useCallback(
-    async (subjectHint?: string) => {
-      if (!liveTutorSettings.persistentMemory || liveTranscript.length < 2 || isExtractingMemories) {
+    async (subjectHint?: string, options?: { manual?: boolean }) => {
+      if (!liveTutorSettings.persistentMemory || isExtractingMemories) {
         return;
       }
+      const finalized = liveTranscript.filter((m) => !m.isPartial && m.text.trim().length > 0);
+      if (finalized.length < 2) {
+        return;
+      }
+      const transcriptKey = `${finalized.length}:${finalized[finalized.length - 1]?.id ?? ''}`;
+      if (!options?.manual && transcriptKey === lastExtractedTranscriptKey) {
+        return;
+      }
+
       setIsExtractingMemories(true);
       try {
-        const summaryText = liveTranscript
+        const summaryText = finalized
           .slice(-14)
           .map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.text}`)
           .join('\n');
@@ -174,14 +187,25 @@ export function LiveTutorProvider({
           conversationSummary: summaryText,
           subjectHint: activeQuickDoubt?.subjectHint || subjectHint,
         });
+        setLastExtractedTranscriptKey(transcriptKey);
+
         if (extracted.length > 0) {
-          queueMemorySuggestions(extracted);
-          addToast({
-            title: `${extracted.length} learning memory suggestion${extracted.length > 1 ? 's' : ''} ready`,
-            description: 'Review and approve inside AI Study or Memories.',
-            tone: 'info',
+          const addedCount = addMemories(extracted, {
+            respectDismissed: !options?.manual,
           });
-        } else {
+          if (addedCount > 0) {
+            addToast({
+              title: `Saved ${addedCount} learning memor${addedCount > 1 ? 'ies' : 'y'}`,
+              description: 'Pro will use this automatically in future sessions.',
+              tone: 'success',
+            });
+          } else if (options?.manual) {
+            addToast({
+              title: 'Learning memory is already up to date',
+              tone: 'info',
+            });
+          }
+        } else if (options?.manual) {
           addToast({
             title: 'No new durable memories found',
             description: 'Your saved learning memory is already up to date.',
@@ -189,21 +213,25 @@ export function LiveTutorProvider({
           });
         }
       } catch {
-        addToast({
-          title: 'Could not extract memories right now',
-          tone: 'warning',
-        });
+        if (options?.manual) {
+          addToast({
+            title: 'Could not extract memories right now',
+            tone: 'warning',
+          });
+        }
       } finally {
         setIsExtractingMemories(false);
       }
     },
     [
       activeQuickDoubt?.subjectHint,
+      addMemories,
       addToast,
       isExtractingMemories,
+      lastExtractedTranscriptKey,
       liveTranscript,
       liveTutorSettings.persistentMemory,
-      queueMemorySuggestions,
+      setLastExtractedTranscriptKey,
     ]
   );
 
@@ -257,11 +285,7 @@ export function LiveTutorProvider({
 
   const endLive = useCallback(async () => {
     await endSession();
-    if (
-      liveTutorSettings.persistentMemory &&
-      liveTranscript.length >= 3 &&
-      pendingMemorySuggestions.length === 0
-    ) {
+    if (liveTutorSettings.persistentMemory && liveTranscript.length >= 3) {
       void extractMemoriesFromTranscript();
     }
   }, [
@@ -269,7 +293,6 @@ export function LiveTutorProvider({
     extractMemoriesFromTranscript,
     liveTranscript.length,
     liveTutorSettings.persistentMemory,
-    pendingMemorySuggestions.length,
   ]);
 
   const value: LiveTutorContextValue = useMemo(
@@ -318,7 +341,7 @@ export function LiveTutorProvider({
       <BottomSheet
         isOpen={isMemoryModalOpen}
         onClose={() => setIsMemoryModalOpen(false)}
-        title="PRO Learning Memory"
+        title="Pro Learning Memory"
         description="Inspect, approve, edit, export, or clear saved learning facts."
         maxWidthClass="sm:max-w-lg"
       >

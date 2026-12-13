@@ -36,6 +36,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     ok: false,
     code: 426,
     websocketPath: LIVE_TUTOR_WS_PATH,
-    error: "WebSocket upgrade is required for PRO Gemini Live Tutor (/api/live-tutor).",
+    error: "WebSocket upgrade is required for Pro Gemini Live Tutor (/api/live-tutor).",
   });
 }

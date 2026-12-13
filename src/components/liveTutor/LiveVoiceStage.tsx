@@ -405,8 +405,8 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
           aria-pressed={liveTutorSettings.screenAwareness}
           aria-label={
             liveTutorSettings.screenAwareness
-              ? 'Stop sharing visible PRO screen'
-              : 'Share visible PRO screen'
+              ? 'Stop sharing visible Pro screen'
+              : 'Share visible Pro screen'
           }
           className={`w-14 h-14 rounded-full inline-flex items-center justify-center transition-all active:scale-95 ${
             liveTutorSettings.screenAwareness
@@ -561,7 +561,7 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
                   }
                 }}
                 disabled={!isConnected}
-                placeholder={isConnected ? 'Type to ask PRO Live...' : 'Connecting Live session...'}
+                placeholder={isConnected ? 'Type to ask Pro Live...' : 'Connecting Live session...'}
                 aria-label="Send message to Live Tutor"
                 className="flex-1 min-w-0 bg-transparent text-sm text-[#172033] dark:text-white placeholder:text-[#8E99AD] outline-none"
               />

@@ -1,11 +1,11 @@
-# PRO — AI Study Companion
+# Pro — AI Study Companion
 
-PRO is a Vite + React study web application with serverless/Express API routes for AI summarization, structured question generation, flashcards, quizzes, homework solving, and PDF export.
+Pro is a Vite + React study web application with serverless/Express API routes for AI summarization, structured question generation, flashcards, quizzes, homework solving, and PDF export.
 
 ## Security Architecture
 
 - **Server-side AI proxy & Live WebSocket bridge**: All Gemini API calls run exclusively on the server (`/api/gemini/[endpoint]`) and real-time voice/vision sessions bridge through `/api/live-tutor`. `GEMINI_API_KEY` is never exposed to browser bundles or client environment variables (`VITE_` / `import.meta.env`).
-- **PRO Screen Awareness privacy**: Screen context is strictly opt-in, captures only the visible `#root` / `#main-content` DOM inside PRO (never OS/other tabs), excludes `[data-private]` / `[data-no-capture]` / password fields / nav chrome, deduplicates frames, and holds zero permanent screenshot storage.
+- **Pro Screen Awareness privacy**: Screen context is strictly opt-in, captures only the visible `#root` / `#main-content` DOM inside Pro (never OS/other tabs), excludes `[data-private]` / `[data-no-capture]` / password fields / nav chrome, deduplicates frames, and holds zero permanent screenshot storage.
 - **Distributed per-IP rate limiting**: All `/api/gemini/*`, `/api/live-tutor`, and `/api/generate-pdf` routes enforce sliding-window per-IP burst and hourly limits backed by Upstash Redis (`@upstash/ratelimit`). In production/Vercel, requests fail closed (`503`) if Upstash Redis is missing or unreachable—never falling back to unrestricted access.
 - **Request-size & input validation**: JSON payloads are bounded per endpoint (256 KB for text-only routes, 4 MB for image routes, 512 KB per WebSocket frame / PDF request, 400 KB max HTML), prototype-pollution keys are stripped, image MIME types are strictly allowlisted, and user-supplied URLs block private/loopback/metadata networks (IPv4 & IPv6).
 - **Hardened PDF rendering**: `/api/generate-pdf` strips active HTML tags/handlers, disables JavaScript execution in headless Chromium (`page.setJavaScriptEnabled(false)`), and blocks unnecessary external network requests.

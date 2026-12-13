@@ -57,7 +57,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs">
             <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#131C31] p-6 shadow-xl border border-gray-100 dark:border-[#24324D]">
               <div className="flex items-center justify-between mb-3">
-                <h3 className="text-lg font-bold text-gray-900 dark:text-slate-100">Install PRO</h3>
+                <h3 className="text-lg font-bold text-gray-900 dark:text-slate-100">Install Pro</h3>
                 <button
                   onClick={() => setShowIOSGuide(false)}
                   className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-white rounded-lg"

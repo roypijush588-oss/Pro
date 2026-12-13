@@ -7,6 +7,14 @@ import type {
 const MAX_MEMORIES = 80;
 const MAX_FACT_LENGTH = 260;
 
+export function normalizeMemoryFactKey(fact: string): string {
+  return String(fact ?? '')
+    .toLowerCase()
+    .replace(/[\s]+/g, ' ')
+    .replace(/[.,!?;:'"`~()[\]{}]+/g, '')
+    .trim();
+}
+
 export function inferMemoryCategory(type: LearningMemoryType): LearningMemoryCategory {
   if (type === 'preference') return 'learning_preference';
   if (type === 'progress' || type === 'strength') return 'learning_progress';
@@ -163,12 +171,12 @@ export function mergeUniqueMemories(
 ): LearningMemoryItem[] {
   const map = new Map<string, LearningMemoryItem>();
   for (const item of existing) {
-    const key = `${item.subject.toLowerCase()}::${item.fact.toLowerCase()}`;
+    const key = `${item.subject.toLowerCase()}::${normalizeMemoryFactKey(item.fact)}`;
     map.set(key, item);
   }
   for (const item of incoming) {
     if (!item.fact.trim()) continue;
-    const key = `${item.subject.toLowerCase()}::${item.fact.toLowerCase()}`;
+    const key = `${item.subject.toLowerCase()}::${normalizeMemoryFactKey(item.fact)}`;
     const prev = map.get(key);
     if (prev) {
       map.set(key, {
@@ -189,7 +197,7 @@ export function exportMemoriesAsJson(memories: LearningMemoryItem[]): string {
   return JSON.stringify(
     {
       exportedAt: new Date().toISOString(),
-      app: 'PRO Study Companion',
+      app: 'Pro Study Companion',
       count: memories.length,
       memories,
     },

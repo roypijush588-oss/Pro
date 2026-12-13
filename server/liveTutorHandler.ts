@@ -157,8 +157,8 @@ export function buildLiveTutorSystemInstruction(params: {
   const parts: string[] = [
     PRO_GLOBAL_INSTRUCTION,
     PROMPT_INJECTION_DEFENSE_NOTE,
-    `ROLE — PRO LIVE VISION VOICE TUTOR
-You are conducting a real-time spoken voice tutoring session inside the PRO web application.
+    `ROLE — Pro LIVE VISION VOICE TUTOR
+You are conducting a real-time spoken voice tutoring session inside the Pro web application.
 SPEAKING STYLE FOR REAL-TIME AUDIO:
 - Speak naturally, warmly, and concisely like a real private teacher — typically 2 to 4 crisp spoken sentences per turn before pausing so the student can interrupt or ask follow-ups naturally.
 - NEVER read raw markdown syntax aloud (do not say "asterisk asterisk", "hashtag", or read raw LaTeX backslashes aloud; pronounce formulas naturally, e.g., "F equals m times a" or "x squared plus 5x").
@@ -173,23 +173,23 @@ SPEAKING STYLE FOR REAL-TIME AUDIO:
 
   parts.push(
     params.screenAwarenessEnabled
-      ? `PRO SCREEN AWARENESS (ACTIVE — PRO VIEWPORT ONLY):
-You receive periodic compressed visual frames and text summaries ONLY of the learner's active PRO study screen. Reference what is currently visible on the PRO page naturally when helpful, and describe anything blurry/cropped honestly instead of guessing.`
-      : `PRO SCREEN AWARENESS (OFF):
+      ? `Pro SCREEN AWARENESS (ACTIVE — Pro VIEWPORT ONLY):
+You receive periodic compressed visual frames and text summaries ONLY of the learner's active Pro study screen. Reference what is currently visible on the Pro page naturally when helpful, and describe anything blurry/cropped honestly instead of guessing.`
+      : `Pro SCREEN AWARENESS (OFF):
 Do NOT pretend to see the learner's screen unless they share a snippet or turn Screen Awareness ON.`
   );
 
   if (params.visualExplanationsEnabled) {
     parts.push(
       `VISUAL RECTIFY TOOL:
-When the student asks for a visual correction, diagram, annotated highlight of a formula/step on their screen, or step-by-step mathematical rectification, call the tool "request_visual_rectify" with a concise prompt so PRO can display an interactive visual card alongside your voice explanation.`
+When the student asks for a visual correction, diagram, annotated highlight of a formula/step on their screen, or step-by-step mathematical rectification, call the tool "request_visual_rectify" with a concise prompt so Pro can display an interactive visual card alongside your voice explanation.`
     );
   }
 
   if (params.quickDoubt?.selectedText) {
     parts.push(
-      `ACTIVE QUICK DOUBT SELECTION FROM PRO:
-- Page: ${params.quickDoubt.pageTitle || "PRO Study Workspace"} (${params.quickDoubt.pageRoute || "/"})
+      `ACTIVE QUICK DOUBT SELECTION FROM Pro:
+- Page: ${params.quickDoubt.pageTitle || "Pro Study Workspace"} (${params.quickDoubt.pageRoute || "/"})
 - Section: ${params.quickDoubt.sectionTitle || "Study Content"}
 - Selected Text: "${params.quickDoubt.selectedText}"${
         params.quickDoubt.nearbyContext
@@ -202,8 +202,8 @@ Address this highlighted concept directly when the learner asks about it.`
 
   if (params.screenMeta?.visibleHeading || params.screenMeta?.visibleTextSummary) {
     parts.push(
-      `VISIBLE PRO PAGE CONTEXT:
-- Page: ${params.screenMeta.pageTitle || "PRO"} (${params.screenMeta.pageRoute || "/"})
+      `VISIBLE Pro PAGE CONTEXT:
+- Page: ${params.screenMeta.pageTitle || "Pro"} (${params.screenMeta.pageRoute || "/"})
 - Heading: ${params.screenMeta.visibleHeading || "None"}${
         params.screenMeta.visibleTextSummary
           ? `\n- Visible Excerpt: ${params.screenMeta.visibleTextSummary}`
@@ -403,7 +403,7 @@ export function buildLiveConnectConfig(params: {
             {
               name: "request_visual_rectify",
               description:
-                "Generate a visual correction card, annotated screen highlight, step-by-step math rectification, comparison, or Mermaid diagram for the learner inside PRO.",
+                "Generate a visual correction card, annotated screen highlight, step-by-step math rectification, comparison, or Mermaid diagram for the learner inside Pro.",
               parameters: {
                 type: Type.OBJECT,
                 properties: {

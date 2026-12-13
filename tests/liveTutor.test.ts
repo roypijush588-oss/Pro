@@ -283,7 +283,7 @@ test('liveTutorHandler: validates inbound WS payloads and builds contextual syst
       quickDoubt: validStart.data.quickDoubt,
       memories: validStart.data.memories,
     });
-    assert.match(prompt, /PRO SCREEN AWARENESS \(ACTIVE — PRO VIEWPORT ONLY\)/);
+    assert.match(prompt, /Pro SCREEN AWARENESS \(ACTIVE — Pro VIEWPORT ONLY\)/);
     assert.match(prompt, /Newton's First Law/);
     assert.match(prompt, /Prefers simple everyday analogies/);
   }

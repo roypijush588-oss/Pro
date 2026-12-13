@@ -58,7 +58,9 @@ export function LiveTutorView({
   const clearLiveTranscript = useStore((s) => s.clearLiveTranscript);
   const memories = useStore((s) => s.memories);
   const pendingMemorySuggestions = useStore((s) => s.pendingMemorySuggestions);
-  const queueMemorySuggestions = useStore((s) => s.queueMemorySuggestions);
+  const lastExtractedTranscriptKey = useStore((s) => s.lastExtractedTranscriptKey);
+  const setLastExtractedTranscriptKey = useStore((s) => s.setLastExtractedTranscriptKey);
+  const addMemories = useStore((s) => s.addMemories);
   const approveMemorySuggestion = useStore((s) => s.approveMemorySuggestion);
   const dismissMemorySuggestion = useStore((s) => s.dismissMemorySuggestion);
   const touchMemoriesUsed = useStore((s) => s.touchMemoriesUsed);
@@ -173,59 +175,82 @@ export function LiveTutorView({
     });
   };
 
-  const handleExtractMemories = useCallback(async () => {
-    if (!liveTutorSettings.persistentMemory || liveTranscript.length < 2 || isExtractingMemories) {
-      return;
-    }
-    setIsExtractingMemories(true);
-    try {
-      const summaryText = liveTranscript
-        .slice(-14)
-        .map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.text}`)
-        .join('\n');
-      const extracted = await extractLearningMemories({
-        conversationSummary: summaryText,
-        subjectHint: activeQuickDoubt?.subjectHint || currentPageTitle,
-      });
-      if (extracted.length > 0) {
-        queueMemorySuggestions(extracted);
-        addToast({
-          title: `${extracted.length} learning memory suggestion${extracted.length > 1 ? 's' : ''} ready`,
-          description: 'Review and approve under the conversation or Memories tab.',
-          tone: 'info',
-        });
-      } else {
-        addToast({
-          title: 'No new durable memories found',
-          description: 'Your saved learning memory is already up to date.',
-          tone: 'info',
-        });
+  const handleExtractMemories = useCallback(
+    async (options?: { manual?: boolean }) => {
+      if (!liveTutorSettings.persistentMemory || isExtractingMemories) {
+        return;
       }
-    } catch {
-      addToast({
-        title: 'Could not extract memories right now',
-        tone: 'warning',
-      });
-    } finally {
-      setIsExtractingMemories(false);
-    }
-  }, [
-    activeQuickDoubt?.subjectHint,
-    addToast,
-    currentPageTitle,
-    isExtractingMemories,
-    liveTranscript,
-    liveTutorSettings.persistentMemory,
-    queueMemorySuggestions,
-  ]);
+      const finalized = liveTranscript.filter((m) => !m.isPartial && m.text.trim().length > 0);
+      if (finalized.length < 2) {
+        return;
+      }
+      const transcriptKey = `${finalized.length}:${finalized[finalized.length - 1]?.id ?? ''}`;
+      if (!options?.manual && transcriptKey === lastExtractedTranscriptKey) {
+        return;
+      }
+
+      setIsExtractingMemories(true);
+      try {
+        const summaryText = finalized
+          .slice(-14)
+          .map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.text}`)
+          .join('\n');
+        const extracted = await extractLearningMemories({
+          conversationSummary: summaryText,
+          subjectHint: activeQuickDoubt?.subjectHint || currentPageTitle,
+        });
+        setLastExtractedTranscriptKey(transcriptKey);
+
+        if (extracted.length > 0) {
+          const addedCount = addMemories(extracted, {
+            respectDismissed: !options?.manual,
+          });
+          if (addedCount > 0) {
+            addToast({
+              title: `Saved ${addedCount} learning memor${addedCount > 1 ? 'ies' : 'y'}`,
+              description: 'Pro will use this automatically in future sessions.',
+              tone: 'success',
+            });
+          } else if (options?.manual) {
+            addToast({
+              title: 'Learning memory is already up to date',
+              tone: 'info',
+            });
+          }
+        } else if (options?.manual) {
+          addToast({
+            title: 'No new durable memories found',
+            description: 'Your saved learning memory is already up to date.',
+            tone: 'info',
+          });
+        }
+      } catch {
+        if (options?.manual) {
+          addToast({
+            title: 'Could not extract memories right now',
+            tone: 'warning',
+          });
+        }
+      } finally {
+        setIsExtractingMemories(false);
+      }
+    },
+    [
+      activeQuickDoubt?.subjectHint,
+      addMemories,
+      addToast,
+      currentPageTitle,
+      isExtractingMemories,
+      lastExtractedTranscriptKey,
+      liveTranscript,
+      liveTutorSettings.persistentMemory,
+      setLastExtractedTranscriptKey,
+    ]
+  );
 
   const handleEndLive = async () => {
     await endSession();
-    if (
-      liveTutorSettings.persistentMemory &&
-      liveTranscript.length >= 3 &&
-      pendingMemorySuggestions.length === 0
-    ) {
+    if (liveTutorSettings.persistentMemory && liveTranscript.length >= 3) {
       void handleExtractMemories();
     }
   };
@@ -313,7 +338,7 @@ export function LiveTutorView({
       recordStudyActivity(1);
     } catch (err) {
       addToast({
-        title: 'PRO Tutor could not respond',
+        title: 'Pro Tutor could not respond',
         description: formatGeminiErrorMessage(err, 'Please try again in a moment.'),
         tone: 'danger',
       });
@@ -403,7 +428,7 @@ export function LiveTutorView({
           </div>
           <div className="min-w-0">
             <h2 className="font-display text-sm sm:text-base font-bold text-[#172033] dark:text-white truncate">
-              PRO Live Vision Tutor
+              Pro Live Vision Tutor
             </h2>
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#64748B] dark:text-slate-400">
               <span
@@ -548,9 +573,15 @@ export function LiveTutorView({
               persistentMemoryEnabled={liveTutorSettings.persistentMemory}
               pendingSuggestions={pendingMemorySuggestions}
               isExtractingMemories={isExtractingMemories}
+              hasUnextractedMemories={(() => {
+                const finalized = liveTranscript.filter((m) => !m.isPartial && m.text.trim().length > 0);
+                if (finalized.length < 2) return false;
+                const key = `${finalized.length}:${finalized[finalized.length - 1]?.id ?? ''}`;
+                return key !== lastExtractedTranscriptKey;
+              })()}
               visualLoadingId={visualLoadingId}
               onVisualizeMessage={(m) => void handleVisualizeMessage(m)}
-              onExtractMemories={() => void handleExtractMemories()}
+              onExtractMemories={() => void handleExtractMemories({ manual: true })}
               onApproveMemory={approveMemorySuggestion}
               onDismissMemory={dismissMemorySuggestion}
             />

@@ -28,7 +28,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: unknown, errorInfo: React.ErrorInfo) {
-    console.error('PRO UI ErrorBoundary caught error:', error, errorInfo);
+    console.error('Pro UI ErrorBoundary caught error:', error, errorInfo);
   }
 
   private handleRetry = () => {
@@ -64,7 +64,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               Something went wrong
             </h1>
             <p className="text-sm text-[#64748B] dark:text-slate-400 leading-relaxed">
-              PRO hit an unexpected display error. Your saved notes, flashcards, and quizzes are safe in local storage.
+              Pro hit an unexpected display error. Your saved notes, flashcards, and quizzes are safe in local storage.
             </p>
             {this.state.errorMessage && (
               <p className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-xl px-3 py-2 break-words">

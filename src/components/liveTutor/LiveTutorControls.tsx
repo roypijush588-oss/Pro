@@ -96,10 +96,10 @@ export function LiveTutorControls({
             />
             <span className="text-xs font-semibold text-[#192D5A] dark:text-blue-100 truncate">
               {isScreenPaused
-                ? 'PRO Screen Sharing Paused'
+                ? 'Pro Screen Sharing Paused'
                 : isActivelySharing
-                  ? 'Sharing Visible PRO Screen'
-                  : 'Preparing PRO Screen Context...'}
+                  ? 'Sharing Visible Pro Screen'
+                  : 'Preparing Pro Screen Context...'}
             </span>
           </div>
 
@@ -263,7 +263,7 @@ export function LiveTutorControls({
 
       {micPermissionDenied && (
         <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-1.5">
-          Microphone access is blocked or unavailable. You can still type questions below and hear/read PRO&apos;s response.
+          Microphone access is blocked or unavailable. You can still type questions below and hear/read Pro&apos;s response.
         </p>
       )}
 
@@ -276,14 +276,14 @@ export function LiveTutorControls({
           placeholder={
             isLiveConnected
               ? 'Type a follow-up or formula to send into Live Voice...'
-              : 'Ask PRO a doubt in English or Bengali (বাংলা)...'
+              : 'Ask Pro a doubt in English or Bengali (বাংলা)...'
           }
           className="flex-1 min-h-[44px] rounded-xl border border-[#DCE3F0] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#131C31] px-3.5 text-xs sm:text-sm text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] outline-none focus:border-[#315FE8]"
         />
         <button
           type="submit"
           disabled={!draft.trim() || isSolvingText}
-          aria-label="Send question to PRO"
+          aria-label="Send question to Pro"
           className="min-h-[44px] min-w-[44px] px-4 rounded-xl bg-[#315FE8] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-45"
         >
           {isSolvingText ? (

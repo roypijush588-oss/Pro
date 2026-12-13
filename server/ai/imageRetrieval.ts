@@ -21,7 +21,7 @@ const MAX_IMAGE_CACHE_ENTRIES = 100;
 const DEFAULT_IMAGE_TIMEOUT_MS = 4_200;
 const HEAD_VERIFY_TIMEOUT_MS = 1_800;
 const WIKIMEDIA_USER_AGENT =
-  "PROStudyTutor/1.0 (https://aistudio.google.com; educational-diagram-retrieval)";
+  "ProStudyTutor/1.0 (https://aistudio.google.com; educational-diagram-retrieval)";
 
 const imageSearchCache = new Map<string, ImageCacheEntry>();
 

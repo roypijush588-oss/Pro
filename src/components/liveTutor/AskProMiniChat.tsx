@@ -288,7 +288,7 @@ export function AskProMiniChat({
       if (!trimmed || isSolving) return;
 
       if (!isOnline) {
-        setErrorMsg("You're offline. Connect to the internet to ask PRO.");
+        setErrorMsg("You're offline. Connect to the internet to ask Pro.");
         return;
       }
 
@@ -362,7 +362,7 @@ export function AskProMiniChat({
         });
         recordStudyActivity(1);
       } catch (err: unknown) {
-        setErrorMsg(formatGeminiErrorMessage(err, 'PRO could not respond right now.'));
+        setErrorMsg(formatGeminiErrorMessage(err, 'Pro could not respond right now.'));
       } finally {
         setIsSolving(false);
       }
@@ -556,7 +556,7 @@ export function AskProMiniChat({
             data-no-selection="true"
             role="dialog"
             aria-modal="true"
-            aria-label="Ask PRO mini chat"
+            aria-label="Ask Pro mini chat"
             className="fixed inset-0 z-50 flex items-center justify-center p-4 print:hidden"
           >
             {/* Dimmed backdrop: tapping outside cancels popup into floating dot */}
@@ -586,7 +586,7 @@ export function AskProMiniChat({
                   </div>
                   <div className="min-w-0">
                     <h2 className="font-display text-sm font-bold text-[#172033] dark:text-white truncate">
-                      Ask PRO
+                      Ask Pro
                     </h2>
                     <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
                       {activeQuickDoubt?.sectionTitle || activeQuickDoubt?.pageTitle || currentPageTitle}
@@ -885,7 +885,7 @@ export function AskProMiniChat({
                   onPointerUp={(e) => finishDotPointer(e, false)}
                   onPointerCancel={(e) => finishDotPointer(e, true)}
                   style={{ touchAction: 'none' }}
-                  aria-label="Reopen Ask PRO mini chat (drag to move)"
+                  aria-label="Reopen Ask Pro mini chat (drag to move)"
                   title="Tap to reopen · Drag to move"
                   className="w-12 h-12 rounded-full bg-gradient-to-br from-[#315FE8] to-[#38BDF8] text-white border border-white/25 shadow-[0_10px_26px_rgba(37,99,235,0.42)] hover:shadow-[0_12px_30px_rgba(37,99,235,0.52)] active:scale-95 inline-flex items-center justify-center cursor-grab active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]"
                 >
@@ -901,7 +901,7 @@ export function AskProMiniChat({
                       e.stopPropagation();
                       dismissAskProMiniChat();
                     }}
-                    aria-label="Dismiss Ask PRO message dot"
+                    aria-label="Dismiss Ask Pro message dot"
                     title="Dismiss"
                     className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#192D5A] dark:bg-slate-800 hover:bg-rose-600 text-white border border-white/90 shadow-sm inline-flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                   >

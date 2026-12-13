@@ -117,10 +117,10 @@ export function MemoryPanel() {
           </div>
           <div className="min-w-0">
             <h3 className="font-display text-sm font-bold text-[#172033] dark:text-white">
-              PRO Persistent Memory
+              Pro Persistent Memory
             </h3>
             <p className="text-xs text-[#64748B] dark:text-slate-400">
-              Only relevant approved facts ({memories.length} saved) guide future Live Tutor answers.
+              Pro automatically saves helpful study facts ({memories.length} saved) to personalize future Tutor answers.
             </p>
           </div>
         </div>
@@ -327,7 +327,7 @@ export function MemoryPanel() {
             No saved memories in this view yet.
           </p>
           <p className="text-xs text-[#748097] dark:text-slate-400 mt-1">
-            After a Live Tutor conversation, PRO can suggest key preferences or topics for your approval, or you can add preferences anytime.
+            Pro automatically saves key preferences, strengths, and focus areas after Live Tutor conversations, or you can add preferences anytime.
           </p>
         </div>
       ) : (

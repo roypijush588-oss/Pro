@@ -351,7 +351,7 @@ export function useGeminiLive() {
       internalOpts?: { isReconnect?: boolean }
     ) => {
       if (!liveTutorSettings.liveVoice) {
-        setErrorMessage('Live Voice is turned off in PRO Live Tutor Settings.');
+        setErrorMessage('Live Voice is turned off in Pro Live Tutor Settings.');
         setConnectionState('error');
         return;
       }

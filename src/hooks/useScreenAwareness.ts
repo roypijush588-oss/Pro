@@ -53,7 +53,7 @@ export function useScreenAwareness({
         }
         return snapshot;
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Could not capture PRO study view.';
+        const msg = err instanceof Error ? err.message : 'Could not capture Pro study view.';
         setCaptureError(msg);
         return null;
       } finally {

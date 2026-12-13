@@ -661,7 +661,7 @@ ${rawText.slice(0, 14_000)}`;
     const repairResponse = await generateContentWithFallback({
       contents: repairPrompt,
       config: {
-        systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\nYou are repairing malformed or inconsistent JSON output for PRO. Preserve verified facts and fix schema/answer-key errors.${repairLangNote}`,
+        systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\nYou are repairing malformed or inconsistent JSON output for Pro. Preserve verified facts and fix schema/answer-key errors.${repairLangNote}`,
         responseMimeType: "application/json",
         ...(params.config?.responseSchema ? { responseSchema: params.config.responseSchema } : {}),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -2047,7 +2047,7 @@ const STUDY_CHAT_SYSTEM_INSTRUCTION = `${PRO_GLOBAL_INSTRUCTION}
 
 ${PROMPT_INJECTION_DEFENSE_NOTE}
 
-FEATURE CONTRACT — PRO STUDY TUTOR & ROADMAP PROTOCOL
+FEATURE CONTRACT — Pro STUDY TUTOR & ROADMAP PROTOCOL
 Core teaching style:
 - Be clear, calm, respectful, and natural — avoid generic praise ("Great question!") or robotic filler.
 - Distinguish carefully between:
@@ -2706,8 +2706,8 @@ const VISUAL_RECTIFY_SYSTEM_INSTRUCTION = `${PRO_GLOBAL_INSTRUCTION}
 
 ${PROMPT_INJECTION_DEFENSE_NOTE}
 
-FEATURE CONTRACT — PRO VISUAL RECTIFY SYSTEM
-You generate structured visual learning overlays, step-by-step math rectifications, comparisons, and Mermaid concept diagrams rendered safely inside PRO.
+FEATURE CONTRACT — Pro VISUAL RECTIFY SYSTEM
+You generate structured visual learning overlays, step-by-step math rectifications, comparisons, and Mermaid concept diagrams rendered safely inside Pro.
 Return ONLY valid JSON matching:
 {
   "title": string (short clear title),
@@ -2754,7 +2754,7 @@ export async function generateVisualRectify(
 
   const modeHint = input.mode ? `\nPreferred visual focus: ${input.mode}.` : "";
 
-  const textPrompt = `<study_context>\n${combinedSource}\n</study_context>${modeHint}${langNote}\n\nGenerate a clear PRO Visual Rectify JSON payload tailored to this doubt or screen content.`;
+  const textPrompt = `<study_context>\n${combinedSource}\n</study_context>${modeHint}${langNote}\n\nGenerate a clear Pro Visual Rectify JSON payload tailored to this doubt or screen content.`;
 
   let contents: GenerateContentParameters["contents"] = textPrompt;
   if (input.imageUrl) {
@@ -2850,8 +2850,8 @@ export async function solveQuickDoubt(
 
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
-FEATURE CONTRACT — PRO QUICK DOUBT TUTOR
-- The learner highlighted a specific snippet inside PRO and tapped "Ask PRO".
+FEATURE CONTRACT — Pro QUICK DOUBT TUTOR
+- The learner highlighted a specific snippet inside Pro and tapped "Ask Pro".
 - Action goal: ${actionInstruction}
 - Understand the bigger topic/law/formula immediately from the selected text and nearby context (for instance, Newton's Laws, quadratic equations, photosynthesis, etc.) so the learner never has to re-explain what page they are reading.
 - Support Bengali, English, or mixed Bengali-English educational terminology smoothly (keep technical terms clear).

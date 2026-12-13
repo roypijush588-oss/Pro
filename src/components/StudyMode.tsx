@@ -465,6 +465,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const clearLiveTranscript = useStore((state) => state.clearLiveTranscript);
   const memories = useStore((state) => state.memories);
   const pendingMemorySuggestions = useStore((state) => state.pendingMemorySuggestions);
+  const lastExtractedTranscriptKey = useStore((state) => state.lastExtractedTranscriptKey);
   const approveMemorySuggestion = useStore((state) => state.approveMemorySuggestion);
   const dismissMemorySuggestion = useStore((state) => state.dismissMemorySuggestion);
   const isOnline = useOnlineStatus();
@@ -1141,7 +1142,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   };
 
   const handleExtractMemories = useCallback(async () => {
-    await extractMemoriesFromTranscript(subject);
+    await extractMemoriesFromTranscript(subject, { manual: true });
   }, [extractMemoriesFromTranscript, subject]);
 
   const handleVisualizeChatMessage = async (msg: StudyChatMessage) => {
@@ -1894,7 +1895,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                         <div className="flex-1 min-w-0 rounded-[6px_20px_20px_20px] bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA]">
-                              <span>PRO Live Tutor</span>
+                              <span>Pro Live Tutor</span>
                               {lmsg.isPartial && (
                                 <span className="text-[#64748B] dark:text-slate-400 font-normal">
                                   {isTutorSpeaking ? '· speaking...' : '· responding...'}
@@ -1992,8 +1993,13 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                 )}
 
                 {liveTutorSettings.persistentMemory &&
-                  liveTranscript.length >= 2 &&
-                  pendingMemorySuggestions.length === 0 && (
+                  pendingMemorySuggestions.length === 0 &&
+                  (() => {
+                    const finalized = liveTranscript.filter((m) => !m.isPartial && m.text.trim().length > 0);
+                    if (finalized.length < 2) return false;
+                    const key = `${finalized.length}:${finalized[finalized.length - 1]?.id ?? ''}`;
+                    return key !== lastExtractedTranscriptKey;
+                  })() && (
                     <div className="flex justify-end">
                       <button
                         type="button"
@@ -2082,7 +2088,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
 
               {micPermissionDenied && (
                 <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
-                  Microphone access is blocked or unavailable. You can still type questions below and hear/read PRO&apos;s response.
+                  Microphone access is blocked or unavailable. You can still type questions below and hear/read Pro&apos;s response.
                 </div>
               )}
             </div>
@@ -2176,7 +2182,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                       </span>
                     </div>
                     <span className="block text-[10px] text-[#748097] dark:text-slate-400">
-                      Share visible PRO page while live
+                      Share visible Pro page while live
                     </span>
                   </div>
                 </button>
@@ -2361,7 +2367,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
               aria-label="Attach pictures or files"
             />
 
-            {/* Unified Capsule Composer Bar (+ | Ask PRO anything... | Mic | Live Voice / Send) */}
+            {/* Unified Capsule Composer Bar (+ | Ask Pro anything... | Mic | Live Voice / Send) */}
             {isRecording ? (
               <div className="flex items-center justify-between gap-3 rounded-full border border-red-200 dark:border-rose-500/40 bg-red-50/70 dark:bg-rose-500/10 px-4 py-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-red-600 dark:text-rose-400">
@@ -2422,9 +2428,9 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                       ? 'Transcribing voice...'
                       : isLiveConnected
                         ? 'Type to send to Live Voice...'
-                        : activeToolOption?.placeholder ?? 'Ask PRO anything...'
+                        : activeToolOption?.placeholder ?? 'Ask Pro anything...'
                   }
-                  aria-label="Ask PRO anything"
+                  aria-label="Ask Pro anything"
                   className="flex-1 min-w-0 min-h-[36px] max-h-28 py-1.5 px-1 text-[13px] sm:text-sm text-[#172033] dark:text-slate-100 placeholder:text-[#8E99AD] dark:placeholder:text-slate-500 bg-transparent outline-none resize-none leading-6"
                 />
 

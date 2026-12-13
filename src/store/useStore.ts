@@ -21,7 +21,11 @@ import type {
   QuickDoubtContext,
   VisualRectifyResult,
 } from '../types/liveTutor';
-import { mergeUniqueMemories, sanitizeMemoryInput } from '../services/memoryService';
+import {
+  mergeUniqueMemories,
+  normalizeMemoryFactKey,
+  sanitizeMemoryInput,
+} from '../services/memoryService';
 
 export type { HistoryOrigin };
 
@@ -299,6 +303,8 @@ interface AppState {
   liveTutorSettings: LiveTutorSettings;
   memories: LearningMemoryItem[];
   pendingMemorySuggestions: LearningMemoryItem[];
+  dismissedMemoryFacts: string[];
+  lastExtractedTranscriptKey: string;
   activeQuickDoubt: QuickDoubtContext | null;
   miniChatState: 'closed' | 'open' | 'minimized';
   miniChatMessages: LiveTranscriptMessage[];
@@ -320,7 +326,11 @@ interface AppState {
   addLiveTranscriptMessage: (msg: LiveTranscriptMessage) => void;
   updateLiveTranscriptMessage: (id: string, patch: Partial<LiveTranscriptMessage>) => void;
   clearLiveTranscript: () => void;
-  addMemories: (items: Array<Partial<LearningMemoryItem> & { fact: string }>) => void;
+  setLastExtractedTranscriptKey: (key: string) => void;
+  addMemories: (
+    items: Array<Partial<LearningMemoryItem> & { fact: string }>,
+    options?: { respectDismissed?: boolean }
+  ) => number;
   queueMemorySuggestions: (items: Array<Partial<LearningMemoryItem> & { fact: string }>) => void;
   approveMemorySuggestion: (id: string) => void;
   dismissMemorySuggestion: (id: string) => void;
@@ -381,6 +391,8 @@ export const useStore = create<AppState>()(
       liveTutorSettings: DEFAULT_LIVE_TUTOR_SETTINGS,
       memories: [],
       pendingMemorySuggestions: [],
+      dismissedMemoryFacts: [],
+      lastExtractedTranscriptKey: '',
       activeQuickDoubt: null,
       miniChatState: 'closed',
       miniChatMessages: [],
@@ -443,26 +455,62 @@ export const useStore = create<AppState>()(
             m.id === id ? { ...m, ...patch } : m
           ),
         })),
-      clearLiveTranscript: () => set({ liveTranscript: [] }),
-      addMemories: (items) =>
-        set((state) => {
-          const sanitized = items
-            .map((item) => sanitizeMemoryInput({ ...item, userApproved: true }))
-            .filter((m) => m.fact.length > 0);
-          return {
-            memories: mergeUniqueMemories(state.memories, sanitized),
-          };
-        }),
+      clearLiveTranscript: () => set({ liveTranscript: [], lastExtractedTranscriptKey: '' }),
+      setLastExtractedTranscriptKey: (key) => set({ lastExtractedTranscriptKey: key }),
+      addMemories: (items, options) => {
+        const state = get();
+        const respectDismissed = Boolean(options?.respectDismissed);
+        const existingKeys = new Set(
+          state.memories.map((m) => normalizeMemoryFactKey(m.fact))
+        );
+        const dismissedSet = new Set(state.dismissedMemoryFacts);
+        const sanitized = items
+          .map((item) => sanitizeMemoryInput({ ...item, userApproved: true }))
+          .filter((m) => {
+            if (!m.fact) return false;
+            const key = normalizeMemoryFactKey(m.fact);
+            if (!key) return false;
+            if (respectDismissed && dismissedSet.has(key)) return false;
+            return true;
+          });
+
+        const newlyAddedKeys = new Set<string>();
+        for (const item of sanitized) {
+          const key = normalizeMemoryFactKey(item.fact);
+          if (!existingKeys.has(key)) {
+            newlyAddedKeys.add(key);
+          }
+        }
+
+        const sanitizedKeys = new Set(sanitized.map((m) => normalizeMemoryFactKey(m.fact)));
+        set({
+          memories: mergeUniqueMemories(state.memories, sanitized),
+          pendingMemorySuggestions: state.pendingMemorySuggestions.filter(
+            (p) => !sanitizedKeys.has(normalizeMemoryFactKey(p.fact))
+          ),
+          ...(respectDismissed
+            ? {}
+            : {
+                dismissedMemoryFacts: state.dismissedMemoryFacts.filter(
+                  (k) => !sanitizedKeys.has(k)
+                ),
+              }),
+        });
+        return newlyAddedKeys.size;
+      },
       queueMemorySuggestions: (items) =>
         set((state) => {
-          const existingFacts = new Set(
-            [...state.memories, ...state.pendingMemorySuggestions].map((m) =>
-              m.fact.toLowerCase()
-            )
-          );
+          const existingFacts = new Set([
+            ...state.memories.map((m) => normalizeMemoryFactKey(m.fact)),
+            ...state.pendingMemorySuggestions.map((m) => normalizeMemoryFactKey(m.fact)),
+            ...state.dismissedMemoryFacts,
+          ]);
           const fresh = items
             .map((item) => sanitizeMemoryInput({ ...item, userApproved: false }))
-            .filter((m) => m.fact.length > 0 && !existingFacts.has(m.fact.toLowerCase()));
+            .filter((m) => {
+              const key = normalizeMemoryFactKey(m.fact);
+              return m.fact.length > 0 && key.length > 0 && !existingFacts.has(key);
+            });
           return {
             pendingMemorySuggestions: [
               ...fresh,
@@ -475,15 +523,25 @@ export const useStore = create<AppState>()(
           const target = state.pendingMemorySuggestions.find((m) => m.id === id);
           if (!target) return state;
           const approved = sanitizeMemoryInput({ ...target, userApproved: true });
+          const targetKey = normalizeMemoryFactKey(approved.fact);
           return {
             memories: mergeUniqueMemories(state.memories, [approved]),
             pendingMemorySuggestions: state.pendingMemorySuggestions.filter((m) => m.id !== id),
+            dismissedMemoryFacts: state.dismissedMemoryFacts.filter((k) => k !== targetKey),
           };
         }),
       dismissMemorySuggestion: (id) =>
-        set((state) => ({
-          pendingMemorySuggestions: state.pendingMemorySuggestions.filter((m) => m.id !== id),
-        })),
+        set((state) => {
+          const target = state.pendingMemorySuggestions.find((m) => m.id === id);
+          const key = target ? normalizeMemoryFactKey(target.fact) : '';
+          return {
+            pendingMemorySuggestions: state.pendingMemorySuggestions.filter((m) => m.id !== id),
+            dismissedMemoryFacts:
+              key && !state.dismissedMemoryFacts.includes(key)
+                ? [key, ...state.dismissedMemoryFacts].slice(0, 120)
+                : state.dismissedMemoryFacts,
+          };
+        }),
       updateMemory: (id, patch) =>
         set((state) => ({
           memories: state.memories.map((m) =>
@@ -500,10 +558,23 @@ export const useStore = create<AppState>()(
           ),
         })),
       deleteMemory: (id) =>
-        set((state) => ({
-          memories: state.memories.filter((m) => m.id !== id),
-        })),
-      clearMemories: () => set({ memories: [], pendingMemorySuggestions: [] }),
+        set((state) => {
+          const target = state.memories.find((m) => m.id === id);
+          const key = target ? normalizeMemoryFactKey(target.fact) : '';
+          return {
+            memories: state.memories.filter((m) => m.id !== id),
+            dismissedMemoryFacts:
+              key && !state.dismissedMemoryFacts.includes(key)
+                ? [key, ...state.dismissedMemoryFacts].slice(0, 120)
+                : state.dismissedMemoryFacts,
+          };
+        }),
+      clearMemories: () =>
+        set({
+          memories: [],
+          pendingMemorySuggestions: [],
+          dismissedMemoryFacts: [],
+        }),
       touchMemoriesUsed: (ids) =>
         set((state) => {
           if (!ids.length) return state;
@@ -750,7 +821,8 @@ export const useStore = create<AppState>()(
         aiLanguage: state.aiLanguage,
         liveTutorSettings: state.liveTutorSettings,
         memories: state.memories,
-        pendingMemorySuggestions: state.pendingMemorySuggestions,
+        pendingMemorySuggestions: [],
+        dismissedMemoryFacts: state.dismissedMemoryFacts,
       }),
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<AppState>;
@@ -956,12 +1028,10 @@ export const useStore = create<AppState>()(
               .filter((m) => m.fact.length > 0)
           : [];
 
-        const safePendingSuggestions: LearningMemoryItem[] = Array.isArray(persisted.pendingMemorySuggestions)
-          ? persisted.pendingMemorySuggestions
-              .filter((m): m is LearningMemoryItem => Boolean(m && typeof m === 'object' && typeof m.fact === 'string'))
-              .map((m) => sanitizeMemoryInput({ ...m, userApproved: false }))
-              .filter((m) => m.fact.length > 0)
-              .slice(0, 12)
+        const safeDismissedFacts: string[] = Array.isArray(persisted.dismissedMemoryFacts)
+          ? persisted.dismissedMemoryFacts
+              .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+              .slice(0, 120)
           : [];
 
         return {
@@ -981,7 +1051,9 @@ export const useStore = create<AppState>()(
           aiLanguage: safeAiLanguage,
           liveTutorSettings: safeLiveTutorSettings,
           memories: safeMemories,
-          pendingMemorySuggestions: safePendingSuggestions,
+          pendingMemorySuggestions: [],
+          dismissedMemoryFacts: safeDismissedFacts,
+          lastExtractedTranscriptKey: '',
           activeQuickDoubt: null,
           miniChatState: 'closed',
           miniChatMessages: [],

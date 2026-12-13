@@ -125,7 +125,7 @@ function resizeCanvasToJpeg(
 }
 
 /**
- * Captures ONLY the visible PRO application study viewport inside #root (#main-content preferred).
+ * Captures ONLY the visible Pro application study viewport inside #root (#main-content preferred).
  * Never accesses other tabs, browser chrome, or device/OS screen.
  */
 export async function captureProAppViewport(options: {
