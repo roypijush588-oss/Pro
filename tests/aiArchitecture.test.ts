@@ -382,6 +382,8 @@ import {
   getHistoryPreview,
   inferHistoryOrigin,
   parseLegacyChatTranscript,
+  parseStructuredQuestionsMarkdown,
+  resolveNotePracticeQuestions,
 } from '../src/lib/historyUtils.ts';
 
 test('historyUtils: infers origins, derives titles, formats chat & question markdown, and groups dates', () => {
@@ -460,6 +462,87 @@ test('historyUtils: infers origins, derives titles, formats chat & question mark
   assert.match(qMd, /- A\. Newton/);
   assert.match(qMd, /\*\*Answer:\*\* Newton/);
   assert.match(qMd, /\*\*Explanation:\*\* F = ma/);
+
+  // Round-trip parsing of structured Practice quiz markdown (including legacy Bengali/LaTeX notes)
+  const legacyPracticeMd = formatStructuredQuestionsMarkdown([
+    {
+      title: 'বহুনির্বাচনি প্রশ্ন',
+      questions: [
+        {
+          text: 'নিচের কোনটি তীব্র তড়িৎবিশ্লেষ্য পদার্থের উদাহরণ?',
+          options: ['$\\text{CH}_3\\text{COOH}$', '$\\text{H}_2\\text{SO}_4$', '$\\text{H}_2\\text{CO}_3$', '$\\text{HCN}$'],
+          answer: '$\\text{H}_2\\text{SO}_4$',
+          explanation: '$\\text{H}_2\\text{SO}_4$ একটি তীব্র অ্যাসিড।',
+        },
+      ],
+    },
+    {
+      title: 'Short Answer Questions',
+      questions: [
+        {
+          text: 'What is an electrolyte?',
+          options: [],
+          answer: 'A substance that conducts electricity via ions.',
+          explanation: 'Dissociates into ions in aqueous solution.',
+        },
+      ],
+    },
+  ]);
+  const parsedPractice = parseStructuredQuestionsMarkdown(legacyPracticeMd);
+  assert.equal(parsedPractice.length, 2);
+  assert.equal(parsedPractice[0].options?.length, 4);
+  assert.equal(parsedPractice[0].answer, '$\\text{H}_2\\text{SO}_4$');
+  assert.equal(parsedPractice[0].topic, 'বহুনির্বাচনি প্রশ্ন');
+  assert.equal(parsedPractice[1].options, undefined);
+  assert.equal(parsedPractice[1].answer, 'A substance that conducts electricity via ions.');
+
+  // resolveNotePracticeQuestions prefers direct practiceQuestions and falls back for Practice Prompt notes
+  const directResolved = resolveNotePracticeQuestions({
+    id: 'practice-1',
+    originDetail: 'Practice Prompt',
+    summary: legacyPracticeMd,
+    practiceQuestions: [
+      {
+        id: 'pq-1',
+        text: 'Stored question',
+        options: ['A1', 'B1', 'C1', 'D1'],
+        answer: 'A1',
+        explanation: 'Direct storage',
+        topic: 'Electrochemistry',
+      },
+    ],
+  });
+  assert.equal(directResolved.length, 1);
+  assert.equal(directResolved[0].topic, 'Electrochemistry');
+
+  const legacyResolved = resolveNotePracticeQuestions({
+    id: 'practice-legacy',
+    originDetail: 'Practice Prompt',
+    summary: legacyPracticeMd,
+  });
+  assert.equal(legacyResolved.length, 2);
+
+  const regularNoteResolved = resolveNotePracticeQuestions({
+    id: 'note-1',
+    originDetail: 'Summarizer',
+    summary: legacyPracticeMd,
+  });
+  assert.equal(regularNoteResolved.length, 0);
+
+  const practicePreview = getHistoryPreview({
+    id: 'practice-1',
+    origin: 'questions',
+    originDetail: 'Practice Prompt',
+    practiceQuestions: [
+      {
+        id: 'pq-1',
+        text: 'মৃদু তড়িৎবিশ্লেষ্য কী?',
+        answer: 'কম আয়নিত হয়',
+        explanation: '',
+      },
+    ],
+  });
+  assert.equal(practicePreview, '1 question · মৃদু তড়িৎবিশ্লেষ্য কী?');
 
   // Date grouping buckets into Today / Yesterday / Previous 7 Days / Earlier
   const now = new Date(2026, 11, 3, 15, 0, 0).getTime(); // Dec 3, 2026 15:00 local

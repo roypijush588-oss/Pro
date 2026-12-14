@@ -3,6 +3,7 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "fluid": true,
   "functions": {
     "api/gemini/[endpoint].ts": {
       "includeFiles": "server/**/*.ts",
@@ -10,12 +11,11 @@
     },
     "api/live-tutor.ts": {
       "includeFiles": "server/**/*.ts",
-      "maxDuration": 60
+      "maxDuration": 300
     },
     "api/generate-pdf.ts": {
       "includeFiles": "server/**/*.ts",
-      "maxDuration": 60,
-      "memory": 1024
+      "maxDuration": 60
     }
   },
   "headers": [

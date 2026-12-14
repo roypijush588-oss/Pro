@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { useStore } from '../store/useStore';
 import {
   Columns,
@@ -29,8 +30,12 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   HISTORY_ORIGIN_META,
   inferHistoryOrigin,
+  isPracticeQuizNote,
   parseLegacyChatTranscript,
+  parseStructuredQuestionsMarkdown,
+  resolveNotePracticeQuestions,
 } from '../lib/historyUtils';
+import { PracticeQuizSession } from './PracticeQuizSession';
 import {
   base64WavToObjectUrl,
   prepareTextForSpeech,
@@ -135,6 +140,16 @@ export function NoteView({
     }
   }, [messages]);
 
+  const resolvedPracticeQuestions = useMemo(() => {
+    if (!note) return [];
+    return resolveNotePracticeQuestions({
+      ...note,
+      summary: editedSummary,
+    });
+  }, [note, editedSummary]);
+
+  const isPracticeQuiz = resolvedPracticeQuestions.length > 0;
+
   if (!note) {
     return (
       <div className="max-w-3xl mx-auto p-8 text-center space-y-3">
@@ -169,7 +184,15 @@ export function NoteView({
   const handleToggleEdit = () => {
     if (isEditing) {
       const nextTitle = editedTitle.trim() || note.title || 'Untitled Study Note';
-      updateNote(note.id, editedSummary, nextTitle);
+      const parsedQuestions = isPracticeQuizNote(note)
+        ? parseStructuredQuestionsMarkdown(editedSummary)
+        : undefined;
+      updateNote(
+        note.id,
+        editedSummary,
+        nextTitle,
+        parsedQuestions && parsedQuestions.length > 0 ? parsedQuestions : undefined
+      );
       setEditedTitle(nextTitle);
       setLastSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       addToast({
@@ -307,8 +330,6 @@ export function NoteView({
   };
 
   const downloadPDF = () => {
-    if (!contentRef.current) return;
-    const element = contentRef.current;
     const opt = {
       margin: 0.75,
       filename: `${note.title || 'study-note'}.pdf`,
@@ -316,7 +337,89 @@ export function NoteView({
       html2canvas: { scale: 2 },
       jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
     };
-    html2pdf().set(opt).from(element).save();
+
+    if (isPracticeQuiz && !isEditing) {
+      const container = document.createElement('div');
+      container.style.padding = '32px';
+      container.style.fontFamily = 'system-ui, -apple-system, sans-serif';
+      container.style.color = '#172033';
+      container.style.maxWidth = '800px';
+      container.style.margin = '0 auto';
+
+      const titleEl = document.createElement('h1');
+      titleEl.style.fontSize = '24px';
+      titleEl.style.fontWeight = '800';
+      titleEl.style.marginBottom = '20px';
+      titleEl.textContent = note.title || 'Practice Session';
+      container.appendChild(titleEl);
+
+      resolvedPracticeQuestions.forEach((q, index) => {
+        const block = document.createElement('div');
+        block.style.marginBottom = '18px';
+        block.style.pageBreakInside = 'avoid';
+
+        const questionP = document.createElement('p');
+        questionP.style.fontWeight = '700';
+        questionP.style.marginBottom = '8px';
+        questionP.innerHTML = renderToStaticMarkup(
+          <>
+            {`${index + 1}. `}
+            <MathContent variant="inline">{q.text}</MathContent>
+          </>
+        );
+        block.appendChild(questionP);
+
+        if (q.options && q.options.length > 0) {
+          const list = document.createElement('ul');
+          list.style.marginBottom = '8px';
+          list.style.paddingLeft = '20px';
+          q.options.forEach((optText, oIdx) => {
+            const li = document.createElement('li');
+            li.style.marginBottom = '3px';
+            li.innerHTML = renderToStaticMarkup(
+              <>
+                {`${String.fromCharCode(65 + oIdx)}. `}
+                <MathContent variant="inline">{optText}</MathContent>
+              </>
+            );
+            list.appendChild(li);
+          });
+          block.appendChild(list);
+        }
+
+        const ansP = document.createElement('p');
+        ansP.style.color = '#187B62';
+        ansP.style.marginBottom = '4px';
+        ansP.innerHTML = renderToStaticMarkup(
+          <>
+            <strong>Answer: </strong>
+            <MathContent variant="inline">{q.answer}</MathContent>
+          </>
+        );
+        block.appendChild(ansP);
+
+        if (q.explanation) {
+          const expP = document.createElement('p');
+          expP.style.color = '#4F5B72';
+          expP.style.fontSize = '13px';
+          expP.innerHTML = renderToStaticMarkup(
+            <>
+              <strong>Explanation: </strong>
+              <MathContent variant="inline">{q.explanation}</MathContent>
+            </>
+          );
+          block.appendChild(expP);
+        }
+
+        container.appendChild(block);
+      });
+
+      html2pdf().set(opt).from(container).save();
+      return;
+    }
+
+    if (!contentRef.current) return;
+    html2pdf().set(opt).from(contentRef.current).save();
   };
 
   const handleTurnIntoFlashcards = async () => {
@@ -617,7 +720,7 @@ export function NoteView({
               'flex-1 overflow-y-auto',
               embedded
                 ? 'p-1'
-                : isFlatView
+                : isFlatView || (!isEditing && isPracticeQuiz)
                   ? 'bg-transparent p-1'
                   : 'bg-white dark:bg-[#131C31] rounded-[18px] border border-[#E7EBF3] dark:border-[#24324D] p-5 sm:p-8 shadow-[0_4px_18px_rgba(25,41,74,0.045)]'
             )}
@@ -631,6 +734,13 @@ export function NoteView({
                   className="w-full min-h-[290px] sm:min-h-[340px] p-3.5 bg-[#FAFBFD] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#2E4878] text-[#3B4861] dark:text-slate-100 rounded-[12px] outline-none focus:border-[#315FE8] resize-y text-[12px] sm:text-[13px] leading-[1.8]"
                 />
               </div>
+            ) : isPracticeQuiz ? (
+              <PracticeQuizSession
+                questions={resolvedPracticeQuestions}
+                fallbackTopic={note.title}
+                onComplete={({ total }) => recordStudyActivity(Math.max(1, total))}
+                variant={embedded ? 'embedded' : 'card'}
+              />
             ) : origin === 'chat' ? (
               (() => {
                 const threadMessages =

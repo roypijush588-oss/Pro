@@ -1,4 +1,4 @@
-import type { IncomingMessage, Server as HttpServer } from "node:http";
+import { createServer, type Server as HttpServer } from "node:http";
 import { attachLiveTutorWebSocket, LIVE_TUTOR_WS_PATH } from "../server/liveTutorHandler.ts";
 import {
   applyApiSecurityHeaders,
@@ -8,34 +8,44 @@ import {
   type ApiResponse,
 } from "../server/httpUtils.ts";
 
-export function ensureLiveTutorServerAttached(req: IncomingMessage): void {
-  const socketWithServer = req.socket as
-    | (IncomingMessage["socket"] & { server?: HttpServer })
-    | undefined;
-  const httpServer = socketWithServer?.server;
-  if (httpServer && typeof httpServer.on === "function") {
-    attachLiveTutorWebSocket(httpServer);
+// Vercel Hobby + Fluid Compute maximum function duration (300 seconds)
+export const maxDuration = 300;
+
+export async function handleLiveTutorHttpRequest(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
+  try {
+    if (handleCorsAndPreflight(req, res, "json")) return;
+    applyApiSecurityHeaders(res);
+
+    sendJson(res, 426, {
+      ok: false,
+      code: 426,
+      websocketPath: LIVE_TUTOR_WS_PATH,
+      error: "WebSocket upgrade is required for Pro Gemini Live Tutor (/api/live-tutor).",
+    });
+  } catch (err) {
+    console.error(
+      "[LiveTutor] Unexpected HTTP handler error:",
+      err instanceof Error ? err.message : "Unknown error"
+    );
+    if (!res.headersSent && !res.writableEnded) {
+      sendJson(res, 500, {
+        ok: false,
+        code: 500,
+        error: "Live Tutor HTTP service error.",
+      });
+    }
   }
 }
 
-export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
-  if (handleCorsAndPreflight(req, res, "json")) return;
-  applyApiSecurityHeaders(res);
+export const liveTutorServer: HttpServer = createServer((req, res) => {
+  void handleLiveTutorHttpRequest(req as ApiRequest, res as ApiResponse);
+});
 
-  ensureLiveTutorServerAttached(req);
+attachLiveTutorWebSocket(liveTutorServer, {
+  maxDurationSeconds: maxDuration,
+});
 
-  const upgradeHeader =
-    typeof req.headers.upgrade === "string" ? req.headers.upgrade.toLowerCase() : "";
-  if (upgradeHeader === "websocket") {
-    // When running behind a Node HTTP server that routes upgrades after attaching,
-    // wait for the upgrade handler attached on httpServer rather than closing early.
-    return;
-  }
-
-  sendJson(res, 426, {
-    ok: false,
-    code: 426,
-    websocketPath: LIVE_TUTOR_WS_PATH,
-    error: "WebSocket upgrade is required for Pro Gemini Live Tutor (/api/live-tutor).",
-  });
-}
+export default liveTutorServer;

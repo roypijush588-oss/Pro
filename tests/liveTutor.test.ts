@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, Server as HttpServer } from 'node:http';
 import test from 'node:test';
 import { WebSocket } from 'ws';
-import liveTutorApiHandler from '../api/live-tutor.ts';
+import liveTutorApiServer, {
+  handleLiveTutorHttpRequest,
+  maxDuration as liveTutorMaxDuration,
+} from '../api/live-tutor.ts';
 import {
   computeScriptProcessorBufferSize,
   computeWorkletTargetFrames,
@@ -11,6 +14,12 @@ import {
   LivePcmPlayer,
   parsePcmSampleRate,
 } from '../src/lib/liveAudio.ts';
+import {
+  LiveSessionClient,
+  MAX_RECONNECT_ATTEMPTS,
+  WS_READY_STATE_OPEN,
+  type LiveSocketLike,
+} from '../src/lib/liveSessionClient.ts';
 import {
   exportMemoriesAsJson,
   formatMemoriesForPrompt,
@@ -29,12 +38,15 @@ import {
   attachLiveTutorWebSocket,
   buildLiveConnectConfig,
   buildLiveTutorSystemInstruction,
+  calculateSafeConnectionLifetimeMs,
+  HOBBY_PLAN_MAX_DURATION_SECONDS,
   LIVE_TUTOR_WS_PATH,
   validateLiveClientMessage,
+  type LiveSessionDebugSnapshot,
 } from '../server/liveTutorHandler.ts';
 import { createRateLimiter, type DistributedLimiterBackend } from '../server/rateLimiter.ts';
 import type { ApiRequest, ApiResponse } from '../server/httpUtils.ts';
-import type { LearningMemoryItem } from '../src/types/liveTutor.ts';
+import type { LearningMemoryItem, LiveConnectionState } from '../src/types/liveTutor.ts';
 
 function createMockReq(options: {
   method?: string;
@@ -59,6 +71,8 @@ function createMockRes() {
 
   const res = {
     statusCode: 200,
+    headersSent: false,
+    writableEnded: false,
     setHeader(name: string, value: string | number | readonly string[]) {
       headers.set(name.toLowerCase(), Array.isArray(value) ? value.join(', ') : String(value));
       return res;
@@ -68,12 +82,15 @@ function createMockRes() {
     },
     end(chunk?: Buffer | string) {
       endedBody = chunk;
+      (res as unknown as { headersSent: boolean; writableEnded: boolean }).headersSent = true;
+      (res as unknown as { headersSent: boolean; writableEnded: boolean }).writableEnded = true;
       return res;
     },
   } as unknown as ApiResponse;
 
   return {
     res,
+    headers,
     getBodyJson: <T = Record<string, unknown>>() => {
       const text = Buffer.isBuffer(endedBody) ? endedBody.toString('utf8') : String(endedBody ?? '{}');
       return JSON.parse(text) as T;
@@ -371,7 +388,7 @@ test('geminiHandler: validates live-doubt, visual-rectify, and memory-extract en
   assert.equal(validMemoryMock.getBodyJson<{ result: Array<{ topic: string }> }>().result[0].topic, 'Inertia');
 });
 
-// --- 5. Live Tutor 2.0: Low-Latency Audio, Session Resumption & WebSocket Bridge ---
+// --- 5. Live Tutor 2.0: Low-Latency Audio, Session Resumption, Vercel HTTP Server & Rotation ---
 
 test('liveAudio: calculates ~32ms dynamic worklet frames, fallback sizes, and mono 16kHz PCM16', () => {
   assert.equal(computeWorkletTargetFrames(16_000), 512);
@@ -393,7 +410,7 @@ test('liveAudio: calculates ~32ms dynamic worklet frames, fallback sizes, and mo
   assert.equal(decodedBytes.byteLength, 512 * 2);
 });
 
-test('liveTutorHandler: includes sessionResumption handle and validates resumptionHandle safely', () => {
+test('liveTutorHandler: includes sessionResumption handle and calculates safe Vercel connection lifetimes', () => {
   const startWithHandle = validateLiveClientMessage(
     JSON.stringify({
       type: 'start',
@@ -415,34 +432,70 @@ test('liveTutorHandler: includes sessionResumption handle and validates resumpti
     sessionResumptionHandle: 'handle-xyz-999',
   });
   assert.deepEqual(resumedCfg.sessionResumption, { handle: 'handle-xyz-999' });
+
+  // Vercel Hobby Fluid Compute duration & safe rotation lifetime rules
+  assert.equal(liveTutorMaxDuration, 300);
+  assert.ok(liveTutorMaxDuration <= HOBBY_PLAN_MAX_DURATION_SECONDS);
+  assert.equal(calculateSafeConnectionLifetimeMs(300), 240_000);
+  assert.equal(calculateSafeConnectionLifetimeMs(999), 240_000); // clamped to Hobby max
+  assert.equal(calculateSafeConnectionLifetimeMs(60), 45_000);
+  assert.equal(calculateSafeConnectionLifetimeMs(120), 90_000);
 });
 
-test('api/live-tutor & attachLiveTutorWebSocket: handles HTTP 426 cleanly and upgrades /api/live-tutor WebSocket idempotently', async () => {
-  const httpReq = createMockReq({ method: 'GET', headers: {} });
-  const httpRes = createMockRes();
-  await liveTutorApiHandler(httpReq, httpRes.res);
-  assert.equal(httpRes.res.statusCode, 426);
-  assert.equal(httpRes.getBodyJson<{ websocketPath: string }>().websocketPath, LIVE_TUTOR_WS_PATH);
+test('api/live-tutor: default export is Node http.Server, handles GET 426, OPTIONS preflight, WebSocket upgrade, and idempotency', async () => {
+  assert.equal(liveTutorApiServer instanceof HttpServer, true);
 
-  const server = createServer((req, res) => {
-    void liveTutorApiHandler(req as ApiRequest, res as ApiResponse);
+  // 1. Ordinary GET via handler returns 426 + security headers + CORS
+  const getReq = createMockReq({
+    method: 'GET',
+    headers: {
+      host: 'pro.example.com',
+      origin: 'https://pro.example.com',
+    },
   });
-  const wss1 = attachLiveTutorWebSocket(server);
-  const wss2 = attachLiveTutorWebSocket(server);
+  const getRes = createMockRes();
+  await handleLiveTutorHttpRequest(getReq, getRes.res);
+  assert.equal(getRes.res.statusCode, 426);
+  assert.equal(getRes.getBodyJson<{ websocketPath: string }>().websocketPath, LIVE_TUTOR_WS_PATH);
+  assert.equal(getRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(getRes.headers.get('access-control-allow-origin'), 'https://pro.example.com');
+
+  // 2. OPTIONS preflight returns 204 cleanly
+  const optionsReq = createMockReq({
+    method: 'OPTIONS',
+    headers: {
+      host: 'pro.example.com',
+      origin: 'https://pro.example.com',
+    },
+  });
+  const optionsRes = createMockRes();
+  await handleLiveTutorHttpRequest(optionsReq, optionsRes.res);
+  assert.equal(optionsRes.res.statusCode, 204);
+  assert.equal(optionsRes.headers.get('access-control-allow-origin'), 'https://pro.example.com');
+
+  // 3. Idempotent attachment on the exported server
+  const wss1 = attachLiveTutorWebSocket(liveTutorApiServer);
+  const wss2 = attachLiveTutorWebSocket(liveTutorApiServer);
   assert.equal(wss1, wss2);
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-  const address = server.address();
+  // 4. Real HTTP GET + WebSocket upgrade against the exported liveTutorApiServer
+  await new Promise<void>((resolve) => liveTutorApiServer.listen(0, '127.0.0.1', () => resolve()));
+  const address = liveTutorApiServer.address();
   assert.ok(address && typeof address === 'object');
 
   try {
+    const httpRes = await fetch(`http://127.0.0.1:${address.port}${LIVE_TUTOR_WS_PATH}`);
+    assert.equal(httpRes.status, 426);
+    const httpJson = (await httpRes.json()) as { ok: boolean; websocketPath: string };
+    assert.equal(httpJson.ok, false);
+    assert.equal(httpJson.websocketPath, LIVE_TUTOR_WS_PATH);
+
     const clientWs = new WebSocket(`ws://127.0.0.1:${address.port}${LIVE_TUTOR_WS_PATH}`);
     await new Promise<void>((resolve, reject) => {
       clientWs.once('open', () => resolve());
       clientWs.once('error', reject);
     });
 
-    // Sending audio before "start"/"ready" must NOT crash or receive a false "ready"
     clientWs.send(JSON.stringify({ type: 'audio', data: Buffer.from([0, 0, 1, 0]).toString('base64') }));
     clientWs.send(JSON.stringify({ type: 'stop' }));
 
@@ -458,10 +511,357 @@ test('api/live-tutor & attachLiveTutorWebSocket: handles HTTP 426 cleanly and up
     });
     assert.equal(closedMsg.type, 'closed');
 
-    clientWs.close();
+    await new Promise<void>((resolve) => {
+      if (clientWs.readyState === WebSocket.CLOSED) {
+        resolve();
+        return;
+      }
+      clientWs.once('close', () => resolve());
+      clientWs.close();
+    });
   } finally {
     wss1.close();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => liveTutorApiServer.close(() => resolve()));
+  }
+});
+
+test('liveTutorHandler: rotation emits go_away, closes with 1012 (no error), and cleans up Gemini session + screen snapshot', async () => {
+  let mockSessionClosed = false;
+  const stateSnapshots: LiveSessionDebugSnapshot[] = [];
+
+  const testServer = createServer();
+  const wss = attachLiveTutorWebSocket(testServer, {
+    connectionLifetimeMs: 250,
+    heartbeatIntervalMs: 5_000,
+    onSessionStateChange: (snapshot) => {
+      stateSnapshots.push(snapshot);
+    },
+    liveAiFactory: () => ({
+      live: {
+        async connect(params: { callbacks: { onopen?: () => void; onmessage?: (msg: unknown) => void } }) {
+          setTimeout(() => {
+            params.callbacks.onopen?.();
+            params.callbacks.onmessage?.({ setupComplete: {} });
+          }, 5);
+          return {
+            sendRealtimeInput() {},
+            sendContextUpdate() {},
+            sendToolResponse() {},
+            close() {
+              mockSessionClosed = true;
+            },
+          } as never;
+        },
+      } as never,
+    }),
+  });
+
+  await new Promise<void>((resolve) => testServer.listen(0, '127.0.0.1', () => resolve()));
+  const address = testServer.address();
+  assert.ok(address && typeof address === 'object');
+
+  try {
+    const clientWs = new WebSocket(`ws://127.0.0.1:${address.port}${LIVE_TUTOR_WS_PATH}`);
+    const receivedMessages: Array<Record<string, unknown>> = [];
+
+    clientWs.on('message', (data) => {
+      receivedMessages.push(JSON.parse(data.toString()) as Record<string, unknown>);
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      clientWs.once('open', () => resolve());
+      clientWs.once('error', reject);
+    });
+
+    clientWs.send(
+      JSON.stringify({
+        type: 'start',
+        voiceName: 'Zephyr',
+        screenAwarenessEnabled: true,
+      })
+    );
+
+    // Wait until "ready" arrives, then stream a tiny valid JPEG snapshot
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (receivedMessages.some((m) => m.type === 'ready')) {
+          resolve();
+        } else {
+          setTimeout(check, 5);
+        }
+      };
+      check();
+    });
+
+    clientWs.send(
+      JSON.stringify({
+        type: 'video',
+        data: Buffer.from('mock-jpeg-bytes').toString('base64'),
+        mimeType: 'image/jpeg',
+      })
+    );
+
+    const closeResult = await new Promise<{ code: number; reason: string }>((resolve) => {
+      clientWs.once('close', (code, reasonBuf) => {
+        resolve({ code, reason: reasonBuf.toString('utf8') });
+      });
+    });
+
+    assert.equal(closeResult.code, 1012);
+    assert.equal(receivedMessages.some((m) => m.type === 'error'), false);
+
+    const goAwayEvent = receivedMessages.find((m) => m.type === 'go_away');
+    assert.ok(goAwayEvent);
+    assert.equal(goAwayEvent.reason, 'scheduled_rotation');
+
+    // Verify Gemini session closed and ephemeral screen frame cleared
+    assert.equal(mockSessionClosed, true);
+    const activeSnapshotState = stateSnapshots.find((s) => s.hasEphemeralSnapshot);
+    assert.ok(activeSnapshotState);
+    const finalState = stateSnapshots[stateSnapshots.length - 1];
+    assert.equal(finalState?.hasLiveSession, false);
+    assert.equal(finalState?.hasEphemeralSnapshot, false);
+    assert.equal(finalState?.screenAwarenessEnabled, false);
+    assert.equal(finalState?.isClosing, true);
+  } finally {
+    wss.close();
+    await new Promise<void>((resolve) => testServer.close(() => resolve()));
+  }
+});
+
+test('LiveSessionClient: resets retries only on ready, forwards resumptionHandle, rotates on 1012, and honors manual Stop', async () => {
+  class MockClientSocket implements LiveSocketLike {
+    readyState = 0; // CONNECTING
+    onopen: ((ev?: unknown) => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onerror: ((ev?: unknown) => void) | null = null;
+    onclose: ((ev: { code?: number; reason?: string }) => void) | null = null;
+    sent: Array<Record<string, unknown>> = [];
+    closedWith: Array<{ code?: number; reason?: string }> = [];
+
+    send(data: string): void {
+      this.sent.push(JSON.parse(data) as Record<string, unknown>);
+    }
+    close(code?: number, reason?: string): void {
+      this.closedWith.push({ code, reason });
+      this.readyState = 3; // CLOSED
+    }
+    triggerOpen(): void {
+      this.readyState = WS_READY_STATE_OPEN;
+      this.onopen?.();
+    }
+    triggerMessage(payload: Record<string, unknown>): void {
+      this.onmessage?.({ data: JSON.stringify(payload) });
+    }
+    triggerClose(code: number, reason = ''): void {
+      this.readyState = 3;
+      this.onclose?.({ code, reason });
+    }
+  }
+
+  const sockets: MockClientSocket[] = [];
+  const states: LiveConnectionState[] = [];
+  const errors: Array<string | null> = [];
+  const notices: Array<string | null> = [];
+  const timers: Array<{ id: number; fn: () => void; ms: number; cleared: boolean; fired: boolean }> = [];
+  let nextTimerId = 1;
+
+  const client = new LiveSessionClient({
+    createWebSocket: () => {
+      const sock = new MockClientSocket();
+      sockets.push(sock);
+      return sock;
+    },
+    getWebSocketUrl: () => 'wss://pro.example.com/api/live-tutor',
+    buildStartPayload: () => ({ voiceName: 'Zephyr', language: 'Bengali' }),
+    onConnectionStateChange: (s) => states.push(s),
+    onErrorMessageChange: (e) => errors.push(e),
+    onGoAwayNoticeChange: (n) => notices.push(n),
+    onResumptionAvailableChange: () => {},
+    setTimer: (fn, ms) => {
+      const entry = {
+        id: nextTimerId++,
+        fn: () => {
+          entry.fired = true;
+          fn();
+        },
+        ms,
+        cleared: false,
+        fired: false,
+      };
+      timers.push(entry);
+      return entry.id as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer: (handle) => {
+      const id = handle as unknown as number;
+      const found = timers.find((t) => t.id === id);
+      if (found) found.cleared = true;
+    },
+  });
+
+  // 1. Reconnect retry counter must NOT reset on WebSocket open — only on "ready"
+  await client.start();
+  assert.equal(sockets.length, 1);
+  sockets[0].triggerOpen();
+  assert.equal(client.getReconnectAttempts(), 0);
+  // Drop BEFORE "ready"
+  sockets[0].triggerClose(1006);
+  assert.equal(client.getReconnectAttempts(), 1);
+  assert.equal(states[states.length - 1], 'reconnecting');
+
+  // Fire timer -> Socket 2 opens, STILL must keep attempts === 1 until "ready" arrives!
+  const firstRetryTimer = timers.find((t) => !t.cleared && !t.fired);
+  assert.ok(firstRetryTimer);
+  firstRetryTimer.fn();
+  await Promise.resolve();
+  assert.equal(sockets.length, 2);
+  sockets[1].triggerOpen();
+  assert.equal(client.getReconnectAttempts(), 1); // NOT reset on open!
+
+  // Now "ready" arrives -> resets reconnectAttempts to 0
+  sockets[1].triggerMessage({ type: 'ready', epoch: 1 });
+  assert.equal(client.getReconnectAttempts(), 0);
+  assert.equal(states[states.length - 1], 'connected');
+
+  // 2. Preserve resumptionHandle and rotate cleanly on go_away + 1012 without incrementing error retries
+  sockets[1].triggerMessage({
+    type: 'session_resumption',
+    handle: 'resumption-handle-42',
+    resumable: true,
+  });
+  assert.equal(client.getResumptionHandle(), 'resumption-handle-42');
+
+  sockets[1].triggerMessage({
+    type: 'go_away',
+    reason: 'scheduled_rotation',
+    timeLeft: '0s',
+  });
+  sockets[1].triggerClose(1012, 'Scheduled connection rotation');
+
+  assert.equal(client.getReconnectAttempts(), 0);
+  assert.equal(states[states.length - 1], 'reconnecting');
+  assert.equal(errors[errors.length - 1], null);
+  assert.ok(notices.some((n) => n && n.includes('Refreshing')));
+
+  // Only ONE active reconnect timer should exist
+  const activeRotationTimers = timers.filter((t) => !t.cleared && !t.fired);
+  assert.equal(activeRotationTimers.length, 1);
+  activeRotationTimers[0].fn();
+  await Promise.resolve();
+
+  // Replacement session opens and forwards the preserved resumptionHandle!
+  assert.equal(sockets.length, 3);
+  sockets[2].triggerOpen();
+  assert.equal(sockets[2].sent[0]?.type, 'start');
+  assert.equal(sockets[2].sent[0]?.resumptionHandle, 'resumption-handle-42');
+  sockets[2].triggerMessage({ type: 'ready', resumed: true, epoch: 1 });
+  assert.equal(states[states.length - 1], 'connected');
+
+  // 3. Manual Stop prevents automatic reconnection even if close(1012) arrives afterward
+  client.stop();
+  assert.equal(states[states.length - 1], 'closed');
+  assert.equal(client.hasPendingReconnectTimer(), false);
+  sockets[2].triggerClose(1012);
+  assert.equal(sockets.length, 3);
+  assert.equal(client.hasPendingReconnectTimer(), false);
+
+  // 4. Repeated pre-ready failures stop at MAX_RECONNECT_ATTEMPTS (no infinite loop)
+  await client.start();
+  for (let i = 0; i <= MAX_RECONNECT_ATTEMPTS; i++) {
+    const latest = sockets[sockets.length - 1];
+    latest.triggerOpen();
+    latest.triggerClose(1006);
+    const pending = timers.filter((t) => !t.cleared && !t.fired);
+    if (i < MAX_RECONNECT_ATTEMPTS) {
+      assert.equal(pending.length, 1);
+      pending[0].fn();
+      await Promise.resolve();
+    } else {
+      assert.equal(pending.length, 0);
+    }
+  }
+  assert.equal(client.getReconnectAttempts(), MAX_RECONNECT_ATTEMPTS);
+  assert.equal(states[states.length - 1], 'error');
+
+  // 5. Recoverable validation error keeps socket ready, and upstream go_away while speaking defers until turn_complete
+  await client.start();
+  const s5 = sockets[sockets.length - 1];
+  s5.triggerOpen();
+  s5.triggerMessage({ type: 'ready', epoch: 1 });
+  s5.triggerMessage({ type: 'session_resumption', handle: 'res-speaking-99', resumable: true });
+  s5.triggerMessage({ type: 'error', message: 'Text message cannot be empty.', recoverable: true });
+  assert.equal(client.getIsGeminiReady(), true);
+  assert.equal(client.isSocketCurrentAndReady(), true);
+
+  client.setTutorSpeaking(true);
+  s5.triggerMessage({ type: 'go_away', reason: 'upstream_go_away', timeLeft: '10s' });
+  assert.equal(client.hasPendingReconnectTimer(), false);
+  s5.triggerMessage({ type: 'turn_complete', epoch: 1 });
+  assert.equal(client.hasPendingReconnectTimer(), true);
+});
+
+test('liveTutorHandler: preserves non-retryable upstream error classification across onerror + onclose with code 1008', async () => {
+  const testServer = createServer();
+  const wss = attachLiveTutorWebSocket(testServer, {
+    connectionLifetimeMs: 10_000,
+    heartbeatIntervalMs: 5_000,
+    liveAiFactory: () => ({
+      live: {
+        async connect(params: {
+          callbacks: {
+            onopen?: () => void;
+            onerror?: (err: unknown) => void;
+            onclose?: () => void;
+          };
+        }) {
+          setTimeout(() => {
+            params.callbacks.onopen?.();
+            params.callbacks.onerror?.(new Error('429 RESOURCE_EXHAUSTED quota exceeded'));
+            params.callbacks.onclose?.();
+          }, 5);
+          return {
+            sendRealtimeInput() {},
+            sendContextUpdate() {},
+            sendToolResponse() {},
+            close() {},
+          } as never;
+        },
+      } as never,
+    }),
+  });
+
+  await new Promise<void>((resolve) => testServer.listen(0, '127.0.0.1', () => resolve()));
+  const address = testServer.address();
+  assert.ok(address && typeof address === 'object');
+
+  try {
+    const clientWs = new WebSocket(`ws://127.0.0.1:${address.port}${LIVE_TUTOR_WS_PATH}`);
+    const receivedMessages: Array<Record<string, unknown>> = [];
+    clientWs.on('message', (data) => {
+      receivedMessages.push(JSON.parse(data.toString()) as Record<string, unknown>);
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      clientWs.once('open', () => resolve());
+      clientWs.once('error', reject);
+    });
+
+    clientWs.send(JSON.stringify({ type: 'start', voiceName: 'Zephyr' }));
+
+    const closeResult = await new Promise<{ code: number; reason: string }>((resolve) => {
+      clientWs.once('close', (code, reasonBuf) => {
+        resolve({ code, reason: reasonBuf.toString('utf8') });
+      });
+    });
+
+    assert.equal(closeResult.code, 1008);
+    const errorMsgs = receivedMessages.filter((m) => m.type === 'error');
+    assert.equal(errorMsgs.length, 1);
+    assert.equal(errorMsgs[0]?.nonRetryable, true);
+    assert.match(String(errorMsgs[0]?.message ?? ''), /rate limit/i);
+  } finally {
+    wss.close();
+    await new Promise<void>((resolve) => testServer.close(() => resolve()));
   }
 });
 

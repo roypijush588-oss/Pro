@@ -13,6 +13,7 @@ import {
   inferHistoryOrigin,
   parseLegacyChatTranscript,
   type HistoryOrigin,
+  type PracticeQuestionItem,
 } from '../lib/historyUtils';
 import type {
   LearningMemoryItem,
@@ -41,6 +42,7 @@ export interface Note {
   syncSource?: 'online' | 'synced' | 'local';
   chatMessages?: StudyChatMessage[];
   roadmap?: StudyRoadmap | null;
+  practiceQuestions?: PracticeQuestionItem[];
 }
 
 export type FlashcardMastery = 'unseen' | 'learning' | 'mastered';
@@ -357,7 +359,12 @@ interface AppState {
   }) => void;
   resumeChatSession: (noteId: string) => boolean;
   addNote: (note: Note) => void;
-  updateNote: (id: string, summary: string, title?: string) => void;
+  updateNote: (
+    id: string,
+    summary: string,
+    title?: string,
+    practiceQuestions?: PracticeQuestionItem[]
+  ) => void;
   deleteNote: (id: string) => void;
   restoreNote: (note: Note, index?: number) => void;
   clearLibrary: () => void;
@@ -678,11 +685,16 @@ export const useStore = create<AppState>()(
           }
           return { notes: [normalized, ...state.notes] };
         }),
-      updateNote: (id, summary, title) =>
+      updateNote: (id, summary, title, practiceQuestions) =>
         set((state) => ({
           notes: state.notes.map((n) =>
             n.id === id
-              ? { ...n, summary, ...(title !== undefined ? { title } : {}) }
+              ? {
+                  ...n,
+                  summary,
+                  ...(title !== undefined ? { title } : {}),
+                  ...(practiceQuestions !== undefined ? { practiceQuestions } : {}),
+                }
               : n
           ),
         })),
@@ -860,11 +872,37 @@ export const useStore = create<AppState>()(
                 }))
             : [];
 
+        const sanitizePracticeQuestions = (rawQs: unknown): PracticeQuestionItem[] =>
+          Array.isArray(rawQs)
+            ? rawQs
+                .filter((q): q is PracticeQuestionItem =>
+                  Boolean(q && typeof q === 'object' && typeof (q as PracticeQuestionItem).text === 'string')
+                )
+                .map((q, qIdx) => ({
+                  id: typeof q.id === 'string' && q.id ? q.id : `pq-${qIdx + 1}`,
+                  text: q.text,
+                  ...(Array.isArray(q.options)
+                    ? {
+                        options: q.options.filter((opt): opt is string => typeof opt === 'string'),
+                      }
+                    : {}),
+                  answer: typeof q.answer === 'string' ? q.answer : '',
+                  explanation: typeof q.explanation === 'string' ? q.explanation : '',
+                  ...(q.difficulty === 'Easy' || q.difficulty === 'Medium' || q.difficulty === 'Hard'
+                    ? { difficulty: q.difficulty }
+                    : {}),
+                  ...(typeof q.topic === 'string' && q.topic ? { topic: q.topic } : {}),
+                }))
+            : [];
+
         const safeNotes: Note[] = Array.isArray(persisted.notes)
           ? persisted.notes
               .filter((n): n is Note => Boolean(n && typeof n === 'object'))
               .map((n, index) => {
                 const origin = inferHistoryOrigin(n);
+                const practiceQuestions = Array.isArray(n.practiceQuestions)
+                  ? sanitizePracticeQuestions(n.practiceQuestions)
+                  : [];
                 return {
                   id: typeof n.id === 'string' && n.id ? n.id : `note-${index}`,
                   title: typeof n.title === 'string' ? n.title : 'Untitled Entry',
@@ -877,6 +915,7 @@ export const useStore = create<AppState>()(
                   syncSource: n.syncSource,
                   ...(Array.isArray(n.chatMessages) ? { chatMessages: sanitizeMessages(n.chatMessages) } : {}),
                   ...(n.roadmap ? { roadmap: n.roadmap } : {}),
+                  ...(practiceQuestions.length > 0 ? { practiceQuestions } : {}),
                 };
               })
           : [];

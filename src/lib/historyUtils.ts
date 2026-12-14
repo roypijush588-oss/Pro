@@ -181,8 +181,21 @@ export function parseLegacyChatTranscript(
   return parsed;
 }
 
+export interface PracticeQuestionItem {
+  id: string;
+  text: string;
+  options?: string[];
+  answer: string;
+  explanation: string;
+  difficulty?: 'Easy' | 'Medium' | 'Hard';
+  topic?: string;
+}
+
 export interface PreviewableHistoryItem extends OriginLike {
+  id?: string;
+  originDetail?: string;
   summary?: string;
+  practiceQuestions?: PracticeQuestionItem[];
   chatMessages?: Array<{
     role: 'user' | 'model';
     text: string;
@@ -208,6 +221,13 @@ export function getHistoryPreview(item: PreviewableHistoryItem): string {
       const cleaned = stripMarkdownPreview(latestModel?.text || parsed[0].text);
       if (cleaned) return cleaned;
     }
+  }
+
+  const practiceQuestions = resolveNotePracticeQuestions(item);
+  if (practiceQuestions.length > 0) {
+    const firstQ = stripMarkdownPreview(practiceQuestions[0].text);
+    const countLabel = `${practiceQuestions.length} question${practiceQuestions.length === 1 ? '' : 's'}`;
+    return firstQ ? `${countLabel} · ${firstQ}` : countLabel;
   }
 
   return stripMarkdownPreview(item.summary ?? '');
@@ -287,6 +307,143 @@ export function formatStructuredQuestionsMarkdown(
       return `## ${cat.title}\n\n${items}`;
     })
     .join('\n\n---\n\n');
+}
+
+export function parseStructuredQuestionsMarkdown(markdown: string): PracticeQuestionItem[] {
+  if (!markdown || !markdown.trim()) return [];
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+
+  const results: PracticeQuestionItem[] = [];
+  let currentCategory = '';
+
+  type DraftQuestion = {
+    textLines: string[];
+    options: string[];
+    answerLines: string[];
+    explanationLines: string[];
+    section: 'text' | 'options' | 'answer' | 'explanation';
+    topic: string;
+  };
+
+  let draft: DraftQuestion | null = null;
+
+  const flushDraft = () => {
+    if (!draft) return;
+    const text = draft.textLines.join('\n').trim();
+    const answer = draft.answerLines.join('\n').trim();
+    const explanation = draft.explanationLines.join('\n').trim();
+    if (text && answer) {
+      results.push({
+        id: `parsed-q-${results.length + 1}`,
+        text,
+        ...(draft.options.length > 0 ? { options: draft.options } : {}),
+        answer,
+        explanation,
+        ...(draft.topic ? { topic: draft.topic } : {}),
+      });
+    }
+    draft = null;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (/^---+$/.test(trimmed)) {
+      flushDraft();
+      continue;
+    }
+
+    const categoryMatch = rawLine.match(/^##\s+(.+?)\s*$/);
+    if (categoryMatch) {
+      flushDraft();
+      currentCategory = categoryMatch[1].trim();
+      continue;
+    }
+
+    const questionStartMatch = rawLine.match(/^(\d+)\.\s+(.+)$/);
+    if (questionStartMatch) {
+      flushDraft();
+      draft = {
+        textLines: [questionStartMatch[2].trim()],
+        options: [],
+        answerLines: [],
+        explanationLines: [],
+        section: 'text',
+        topic: currentCategory,
+      };
+      continue;
+    }
+
+    if (!draft) continue;
+
+    const optionMatch = rawLine.match(/^\s*(?:[-*]\s+)?([A-Da-d])[.)]\s+(.+)$/);
+    if (optionMatch && (draft.section === 'text' || draft.section === 'options')) {
+      draft.section = 'options';
+      draft.options.push(optionMatch[2].trim());
+      continue;
+    }
+
+    const answerMatch = rawLine.match(/^\s*(?:\*\*Answer:\*\*|Answer:)\s*(.*)$/i);
+    if (answerMatch) {
+      draft.section = 'answer';
+      const initial = answerMatch[1].trim();
+      if (initial) draft.answerLines.push(initial);
+      continue;
+    }
+
+    const explanationMatch = rawLine.match(/^\s*(?:\*\*Explanation:\*\*|Explanation:)\s*(.*)$/i);
+    if (explanationMatch) {
+      draft.section = 'explanation';
+      const initial = explanationMatch[1].trim();
+      if (initial) draft.explanationLines.push(initial);
+      continue;
+    }
+
+    const cleanContinuation = rawLine.replace(/^\s{1,4}/, '').trimEnd();
+    if (!cleanContinuation.trim()) {
+      continue;
+    }
+
+    if (draft.section === 'text') {
+      draft.textLines.push(cleanContinuation.trim());
+    } else if (draft.section === 'options' && draft.options.length > 0) {
+      draft.options[draft.options.length - 1] = `${draft.options[draft.options.length - 1]} ${cleanContinuation.trim()}`;
+    } else if (draft.section === 'answer') {
+      draft.answerLines.push(cleanContinuation.trim());
+    } else if (draft.section === 'explanation') {
+      draft.explanationLines.push(cleanContinuation.trim());
+    }
+  }
+
+  flushDraft();
+  return results;
+}
+
+export function isPracticeQuizNote(note: {
+  id?: string;
+  originDetail?: string;
+  practiceQuestions?: PracticeQuestionItem[];
+}): boolean {
+  if (Array.isArray(note.practiceQuestions) && note.practiceQuestions.length > 0) {
+    return true;
+  }
+  const detail = (note.originDetail || '').trim().toLowerCase();
+  return detail === 'practice prompt' || Boolean(note.id && note.id.startsWith('practice-'));
+}
+
+export function resolveNotePracticeQuestions(note: {
+  id?: string;
+  originDetail?: string;
+  summary?: string;
+  practiceQuestions?: PracticeQuestionItem[];
+}): PracticeQuestionItem[] {
+  if (Array.isArray(note.practiceQuestions) && note.practiceQuestions.length > 0) {
+    return note.practiceQuestions;
+  }
+  if (isPracticeQuizNote(note) && note.summary) {
+    return parseStructuredQuestionsMarkdown(note.summary);
+  }
+  return [];
 }
 
 export type HistoryDateGroup = 'Today' | 'Yesterday' | 'Previous 7 Days' | 'Earlier';

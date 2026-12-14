@@ -20,14 +20,38 @@ import { createRateLimiter } from "./rateLimiter.ts";
 
 export const LIVE_TUTOR_WS_PATH = "/api/live-tutor";
 export const MAX_WS_MESSAGE_BYTES = 512 * 1024; // 512 KB per WS frame
+export const HOBBY_PLAN_MAX_DURATION_SECONDS = 300;
+export const DEFAULT_VERCEL_MAX_DURATION_SECONDS = 300;
 const MAX_AUDIO_BASE64_LEN = 128 * 1024;
 const MAX_VIDEO_BASE64_LEN = 420 * 1024;
 const MAX_TEXT_LEN = 4_000;
 const MIN_VIDEO_INTERVAL_MS = 900;
-const MAX_SESSION_DURATION_MS = 20 * 60_000;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
 
 const ALLOWED_VOICES = new Set(["Zephyr", "Kore", "Puck", "Charon", "Fenrir"]);
 const attachedHttpServers = new WeakMap<HttpServer, WebSocketServer>();
+
+export interface AttachLiveTutorWebSocketOptions {
+  maxDurationSeconds?: number;
+  connectionLifetimeMs?: number;
+  heartbeatIntervalMs?: number;
+}
+
+export function calculateSafeConnectionLifetimeMs(
+  maxDurationSeconds: number = DEFAULT_VERCEL_MAX_DURATION_SECONDS
+): number {
+  const effectiveMax =
+    Number.isFinite(maxDurationSeconds) && maxDurationSeconds > 0
+      ? Math.min(HOBBY_PLAN_MAX_DURATION_SECONDS, Math.floor(maxDurationSeconds))
+      : 60;
+
+  if (effectiveMax >= 300) {
+    return 240_000; // Rotate smoothly at 240s ahead of the 300s Vercel Hobby Fluid Compute cap
+  }
+
+  const safetyMarginSeconds = Math.max(10, Math.min(60, Math.round(effectiveMax * 0.25)));
+  return Math.max(5_000, (effectiveMax - safetyMarginSeconds) * 1000);
+}
 
 export interface LiveMemoryContextInput {
   type?: string;
@@ -353,7 +377,7 @@ function safeSendWs(ws: WebSocket, payload: Record<string, unknown>): void {
   }
 }
 
-function mapLiveErrorToPublicMessage(err: unknown): string {
+function classifyLiveError(err: unknown): { message: string; nonRetryable: boolean } {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
   if (
@@ -361,7 +385,10 @@ function mapLiveErrorToPublicMessage(err: unknown): string {
     msg.includes("API_KEY_INVALID") ||
     msg.includes("PERMISSION_DENIED")
   ) {
-    return "Live voice tutor service is currently unavailable. Check server configuration.";
+    return {
+      message: "Live voice tutor service is currently unavailable. Check server configuration.",
+      nonRetryable: true,
+    };
   }
   if (
     msg.includes("429") ||
@@ -369,12 +396,22 @@ function mapLiveErrorToPublicMessage(err: unknown): string {
     lower.includes("quota") ||
     lower.includes("rate limit")
   ) {
-    return "Live AI rate limit reached. Please wait a moment and reconnect, or continue via text.";
+    return {
+      message: "Live AI rate limit reached. Please wait a moment and reconnect, or continue via text.",
+      nonRetryable: true,
+    };
   }
   if (lower.includes("model") && (lower.includes("not found") || lower.includes("unsupported"))) {
-    return "Configured Gemini Live model is unavailable on this API key. Check GEMINI_LIVE_MODEL or continue via Doubt Chat.";
+    return {
+      message:
+        "Configured Gemini Live model is unavailable on this API key. Check GEMINI_LIVE_MODEL or continue via Doubt Chat.",
+      nonRetryable: true,
+    };
   }
-  return "Live voice connection interrupted. You can reconnect or use text Doubt Chat.";
+  return {
+    message: "Live voice connection interrupted. You can reconnect or use text Doubt Chat.",
+    nonRetryable: false,
+  };
 }
 
 export function buildLiveConnectConfig(params: {
@@ -443,7 +480,22 @@ export function buildLiveConnectConfig(params: {
   };
 }
 
-export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServer {
+export interface LiveSessionDebugSnapshot {
+  hasLiveSession: boolean;
+  hasEphemeralSnapshot: boolean;
+  screenAwarenessEnabled: boolean;
+  isClosing: boolean;
+}
+
+export interface AttachLiveTutorWebSocketInternalOptions extends AttachLiveTutorWebSocketOptions {
+  liveAiFactory?: () => { live: ReturnType<typeof getLiveAI>["live"] };
+  onSessionStateChange?: (snapshot: LiveSessionDebugSnapshot) => void;
+}
+
+export function attachLiveTutorWebSocket(
+  httpServer: HttpServer,
+  options: AttachLiveTutorWebSocketInternalOptions = {}
+): WebSocketServer {
   const existing = attachedHttpServers.get(httpServer);
   if (existing) {
     return existing;
@@ -456,6 +508,21 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
   attachedHttpServers.set(httpServer, wss);
 
   const liveRateLimiter = createRateLimiter();
+  const activeCleanups = new Set<() => void>();
+
+  const configuredMaxDurationSeconds =
+    options.maxDurationSeconds ??
+    (process.env.VERCEL_FUNCTION_MAX_DURATION
+      ? Number(process.env.VERCEL_FUNCTION_MAX_DURATION)
+      : DEFAULT_VERCEL_MAX_DURATION_SECONDS);
+  const connectionLifetimeMs =
+    typeof options.connectionLifetimeMs === "number" && options.connectionLifetimeMs > 0
+      ? options.connectionLifetimeMs
+      : calculateSafeConnectionLifetimeMs(configuredMaxDurationSeconds);
+  const heartbeatIntervalMs =
+    typeof options.heartbeatIntervalMs === "number" && options.heartbeatIntervalMs > 0
+      ? options.heartbeatIntervalMs
+      : DEFAULT_HEARTBEAT_INTERVAL_MS;
 
   httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     let pathname = "";
@@ -504,6 +571,7 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
     let liveSession: Session | null = null;
     let isClosing = false;
     let isGeminiReady = false;
+    let connectGeneration = 0;
     let activeResumptionHandle: string | undefined;
     let responseEpoch = 0;
     let screenAwarenessEnabled = false;
@@ -515,27 +583,59 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
     let latestMemories: LiveMemoryContextInput[] = [];
     let latestLanguage: string | undefined;
 
-    const sessionTimeoutTimer = setTimeout(() => {
+    function notifyState(): void {
+      options.onSessionStateChange?.({
+        hasLiveSession: liveSession !== null,
+        hasEphemeralSnapshot: latestEphemeralSnapshot !== undefined,
+        screenAwarenessEnabled,
+        isClosing,
+      });
+    }
+
+    const heartbeatTimer = setInterval(() => {
+      if (isClosing || ws.readyState !== WebSocket.OPEN) return;
+      try {
+        if (typeof ws.ping === "function") {
+          ws.ping();
+        }
+      } catch {
+        // ignore ping failures
+      }
+    }, heartbeatIntervalMs);
+
+    const rotationTimer = setTimeout(() => {
+      if (isClosing) return;
       safeSendWs(ws, {
-        type: "error",
-        message: "Live voice session reached the 20-minute time limit. Tap Start Live to begin a new session.",
+        type: "go_away",
+        reason: "scheduled_rotation",
+        message: "Refreshing live voice connection seamlessly before serverless timeout.",
+        timeLeft: "0s",
       });
       cleanupSession();
       try {
-        ws.close(1000, "Session limit reached");
+        ws.close(1012, "Scheduled connection rotation");
       } catch {
-        // ignore
+        // ignore close errors
       }
-    }, MAX_SESSION_DURATION_MS);
+    }, connectionLifetimeMs);
 
     function cleanupSession(): void {
       if (isClosing) return;
       isClosing = true;
       isGeminiReady = false;
-      clearTimeout(sessionTimeoutTimer);
-      // Wipe any ephemeral screen snapshot immediately from memory
+      connectGeneration += 1;
+      clearTimeout(rotationTimer);
+      clearInterval(heartbeatTimer);
+      activeCleanups.delete(cleanupSession);
+
+      // Wipe ephemeral screen snapshot & context state immediately from memory
       latestEphemeralSnapshot = undefined;
+      latestQuickDoubt = undefined;
+      latestScreenMeta = undefined;
+      latestMemories = [];
+      activeResumptionHandle = undefined;
       screenAwarenessEnabled = false;
+
       if (liveSession) {
         try {
           liveSession.close();
@@ -544,7 +644,10 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
         }
         liveSession = null;
       }
+      notifyState();
     }
+
+    activeCleanups.add(cleanupSession);
 
     async function handleToolCalls(
       calls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>
@@ -586,43 +689,53 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
           }
 
           if (liveSession && call.id && !isClosing) {
-            liveSession.sendToolResponse({
-              functionResponses: [
-                {
-                  id: call.id,
-                  name: call.name,
-                  response: {
-                    output: {
-                      shownOnScreen: true,
-                      title: result.title,
-                      summary: result.summary,
+            try {
+              liveSession.sendToolResponse({
+                functionResponses: [
+                  {
+                    id: call.id,
+                    name: call.name,
+                    response: {
+                      output: {
+                        shownOnScreen: true,
+                        title: result.title,
+                        summary: result.summary,
+                      },
                     },
                   },
-                },
-              ],
-            });
+                ],
+              });
+            } catch {
+              // ignore send errors on closing session
+            }
           }
         } catch {
           if (liveSession && call.id && !isClosing) {
-            liveSession.sendToolResponse({
-              functionResponses: [
-                {
-                  id: call.id,
-                  name: call.name,
-                  response: {
-                    error: "Visual card could not be generated right now; continue explaining verbally.",
+            try {
+              liveSession.sendToolResponse({
+                functionResponses: [
+                  {
+                    id: call.id,
+                    name: call.name,
+                    response: {
+                      error: "Visual card could not be generated right now; continue explaining verbally.",
+                    },
                   },
-                },
-              ],
-            });
+                ],
+              });
+            } catch {
+              // ignore
+            }
           }
         }
       }
     }
 
     async function connectGeminiLive(startMsg: Extract<LiveClientInboundMessage, { type: "start" }>) {
+      const myGeneration = ++connectGeneration;
       isGeminiReady = false;
       responseEpoch += 1;
+      let upstreamErrorClassification: { message: string; nonRetryable: boolean } | null = null;
       if (liveSession) {
         try {
           liveSession.close();
@@ -640,7 +753,7 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
       latestLanguage = startMsg.language;
       activeResumptionHandle = startMsg.resumptionHandle;
 
-      const ai = getLiveAI();
+      const ai = options.liveAiFactory ? options.liveAiFactory() : getLiveAI();
       const model = getLiveModelName();
       const config = buildLiveConnectConfig({
         voiceName: startMsg.voiceName,
@@ -658,12 +771,12 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
         config,
         callbacks: {
           onopen: () => {
-            if (!isClosing) {
+            if (!isClosing && myGeneration === connectGeneration) {
               safeSendWs(ws, { type: "connected", model });
             }
           },
           onmessage: (message: LiveServerMessage) => {
-            if (isClosing) return;
+            if (isClosing || myGeneration !== connectGeneration) return;
 
             if (message.setupComplete) {
               isGeminiReady = true;
@@ -686,6 +799,7 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
             if (message.goAway) {
               safeSendWs(ws, {
                 type: "go_away",
+                reason: "upstream_go_away",
                 timeLeft: message.goAway.timeLeft,
               });
             }
@@ -743,37 +857,67 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
               "[LiveTutor] Gemini Live session error:",
               err instanceof Error ? err.message : "Unknown live error"
             );
-            if (!isClosing) {
+            if (!isClosing && myGeneration === connectGeneration) {
+              const classified = classifyLiveError(err);
+              upstreamErrorClassification = classified;
               safeSendWs(ws, {
                 type: "error",
-                message: mapLiveErrorToPublicMessage(err),
+                message: classified.message,
+                nonRetryable: classified.nonRetryable,
                 resumptionFailed: Boolean(activeResumptionHandle && !isGeminiReady),
               });
             }
           },
           onclose: () => {
+            if (myGeneration !== connectGeneration) return;
+            const failedBeforeReady = !isGeminiReady;
+            const hadResumptionHandle = Boolean(activeResumptionHandle);
+            const isNonRetryable = Boolean(upstreamErrorClassification?.nonRetryable);
             isGeminiReady = false;
             if (!isClosing) {
-              safeSendWs(ws, { type: "closed" });
+              if (failedBeforeReady && !upstreamErrorClassification) {
+                safeSendWs(ws, {
+                  type: "error",
+                  message: hadResumptionHandle
+                    ? "Previous live session expired; refreshing connection."
+                    : "Live voice connection closed before becoming ready.",
+                  resumptionFailed: hadResumptionHandle,
+                });
+              } else if (!failedBeforeReady && !isNonRetryable) {
+                safeSendWs(ws, { type: "closed", reason: "upstream_closed" });
+              }
               cleanupSession();
+              try {
+                ws.close(
+                  isNonRetryable ? 1008 : 1012,
+                  isNonRetryable ? "Upstream live session rejected" : "Upstream live session closed"
+                );
+              } catch {
+                // ignore
+              }
             }
           },
         },
       });
 
-      if (isClosing) {
-        session.close();
+      if (isClosing || myGeneration !== connectGeneration) {
+        try {
+          session.close();
+        } catch {
+          // ignore
+        }
         return;
       }
       liveSession = session;
+      notifyState();
     }
 
     ws.on("message", (raw: Buffer | string) => {
       if (isClosing) return;
       const textPayload = typeof raw === "string" ? raw : raw.toString("utf8");
       const validated = validateLiveClientMessage(textPayload);
-      if ('error' in validated) {
-        safeSendWs(ws, { type: "error", message: validated.error });
+      if ("error" in validated) {
+        safeSendWs(ws, { type: "error", message: validated.error, recoverable: true });
         return;
       }
 
@@ -786,11 +930,19 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
               err instanceof Error ? err.message : "Unknown error"
             );
             if (!isClosing) {
+              const classified = classifyLiveError(err);
               safeSendWs(ws, {
                 type: "error",
-                message: mapLiveErrorToPublicMessage(err),
+                message: classified.message,
+                nonRetryable: classified.nonRetryable,
                 resumptionFailed: Boolean(msg.resumptionHandle && !isGeminiReady),
               });
+              cleanupSession();
+              try {
+                ws.close(classified.nonRetryable ? 1008 : 1011, "Live connect failed");
+              } catch {
+                // ignore
+              }
             }
           });
           break;
@@ -798,19 +950,27 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
 
         case "audio": {
           if (liveSession && isGeminiReady) {
-            liveSession.sendRealtimeInput({
-              audio: {
-                data: msg.data,
-                mimeType: "audio/pcm;rate=16000",
-              },
-            });
+            try {
+              liveSession.sendRealtimeInput({
+                audio: {
+                  data: msg.data,
+                  mimeType: "audio/pcm;rate=16000",
+                },
+              });
+            } catch {
+              // ignore send failures on closing session
+            }
           }
           break;
         }
 
         case "audio_end": {
           if (liveSession && isGeminiReady) {
-            liveSession.sendRealtimeInput({ audioStreamEnd: true });
+            try {
+              liveSession.sendRealtimeInput({ audioStreamEnd: true });
+            } catch {
+              // ignore
+            }
           }
           break;
         }
@@ -825,19 +985,28 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
           if (msg.screenMeta) {
             latestScreenMeta = msg.screenMeta;
           }
+          notifyState();
 
-          liveSession.sendRealtimeInput({
-            video: {
-              data: msg.data,
-              mimeType: "image/jpeg",
-            },
-          });
+          try {
+            liveSession.sendRealtimeInput({
+              video: {
+                data: msg.data,
+                mimeType: "image/jpeg",
+              },
+            });
+          } catch {
+            // ignore
+          }
           break;
         }
 
         case "text": {
           if (liveSession && isGeminiReady) {
-            liveSession.sendRealtimeInput({ text: msg.text });
+            try {
+              liveSession.sendRealtimeInput({ text: msg.text });
+            } catch {
+              // ignore
+            }
           }
           break;
         }
@@ -861,24 +1030,34 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
           if (msg.memories !== undefined) {
             latestMemories = msg.memories;
           }
+          notifyState();
           if (liveSession && isGeminiReady) {
-            liveSession.sendContextUpdate({
-              systemInstruction: buildLiveTutorSystemInstruction({
-                language: latestLanguage,
-                screenAwarenessEnabled,
-                visualExplanationsEnabled,
-                quickDoubt: latestQuickDoubt,
-                screenMeta: latestScreenMeta,
-                memories: latestMemories,
-              }),
-            });
+            try {
+              liveSession.sendContextUpdate({
+                systemInstruction: buildLiveTutorSystemInstruction({
+                  language: latestLanguage,
+                  screenAwarenessEnabled,
+                  visualExplanationsEnabled,
+                  quickDoubt: latestQuickDoubt,
+                  screenMeta: latestScreenMeta,
+                  memories: latestMemories,
+                }),
+              });
+            } catch {
+              // ignore
+            }
           }
           break;
         }
 
         case "stop": {
+          safeSendWs(ws, { type: "closed", reason: "stopped_by_user" });
           cleanupSession();
-          safeSendWs(ws, { type: "closed" });
+          try {
+            ws.close(1000, "Ended by user");
+          } catch {
+            // ignore
+          }
           break;
         }
       }
@@ -891,6 +1070,13 @@ export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServe
     ws.on("error", () => {
       cleanupSession();
     });
+  });
+
+  wss.on("close", () => {
+    for (const cleanup of Array.from(activeCleanups)) {
+      cleanup();
+    }
+    activeCleanups.clear();
   });
 
   return wss;

@@ -67,7 +67,9 @@ export function float32ToPcm16Base64(samples: Float32Array, sourceRate: number):
 } {
   let sampleCount = samples.length;
   const needsResample =
-    sourceRate > PCM_INPUT_SAMPLE_RATE && Math.abs(sourceRate - PCM_INPUT_SAMPLE_RATE) > 100;
+    Number.isFinite(sourceRate) &&
+    sourceRate > 0 &&
+    Math.abs(sourceRate - PCM_INPUT_SAMPLE_RATE) > 100;
   const ratio = needsResample ? sourceRate / PCM_INPUT_SAMPLE_RATE : 1;
   if (needsResample) {
     sampleCount = Math.max(1, Math.floor(samples.length / ratio));
@@ -119,7 +121,7 @@ class ProLiveMicProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < channel.length; i++) {
       this._buffer[this._offset++] = channel[i];
       if (this._offset >= this._buffer.length) {
-        this.port.postMessage(this._buffer);
+        this.port.postMessage(this._buffer.slice());
         this._offset = 0;
       }
     }
