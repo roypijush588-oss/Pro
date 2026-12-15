@@ -241,6 +241,8 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
           setActiveCategoryId('ALL');
           setActiveDifficulty('All');
           setSearchQuery('');
+          setSimplerExplanations({});
+          setExpandedQuestion(null);
           setShowGenerator(false);
 
           const markdown = formatStructuredQuestionsMarkdown(parsed.categories);
@@ -450,13 +452,13 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
         title="Question bank"
         description="Find topic-wise questions and check the answer when you're ready."
         actions={
-          <div className="flex items-center gap-[8px]">
+          <div className="flex flex-wrap items-center gap-[8px]">
             {data && (
               <>
                 <button
                   type="button"
                   onClick={downloadPDF}
-                  className="hidden sm:inline-flex items-center gap-1.5 min-h-[36px] px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[11px] font-bold"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] sm:min-h-[36px] px-[10px] sm:px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[10px] sm:text-[11px] font-bold"
                 >
                   <Download className="w-3.5 h-3.5" />
                   PDF
@@ -464,7 +466,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                 <button
                   type="button"
                   onClick={() => setShowGenerator((prev) => !prev)}
-                  className="hidden sm:inline-flex items-center gap-1.5 min-h-[36px] px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[11px] font-bold hover:border-[#C3CDE0]"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] sm:min-h-[36px] px-[10px] sm:px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[10px] sm:text-[11px] font-bold hover:border-[#C3CDE0]"
                 >
                   {showGenerator ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
                   <span>{showGenerator ? 'Close generator' : 'Generate AI set'}</span>
@@ -475,7 +477,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
               <button
                 type="button"
                 onClick={onStartPractice}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[33px] sm:min-h-[36px] px-[10px] sm:px-[13px] py-[8px] sm:py-[9px] rounded-[10px] bg-[#315FE8] hover:bg-[#2448C7] text-white text-[9px] sm:text-[11px] font-bold shadow-[0_5px_13px_rgba(49,95,232,0.22)] transition-colors"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[34px] sm:min-h-[36px] px-[10px] sm:px-[13px] py-[8px] sm:py-[9px] rounded-[10px] bg-[#315FE8] hover:bg-[#2448C7] text-white text-[10px] sm:text-[11px] font-bold shadow-[0_5px_13px_rgba(49,95,232,0.22)] transition-colors"
               >
                 <span>Start practice</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -522,6 +524,8 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                 type="button"
                 onClick={() => {
                   setData(null);
+                  setSimplerExplanations({});
+                  setExpandedQuestion(null);
                   setShowGenerator(true);
                 }}
                 className="ml-auto px-[10px] py-[6px] rounded-[20px] text-[9px] font-bold bg-[#EDF2FF] text-[#315FE8]"
@@ -854,6 +858,8 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
               <SecondaryButton
                 onClick={() => {
                   setData(null);
+                  setSimplerExplanations({});
+                  setExpandedQuestion(null);
                   setShowGenerator(true);
                 }}
                 leftIcon={<RotateCcw className="w-3.5 h-3.5" />}

@@ -449,8 +449,11 @@ export async function solveLiveDoubt(payload: {
   imageUrl?: string;
   memoriesText?: string;
   includeVisual?: boolean;
-}): Promise<{ reply: string; visualRectify?: VisualRectifyResult }> {
-  return postGemini<{ reply: string; visualRectify?: VisualRectifyResult }>('live-doubt', payload);
+}): Promise<{ reply: string; visualRectify?: VisualRectifyResult; followUps?: string[] }> {
+  return postGemini<{ reply: string; visualRectify?: VisualRectifyResult; followUps?: string[] }>(
+    'live-doubt',
+    payload
+  );
 }
 
 export async function generateVisualRectify(payload: {

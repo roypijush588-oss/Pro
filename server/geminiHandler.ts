@@ -891,14 +891,20 @@ export async function dispatchGeminiEndpoint(
     }
 
     case 'live-doubt': {
-      const selectedText = requireBoundedString(body.selectedText, 'Selected text', 2_000, true);
-      const question = requireBoundedString(body.question, 'Question', MAX_QUESTION_INPUT_LENGTH);
+      const rawSelectedText = requireBoundedString(body.selectedText, 'Selected text', 2_000, false).trim();
+      const question = requireBoundedString(body.question, 'Question', MAX_QUESTION_INPUT_LENGTH).trim();
       const pageTitle = requireBoundedString(body.pageTitle, 'Page title', 160);
       const pageRoute = requireBoundedString(body.pageRoute, 'Page route', 80);
       const sectionTitle = requireBoundedString(body.sectionTitle, 'Section title', 180);
       const nearbyContext = requireBoundedString(body.nearbyContext, 'Nearby context', 3_000);
       const memoriesText = requireBoundedString(body.memoriesText, 'Memories context', 2_400);
       const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
+
+      if (!rawSelectedText && !question && !imageUrl) {
+        throw new HttpError(400, 'Selected text, question, or image is required.');
+      }
+
+      const selectedText = rawSelectedText || question || 'Attached study image';
 
       let action: QuickDoubtActionKind | undefined;
       if (body.action !== undefined && body.action !== null && body.action !== '') {

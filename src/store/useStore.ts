@@ -372,6 +372,7 @@ interface AppState {
   setFlashcardMastery: (setId: string, cardId: string, mastery: FlashcardMastery) => void;
   resetFlashcardSetMastery: (setId: string) => void;
   addQuizSet: (set: QuizSet) => void;
+  deleteQuizSet: (id: string) => void;
   enqueueSummary: (item: Omit<PendingSummary, 'id' | 'status'>) => void;
   updateQueuedSummaryStatus: (id: string, status: PendingSummary['status'], error?: string) => void;
   removeQueuedSummary: (id: string) => void;
@@ -776,6 +777,11 @@ export const useStore = create<AppState>()(
             ...state.quizSets,
           ],
           activeQuizSetId: quizSet.id,
+        })),
+      deleteQuizSet: (id) =>
+        set((state) => ({
+          quizSets: state.quizSets.filter((q) => q.id !== id),
+          activeQuizSetId: state.activeQuizSetId === id ? null : state.activeQuizSetId,
         })),
       enqueueSummary: (item) =>
         set((state) => ({

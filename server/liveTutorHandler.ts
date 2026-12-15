@@ -24,9 +24,13 @@ export const HOBBY_PLAN_MAX_DURATION_SECONDS = 300;
 export const DEFAULT_VERCEL_MAX_DURATION_SECONDS = 300;
 const MAX_AUDIO_BASE64_LEN = 128 * 1024;
 const MAX_VIDEO_BASE64_LEN = 420 * 1024;
+const MAX_QUICK_DOUBT_IMAGE_URL_LEN = 360 * 1024;
 const MAX_TEXT_LEN = 4_000;
 const MIN_VIDEO_INTERVAL_MS = 900;
+const VISUAL_TOOL_DEDUPE_MS = 6_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
+
+import { parseDataUrl } from "./gemini.ts";
 
 const ALLOWED_VOICES = new Set(["Zephyr", "Kore", "Puck", "Charon", "Fenrir"]);
 const attachedHttpServers = new WeakMap<HttpServer, WebSocketServer>();
@@ -66,6 +70,8 @@ export interface LiveQuickDoubtPayload {
   pageRoute?: string;
   sectionTitle?: string;
   nearbyContext?: string;
+  relatedImageDataUrl?: string;
+  relatedImageAlt?: string;
   subjectHint?: string;
 }
 
@@ -144,17 +150,51 @@ function sanitizeMemoriesInput(raw: unknown): LiveMemoryContextInput[] {
   return out;
 }
 
+function sanitizeRelatedImageDataUrl(raw: unknown): {
+  dataUrl: string;
+  data: string;
+  mimeType: string;
+} | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_QUICK_DOUBT_IMAGE_URL_LEN) {
+    return undefined;
+  }
+  try {
+    const parsed = parseDataUrl(trimmed);
+    return {
+      dataUrl: `data:${parsed.mimeType};base64,${parsed.data}`,
+      data: parsed.data,
+      mimeType: parsed.mimeType,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 function sanitizeQuickDoubt(raw: unknown): LiveQuickDoubtPayload | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const rec = raw as Record<string, unknown>;
   const selectedText = cleanBoundedText(rec.selectedText, 1_400);
-  if (!selectedText) return undefined;
+  const relatedImageAlt = cleanBoundedText(rec.relatedImageAlt, 180);
+  let relatedImageDataUrl: string | undefined;
+  if (typeof rec.relatedImageDataUrl === "string" && rec.relatedImageDataUrl.trim()) {
+    const validatedImage = sanitizeRelatedImageDataUrl(rec.relatedImageDataUrl);
+    if (!validatedImage) {
+      throw new Error("Invalid or oversized selected image payload.");
+    }
+    relatedImageDataUrl = validatedImage.dataUrl;
+  }
+
+  if (!selectedText && !relatedImageDataUrl) return undefined;
   return {
-    selectedText,
+    selectedText: selectedText || relatedImageAlt || "Selected diagram / image",
     pageTitle: cleanBoundedText(rec.pageTitle, 120),
     pageRoute: cleanBoundedText(rec.pageRoute, 80),
     sectionTitle: cleanBoundedText(rec.sectionTitle, 140),
     nearbyContext: cleanBoundedText(rec.nearbyContext, 1_600),
+    ...(relatedImageDataUrl ? { relatedImageDataUrl } : {}),
+    ...(relatedImageAlt ? { relatedImageAlt } : {}),
     subjectHint: cleanBoundedText(rec.subjectHint, 80),
   };
 }
@@ -206,16 +246,20 @@ Do NOT pretend to see the learner's screen unless they share a snippet or turn S
   if (params.visualExplanationsEnabled) {
     parts.push(
       `VISUAL RECTIFY TOOL:
-When the student asks for a visual correction, diagram, annotated highlight of a formula/step on their screen, or step-by-step mathematical rectification, call the tool "request_visual_rectify" with a concise prompt so Pro can display an interactive visual card alongside your voice explanation.`
+When the student asks for a visual correction, diagram, highlighted formula/part of an attached or visible image, comparison, or step-by-step mathematical rectification, call "request_visual_rectify" with a concise prompt and mode ("highlight" | "math_rectify" | "diagram" | "compare") so Pro displays an interactive visual card inline alongside your voice explanation.`
     );
   }
 
-  if (params.quickDoubt?.selectedText) {
+  if (params.quickDoubt?.selectedText || params.quickDoubt?.relatedImageDataUrl) {
     parts.push(
       `ACTIVE QUICK DOUBT SELECTION FROM Pro:
 - Page: ${params.quickDoubt.pageTitle || "Pro Study Workspace"} (${params.quickDoubt.pageRoute || "/"})
 - Section: ${params.quickDoubt.sectionTitle || "Study Content"}
-- Selected Text: "${params.quickDoubt.selectedText}"${
+- Selected Text: "${params.quickDoubt.selectedText || "Attached diagram / image"}"${
+        params.quickDoubt.relatedImageDataUrl
+          ? `\n- Attached / Selected Image: YES (${params.quickDoubt.relatedImageAlt || "student-selected image or diagram"} — sent visually to your input). Use this selected image as the primary source when explaining or requesting visual rectification.`
+          : ""
+      }${
         params.quickDoubt.nearbyContext
           ? `\n- Nearby Context: ${params.quickDoubt.nearbyContext}`
           : ""
@@ -273,6 +317,15 @@ export function validateLiveClientMessage(
     case "start": {
       const voiceCandidate = cleanBoundedText(obj.voiceName, 24);
       const resumptionHandle = cleanBoundedText(obj.resumptionHandle, 1_024) || undefined;
+      let quickDoubt: LiveQuickDoubtPayload | undefined;
+      try {
+        quickDoubt = sanitizeQuickDoubt(obj.quickDoubt);
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "Invalid selected image context.",
+        };
+      }
       return {
         ok: true,
         data: {
@@ -282,7 +335,7 @@ export function validateLiveClientMessage(
           resumptionHandle,
           screenAwarenessEnabled: Boolean(obj.screenAwarenessEnabled),
           visualExplanationsEnabled: obj.visualExplanationsEnabled !== false,
-          quickDoubt: sanitizeQuickDoubt(obj.quickDoubt),
+          quickDoubt,
           screenMeta: sanitizeScreenMeta(obj.screenMeta),
           memories: sanitizeMemoriesInput(obj.memories),
         },
@@ -330,7 +383,16 @@ export function validateLiveClientMessage(
       return { ok: true, data: { type: "text", text } };
     }
 
-    case "context_update":
+    case "context_update": {
+      let quickDoubt: LiveQuickDoubtPayload | undefined;
+      try {
+        quickDoubt = sanitizeQuickDoubt(obj.quickDoubt);
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "Invalid selected image context.",
+        };
+      }
       return {
         ok: true,
         data: {
@@ -343,11 +405,12 @@ export function validateLiveClientMessage(
             typeof obj.visualExplanationsEnabled === "boolean"
               ? obj.visualExplanationsEnabled
               : undefined,
-          quickDoubt: sanitizeQuickDoubt(obj.quickDoubt),
+          quickDoubt,
           screenMeta: sanitizeScreenMeta(obj.screenMeta),
           memories: obj.memories !== undefined ? sanitizeMemoriesInput(obj.memories) : undefined,
         },
       };
+    }
 
     case "stop":
       return { ok: true, data: { type: "stop" } };
@@ -483,6 +546,7 @@ export function buildLiveConnectConfig(params: {
 export interface LiveSessionDebugSnapshot {
   hasLiveSession: boolean;
   hasEphemeralSnapshot: boolean;
+  hasSelectedImage: boolean;
   screenAwarenessEnabled: boolean;
   isClosing: boolean;
 }
@@ -578,15 +642,63 @@ export function attachLiveTutorWebSocket(
     let visualExplanationsEnabled = true;
     let lastVideoAt = 0;
     let latestEphemeralSnapshot: string | undefined;
+    let activeSelectedImage:
+      | { dataUrl: string; data: string; mimeType: string; sentDigest: string }
+      | undefined;
     let latestQuickDoubt: LiveQuickDoubtPayload | undefined;
     let latestScreenMeta: LiveScreenMetaPayload | undefined;
     let latestMemories: LiveMemoryContextInput[] = [];
     let latestLanguage: string | undefined;
+    const recentVisualToolResults = new Map<
+      string,
+      { at: number; result: Awaited<ReturnType<typeof generateVisualRectify>>; previewUrl?: string }
+    >();
+    const inFlightVisualToolCalls = new Set<string>();
+
+    function syncSelectedImageFromQuickDoubt(quickDoubt?: LiveQuickDoubtPayload): void {
+      if (!quickDoubt?.relatedImageDataUrl) {
+        activeSelectedImage = undefined;
+        return;
+      }
+      const parsed = sanitizeRelatedImageDataUrl(quickDoubt.relatedImageDataUrl);
+      if (!parsed) {
+        activeSelectedImage = undefined;
+        return;
+      }
+      const digest = `${parsed.mimeType}:${parsed.data.length}:${parsed.data.slice(0, 64)}`;
+      if (activeSelectedImage?.sentDigest === digest) {
+        return;
+      }
+      activeSelectedImage = {
+        dataUrl: parsed.dataUrl,
+        data: parsed.data,
+        mimeType: parsed.mimeType,
+        sentDigest: "",
+      };
+    }
+
+    function pushSelectedImageIfReady(session: Session | null): void {
+      if (!session || !isGeminiReady || isClosing || !activeSelectedImage) return;
+      const digest = `${activeSelectedImage.mimeType}:${activeSelectedImage.data.length}:${activeSelectedImage.data.slice(0, 64)}`;
+      if (activeSelectedImage.sentDigest === digest) return;
+      try {
+        session.sendRealtimeInput({
+          video: {
+            data: activeSelectedImage.data,
+            mimeType: activeSelectedImage.mimeType,
+          },
+        });
+        activeSelectedImage.sentDigest = digest;
+      } catch {
+        // ignore transient send failure
+      }
+    }
 
     function notifyState(): void {
       options.onSessionStateChange?.({
         hasLiveSession: liveSession !== null,
         hasEphemeralSnapshot: latestEphemeralSnapshot !== undefined,
+        hasSelectedImage: activeSelectedImage !== undefined,
         screenAwarenessEnabled,
         isClosing,
       });
@@ -628,13 +740,16 @@ export function attachLiveTutorWebSocket(
       clearInterval(heartbeatTimer);
       activeCleanups.delete(cleanupSession);
 
-      // Wipe ephemeral screen snapshot & context state immediately from memory
+      // Wipe ephemeral screen snapshot, selected image, & context state immediately from memory
       latestEphemeralSnapshot = undefined;
+      activeSelectedImage = undefined;
       latestQuickDoubt = undefined;
       latestScreenMeta = undefined;
       latestMemories = [];
       activeResumptionHandle = undefined;
       screenAwarenessEnabled = false;
+      recentVisualToolResults.clear();
+      inFlightVisualToolCalls.clear();
 
       if (liveSession) {
         try {
@@ -664,6 +779,53 @@ export function attachLiveTutorWebSocket(
             ? modeRaw
             : undefined;
 
+        const effectiveImageUrl =
+          activeSelectedImage?.dataUrl ||
+          (screenAwarenessEnabled ? latestEphemeralSnapshot : undefined);
+        const dedupeKey = `${mode || "auto"}:${promptArg.toLowerCase()}:${effectiveImageUrl ? effectiveImageUrl.length : 0}`;
+        const now = Date.now();
+        const cachedEntry = recentVisualToolResults.get(dedupeKey);
+
+        if (cachedEntry && now - cachedEntry.at < VISUAL_TOOL_DEDUPE_MS) {
+          if (liveSession && call.id && !isClosing) {
+            try {
+              liveSession.sendToolResponse({
+                functionResponses: [
+                  {
+                    id: call.id,
+                    name: call.name,
+                    response: {
+                      output: {
+                        shownOnScreen: true,
+                        deduplicated: true,
+                        title: cachedEntry.result.title,
+                        summary: cachedEntry.result.summary,
+                      },
+                    },
+                  },
+                ],
+              });
+            } catch {
+              // ignore
+            }
+          }
+          continue;
+        }
+
+        if (inFlightVisualToolCalls.has(dedupeKey)) {
+          continue;
+        }
+        inFlightVisualToolCalls.add(dedupeKey);
+
+        if (!isClosing) {
+          safeSendWs(ws, {
+            type: "visual_rectify_progress",
+            stage: mode === "diagram" ? "generating_diagram" : "preparing_visual",
+            prompt: promptArg,
+            mode,
+          });
+        }
+
         try {
           const result = await generateVisualRectify({
             prompt: promptArg,
@@ -672,19 +834,27 @@ export function attachLiveTutorWebSocket(
             sectionTitle: latestQuickDoubt?.sectionTitle || latestScreenMeta?.visibleHeading,
             nearbyContext:
               latestQuickDoubt?.nearbyContext || latestScreenMeta?.visibleTextSummary,
-            imageUrl: screenAwarenessEnabled ? latestEphemeralSnapshot : undefined,
+            imageUrl: effectiveImageUrl,
             language: latestLanguage,
             mode,
+          });
+
+          const snapshotPreviewUrl =
+            effectiveImageUrl && result.highlights.length > 0
+              ? effectiveImageUrl
+              : undefined;
+
+          recentVisualToolResults.set(dedupeKey, {
+            at: Date.now(),
+            result,
+            previewUrl: snapshotPreviewUrl,
           });
 
           if (!isClosing) {
             safeSendWs(ws, {
               type: "visual_rectify",
               data: result,
-              snapshotPreviewUrl:
-                screenAwarenessEnabled && result.highlights.length > 0
-                  ? latestEphemeralSnapshot
-                  : undefined,
+              snapshotPreviewUrl,
             });
           }
 
@@ -709,7 +879,19 @@ export function attachLiveTutorWebSocket(
               // ignore send errors on closing session
             }
           }
-        } catch {
+        } catch (err) {
+          const errorMessage =
+            err instanceof Error && err.message
+              ? err.message
+              : "Could not prepare the visual explanation right now.";
+          if (!isClosing) {
+            safeSendWs(ws, {
+              type: "visual_rectify_error",
+              message: errorMessage,
+              prompt: promptArg,
+              mode,
+            });
+          }
           if (liveSession && call.id && !isClosing) {
             try {
               liveSession.sendToolResponse({
@@ -727,6 +909,8 @@ export function attachLiveTutorWebSocket(
               // ignore
             }
           }
+        } finally {
+          inFlightVisualToolCalls.delete(dedupeKey);
         }
       }
     }
@@ -748,6 +932,7 @@ export function attachLiveTutorWebSocket(
       screenAwarenessEnabled = Boolean(startMsg.screenAwarenessEnabled);
       visualExplanationsEnabled = startMsg.visualExplanationsEnabled !== false;
       latestQuickDoubt = startMsg.quickDoubt;
+      syncSelectedImageFromQuickDoubt(latestQuickDoubt);
       latestScreenMeta = startMsg.screenMeta;
       latestMemories = startMsg.memories ?? [];
       latestLanguage = startMsg.language;
@@ -780,6 +965,7 @@ export function attachLiveTutorWebSocket(
 
             if (message.setupComplete) {
               isGeminiReady = true;
+              pushSelectedImageIfReady(liveSession);
               safeSendWs(ws, {
                 type: "ready",
                 resumed: Boolean(activeResumptionHandle),
@@ -1023,6 +1209,7 @@ export function attachLiveTutorWebSocket(
           }
           if (msg.quickDoubt) {
             latestQuickDoubt = msg.quickDoubt;
+            syncSelectedImageFromQuickDoubt(latestQuickDoubt);
           }
           if (msg.screenMeta) {
             latestScreenMeta = msg.screenMeta;
@@ -1032,6 +1219,7 @@ export function attachLiveTutorWebSocket(
           }
           notifyState();
           if (liveSession && isGeminiReady) {
+            pushSelectedImageIfReady(liveSession);
             try {
               liveSession.sendContextUpdate({
                 systemInstruction: buildLiveTutorSystemInstruction({

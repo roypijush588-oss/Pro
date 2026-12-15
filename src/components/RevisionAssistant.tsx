@@ -78,6 +78,7 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
   const studyActivity = useStore((state) => state.studyActivity);
   const addNote = useStore((state) => state.addNote);
   const recordStudyActivity = useStore((state) => state.recordStudyActivity);
+  const addToast = useStore((state) => state.addToast);
 
   const [tasks, setTasks] = useState<RevisionTask[]>(() => loadTasks());
   const [taskFilter, setTaskFilter] = useState<'all' | 'upcoming' | 'completed'>('all');
@@ -164,7 +165,10 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
   };
 
   const scheduleFromNote = (noteId: string, noteTitle: string, noteFolder: string) => {
-    if (tasks.some((t) => t.noteId === noteId && !t.completed)) return;
+    if (tasks.some((t) => t.noteId === noteId && !t.completed)) {
+      addToast({ title: 'Already in your revision plan', tone: 'info' });
+      return;
+    }
     const item: RevisionTask = {
       id: `rev-task-${Date.now()}`,
       title: `Revise ${noteTitle}`,
@@ -455,22 +459,33 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
               {todayFormatted}
             </span>
           </div>
-          <div className="flex items-center gap-1 bg-[#F4F6FA] dark:bg-[#0E1628] p-1 rounded-[9px]">
-            {(['all', 'upcoming', 'completed'] as const).map((tab) => (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 bg-[#F4F6FA] dark:bg-[#0E1628] p-1 rounded-[9px]">
+              {(['all', 'upcoming', 'completed'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setTaskFilter(tab)}
+                  className={cn(
+                    'px-2.5 py-1 rounded-[7px] text-[10px] font-bold capitalize transition-colors',
+                    taskFilter === tab
+                      ? 'bg-white dark:bg-[#162038] text-[#315FE8] dark:text-blue-300 shadow-xs'
+                      : 'text-[#748097] dark:text-slate-400'
+                  )}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+            {completedCount > 0 && (
               <button
-                key={tab}
                 type="button"
-                onClick={() => setTaskFilter(tab)}
-                className={cn(
-                  'px-2.5 py-1 rounded-[7px] text-[10px] font-bold capitalize transition-colors',
-                  taskFilter === tab
-                    ? 'bg-white dark:bg-[#162038] text-[#315FE8] dark:text-blue-300 shadow-xs'
-                    : 'text-[#748097] dark:text-slate-400'
-                )}
+                onClick={() => updateTasks(tasks.filter((t) => !t.completed))}
+                className="px-2.5 py-1 rounded-[7px] text-[10px] font-bold text-[#C94D5B] hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
               >
-                {tab}
+                Clear completed
               </button>
-            ))}
+            )}
           </div>
         </div>
 

@@ -145,3 +145,71 @@ export async function prepareMultipleImageDataUrls(
 
   return { urls: combined, addedNames, truncated };
 }
+
+/**
+ * Compresses and resizes a data:image/* Data URL so it safely fits within
+ * the Gemini Live WebSocket payload budget even on mobile connections.
+ */
+export async function compressImageDataUrlForLive(
+  dataUrl: string,
+  maxChars = 270_000,
+  maxDimension = 960
+): Promise<string> {
+  const trimmed = dataUrl.trim();
+  if (!trimmed.startsWith('data:image/')) {
+    return trimmed;
+  }
+
+  const normalizedMatch = trimmed.match(/^data:image\/(jpeg|jpg|png|webp);base64,/i);
+  if (normalizedMatch && trimmed.length <= maxChars) {
+    return trimmed;
+  }
+
+  try {
+    const img = await loadImageElement(trimmed);
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height) {
+      return trimmed;
+    }
+
+    const scale = Math.min(1, maxDimension / Math.max(width, height));
+    let targetW = Math.max(1, Math.round(width * scale));
+    let targetH = Math.max(1, Math.round(height * scale));
+
+    for (let pass = 0; pass < 3; pass++) {
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return trimmed;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      for (const quality of [0.82, 0.68, 0.54]) {
+        const candidate = canvas.toDataURL('image/jpeg', quality);
+        if (candidate.length <= maxChars) {
+          return candidate;
+        }
+      }
+
+      targetW = Math.max(320, Math.round(targetW * 0.72));
+      targetH = Math.max(320, Math.round(targetH * 0.72));
+    }
+
+    const fallbackCanvas = document.createElement('canvas');
+    fallbackCanvas.width = targetW;
+    fallbackCanvas.height = targetH;
+    const fallbackCtx = fallbackCanvas.getContext('2d');
+    if (!fallbackCtx) return trimmed;
+    fallbackCtx.fillStyle = '#ffffff';
+    fallbackCtx.fillRect(0, 0, targetW, targetH);
+    fallbackCtx.drawImage(img, 0, 0, targetW, targetH);
+    return fallbackCanvas.toDataURL('image/jpeg', 0.5);
+  } catch {
+    return trimmed;
+  }
+}
+

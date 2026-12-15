@@ -1,4 +1,4 @@
-import type { LiveConnectionState } from '../types/liveTutor';
+import type { LiveConnectionState, VisualRectifyProgressStage } from '../types/liveTutor';
 
 export const WS_READY_STATE_OPEN = 1;
 export const MAX_RECONNECT_ATTEMPTS = 3;
@@ -31,6 +31,9 @@ export interface ServerLiveEvent {
   nonRetryable?: boolean;
   recoverable?: boolean;
   snapshotPreviewUrl?: string;
+  stage?: VisualRectifyProgressStage;
+  prompt?: string;
+  mode?: string;
   handle?: string;
   resumable?: boolean;
   resumed?: boolean;

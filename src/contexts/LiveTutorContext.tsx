@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { extractLearningMemories } from '../lib/gemini';
+import { compressImageDataUrlForLive } from '../lib/imageUtils';
 import { useGeminiLive } from '../hooks/useGeminiLive';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useScreenAwareness } from '../hooks/useScreenAwareness';
@@ -8,7 +9,7 @@ import { useStore } from '../store/useStore';
 import { ScreenConsentModal } from '../components/liveTutor/ScreenConsentModal';
 import { BottomSheet } from '../components/ui/Modal';
 import { MemoryPanel } from '../components/liveTutor/MemoryPanel';
-import type { ScreenSnapshotPayload } from '../types/liveTutor';
+import type { QuickDoubtContext, ScreenSnapshotPayload } from '../types/liveTutor';
 
 export type LiveVoiceName = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
 export const LIVE_VOICE_OPTIONS: readonly LiveVoiceName[] = [
@@ -42,7 +43,13 @@ export interface LiveTutorContextValue extends ReturnType<typeof useGeminiLive> 
     resumeSharing: () => void;
     refreshSnapshot: () => Promise<ScreenSnapshotPayload | null>;
   };
-  startLive: (options?: { enableMic?: boolean; customPageTitle?: string }) => Promise<void>;
+  startLive: (options?: {
+    enableMic?: boolean;
+    customPageTitle?: string;
+    scope?: 'ask_pro' | 'study' | 'note';
+    miniChatSessionId?: string;
+    quickDoubt?: QuickDoubtContext | null;
+  }) => Promise<void>;
   endLive: () => Promise<void>;
   toggleScreenAwareness: () => void;
   openConsentModal: () => void;
@@ -101,40 +108,56 @@ export function LiveTutorProvider({
     onFrameCaptured: sendVideoFrame,
   });
 
-  // Sync active Pro route/page metadata automatically into live session when navigating across tabs
+  // Sync active Pro route/page metadata and selected Quick Doubt image automatically into live session
   const prevContextSigRef = useRef('');
   useEffect(() => {
     if (!isConnected) {
       prevContextSigRef.current = '';
       return;
     }
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      const summary = extractVisibleScreenTextSummary();
-      const sig = [
-        activeTab,
-        activePageTitle,
-        activeQuickDoubt?.id ?? '',
-        liveTutorSettings.screenAwareness ? '1' : '0',
-        liveTutorSettings.visualExplanations ? '1' : '0',
-        summary.visibleHeading,
-      ].join('|');
-      if (sig === prevContextSigRef.current) return;
-      prevContextSigRef.current = sig;
+      void (async () => {
+        const summary = extractVisibleScreenTextSummary();
+        const rawImage = activeQuickDoubt?.relatedImageDataUrl ?? '';
+        const sig = [
+          activeTab,
+          activePageTitle,
+          activeQuickDoubt?.id ?? '',
+          String(rawImage.length),
+          rawImage.slice(-24),
+          liveTutorSettings.screenAwareness ? '1' : '0',
+          liveTutorSettings.visualExplanations ? '1' : '0',
+          summary.visibleHeading,
+        ].join('|');
+        if (sig === prevContextSigRef.current) return;
+        prevContextSigRef.current = sig;
 
-      sendContextUpdate({
-        screenAwarenessEnabled: liveTutorSettings.screenAwareness,
-        visualExplanationsEnabled: liveTutorSettings.visualExplanations,
-        quickDoubt: activeQuickDoubt,
-        screenMeta: {
-          pageRoute: activeTab,
-          pageTitle: activePageTitle,
-          visibleHeading: summary.visibleHeading,
-          visibleTextSummary: summary.visibleTextSummary,
-        },
-      });
+        const compressedImage = rawImage
+          ? await compressImageDataUrlForLive(rawImage)
+          : undefined;
+        if (cancelled) return;
+
+        sendContextUpdate({
+          screenAwarenessEnabled: liveTutorSettings.screenAwareness,
+          visualExplanationsEnabled: liveTutorSettings.visualExplanations,
+          quickDoubt: activeQuickDoubt,
+          compressedRelatedImageDataUrl: compressedImage,
+          miniChatSessionId: activeQuickDoubt?.id,
+          screenMeta: {
+            pageRoute: activeTab,
+            pageTitle: activePageTitle,
+            visibleHeading: summary.visibleHeading,
+            visibleTextSummary: summary.visibleTextSummary,
+          },
+        });
+      })();
     }, 180);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [
     activePageTitle,
     activeQuickDoubt,
@@ -236,7 +259,13 @@ export function LiveTutorProvider({
   );
 
   const startLive = useCallback(
-    async (options?: { enableMic?: boolean; customPageTitle?: string }) => {
+    async (options?: {
+      enableMic?: boolean;
+      customPageTitle?: string;
+      scope?: 'ask_pro' | 'study' | 'note';
+      miniChatSessionId?: string;
+      quickDoubt?: QuickDoubtContext | null;
+    }) => {
       // Unlock playback synchronously BEFORE any checks or awaits
       prepareAudioPlayback();
 
@@ -257,10 +286,19 @@ export function LiveTutorProvider({
         return;
       }
 
+      const targetQuickDoubt =
+        options?.quickDoubt !== undefined ? options.quickDoubt : activeQuickDoubt;
       const summary = extractVisibleScreenTextSummary();
+      const compressedRelatedImageDataUrl = targetQuickDoubt?.relatedImageDataUrl
+        ? await compressImageDataUrlForLive(targetQuickDoubt.relatedImageDataUrl)
+        : undefined;
+
       await startSession({
         voiceName: selectedVoice,
-        quickDoubt: activeQuickDoubt,
+        quickDoubt: targetQuickDoubt,
+        compressedRelatedImageDataUrl,
+        voiceSessionScope: options?.scope ?? (activeTab === 'study' ? 'study' : 'ask_pro'),
+        miniChatSessionId: options?.miniChatSessionId ?? targetQuickDoubt?.id,
         screenMeta: {
           pageRoute: activeTab,
           pageTitle: options?.customPageTitle || activePageTitle,

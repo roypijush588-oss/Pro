@@ -40,6 +40,14 @@ function getStageStatusText(
       return 'Connecting...';
     case 'reconnecting':
       return 'Reconnecting...';
+    case 'understanding_context':
+      return 'Understanding your topic...';
+    case 'preparing_visual':
+      return 'Preparing your visual explanation...';
+    case 'generating_diagram':
+      return 'Generating diagram...';
+    case 'visual_ready':
+      return 'Visual explanation ready';
     case 'speaking':
       return 'Speaking';
     case 'thinking':
@@ -70,6 +78,9 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
     isMicMuted,
     isSpeakerMuted,
     isTutorSpeaking,
+    visualProgressStage,
+    visualError,
+    clearVisualError,
     micLevel,
     outputLevel,
     micPermissionDenied,
@@ -115,7 +126,10 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
     ? Math.max(0.2, outputLevel)
     : tutorActivityState === 'listening'
       ? Math.max(0.06, micLevel)
-      : tutorActivityState === 'thinking'
+      : tutorActivityState === 'thinking' ||
+          tutorActivityState === 'understanding_context' ||
+          tutorActivityState === 'preparing_visual' ||
+          tutorActivityState === 'generating_diagram'
         ? 0.24
         : 0;
 
@@ -170,6 +184,63 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
     }
   };
 
+  const handleRetryVisual = async (targetMsg?: LiveTranscriptMessage) => {
+    if (!liveTutorSettings.visualExplanations || !isOnline) return;
+    const retryPrompt =
+      targetMsg?.visualError?.prompt ||
+      visualError?.prompt ||
+      targetMsg?.text?.slice(0, 800) ||
+      activeQuickDoubt?.selectedText ||
+      'Explain the active problem visually.';
+    clearVisualError();
+    if (targetMsg) {
+      setVisualLoadingId(targetMsg.id);
+    }
+    try {
+      let imageUrl: string | undefined = activeQuickDoubt?.relatedImageDataUrl;
+      if (
+        !imageUrl &&
+        liveTutorSettings.screenAwareness &&
+        liveTutorSettings.screenConsentGranted
+      ) {
+        const snap =
+          screenAwareness.lastSnapshot ||
+          (await captureProAppViewport({
+            pageRoute: 'study',
+            pageTitle: 'AI Study',
+          }).catch(() => null));
+        if (snap) imageUrl = snap.imageDataUrl;
+      }
+
+      const result = await generateVisualRectifyApi({
+        prompt: retryPrompt,
+        selectedText: activeQuickDoubt?.selectedText,
+        pageTitle: activeQuickDoubt?.pageTitle || 'AI Study',
+        sectionTitle: activeQuickDoubt?.sectionTitle || subjectHint || 'Study Mode',
+        nearbyContext: activeQuickDoubt?.nearbyContext,
+        imageUrl,
+      });
+
+      if (targetMsg) {
+        updateLiveTranscriptMessage(targetMsg.id, {
+          visualRectify: result,
+          visualError: undefined,
+          ...(imageUrl && result.highlights.length > 0 ? { snapshotPreviewUrl: imageUrl } : {}),
+        });
+      }
+    } catch (err) {
+      addToast({
+        title: 'Visual explanation unavailable',
+        description: formatGeminiErrorMessage(err, 'Could not generate visual card right now.'),
+        tone: 'warning',
+      });
+    } finally {
+      if (targetMsg) {
+        setVisualLoadingId(null);
+      }
+    }
+  };
+
   const handleVisualizeLiveMessage = async (msg: LiveTranscriptMessage) => {
     if (!liveTutorSettings.visualExplanations || !isOnline) return;
     setVisualLoadingId(msg.id);
@@ -200,6 +271,7 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
 
       updateLiveTranscriptMessage(msg.id, {
         visualRectify: result,
+        visualError: undefined,
         ...(imageUrl && result.highlights.length > 0 ? { snapshotPreviewUrl: imageUrl } : {}),
       });
     } catch (err) {
@@ -379,7 +451,18 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
             </button>
           )}
 
-          {latestTutorVisual && (
+          {visualProgressStage && (
+            <div className="mx-auto inline-flex items-center gap-2 rounded-full border border-[#C7D6FA] dark:border-[#2C457A] bg-[#EDF2FF]/90 dark:bg-[#131E38] px-3.5 py-1.5 text-xs font-semibold text-[#192D5A] dark:text-blue-200 animate-pro-visual-enter">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#315FE8] dark:text-[#60A5FA]" />
+              <span>
+                {visualProgressStage === 'generating_diagram'
+                  ? 'Generating diagram...'
+                  : 'Preparing your visual explanation...'}
+              </span>
+            </div>
+          )}
+
+          {latestTutorVisual && !visualProgressStage && (
             <div className="pt-1">
               <button
                 type="button"
@@ -504,6 +587,21 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
                           result={lmsg.visualRectify}
                           snapshotPreviewUrl={lmsg.snapshotPreviewUrl}
                         />
+                      )}
+
+                      {lmsg.visualError && !lmsg.visualRectify && (
+                        <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
+                          <span>{lmsg.visualError.message}</span>
+                          <button
+                            type="button"
+                            disabled={visualLoadingId === lmsg.id}
+                            onClick={() => void handleRetryVisual(lmsg)}
+                            className="min-h-[30px] px-2.5 rounded-lg bg-rose-700 text-white font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>Retry</span>
+                          </button>
+                        </div>
                       )}
 
                       <div className="flex items-center gap-2 pt-1">

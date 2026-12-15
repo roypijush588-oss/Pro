@@ -45,8 +45,17 @@ import {
   type LiveSessionDebugSnapshot,
 } from '../server/liveTutorHandler.ts';
 import { createRateLimiter, type DistributedLimiterBackend } from '../server/rateLimiter.ts';
+import { translateBengaliStemQuery } from '../server/ai/imageRetrieval.ts';
 import type { ApiRequest, ApiResponse } from '../server/httpUtils.ts';
-import type { LearningMemoryItem, LiveConnectionState } from '../src/types/liveTutor.ts';
+import {
+  buildUnifiedAskProTimeline,
+  deriveTutorActivityState,
+} from '../src/lib/liveTutorHelpers.ts';
+import type {
+  LearningMemoryItem,
+  LiveConnectionState,
+  LiveTranscriptMessage,
+} from '../src/types/liveTutor.ts';
 import { useStore } from '../src/store/useStore.ts';
 
 function createMockReq(options: {
@@ -1031,6 +1040,279 @@ test('AskPro mini-chat store: starts a fresh new chat for each new topic while r
   assert.equal(useStore.getState().activeQuickDoubt, null);
   assert.equal(useStore.getState().miniChatMessages.length, 0);
 });
+
+// --- 6. Selected Image Context, Visual Rectify Progress/Error, Bengali Image Translation & Activity State ---
+
+test('liveTutorHandler: forwards selected image without Screen Awareness, emits visual_rectify_progress/error, and wipes ephemeral image on stop', async () => {
+  const validPngBase64 = Buffer.from('mock-png-diagram-bytes').toString('base64');
+  const validDataUrl = `data:image/png;base64,${validPngBase64}`;
+
+  // Validates clean image URL even with screenAwarenessEnabled: false
+  const parsedStart = validateLiveClientMessage(
+    JSON.stringify({
+      type: 'start',
+      voiceName: 'Zephyr',
+      screenAwarenessEnabled: false,
+      quickDoubt: {
+        selectedText: 'Explain this circuit diagram',
+        pageTitle: 'AI Study',
+        pageRoute: 'study',
+        relatedImageDataUrl: validDataUrl,
+        relatedImageAlt: 'Circuit diagram',
+      },
+    })
+  );
+  assert.equal(parsedStart.ok, true);
+  if (parsedStart.ok && parsedStart.data.type === 'start') {
+    assert.equal(parsedStart.data.quickDoubt?.relatedImageDataUrl, validDataUrl);
+  }
+
+  // Rejects unsafe SVG MIME / invalid base64 fail-closed
+  const unsafeImageStart = validateLiveClientMessage(
+    JSON.stringify({
+      type: 'start',
+      voiceName: 'Zephyr',
+      screenAwarenessEnabled: false,
+      quickDoubt: {
+        selectedText: 'Explain SVG attempt',
+        relatedImageDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      },
+    })
+  );
+  assert.equal(unsafeImageStart.ok, false);
+
+  const sentRealtimeInputs: unknown[] = [];
+  const sentToolResponses: unknown[] = [];
+  const stateSnapshots: LiveSessionDebugSnapshot[] = [];
+  let triggerToolCallFn: (() => void) | null = null;
+
+  const testServer = createServer();
+  const wss = attachLiveTutorWebSocket(testServer, {
+    connectionLifetimeMs: 20_000,
+    heartbeatIntervalMs: 5_000,
+    onSessionStateChange: (snap) => stateSnapshots.push(snap),
+    liveAiFactory: () => ({
+      live: {
+        async connect(params: {
+          callbacks: {
+            onopen?: () => void;
+            onmessage?: (msg: unknown) => void;
+          };
+        }) {
+          setTimeout(() => {
+            params.callbacks.onopen?.();
+            params.callbacks.onmessage?.({ setupComplete: {} });
+          }, 5);
+          triggerToolCallFn = () => {
+            params.callbacks.onmessage?.({
+              toolCall: {
+                functionCalls: [
+                  {
+                    id: 'call-vis-1',
+                    name: 'request_visual_rectify',
+                    args: { prompt: 'Draw a circuit diagram', mode: 'diagram' },
+                  },
+                ],
+              },
+            });
+          };
+          return {
+            sendRealtimeInput(payload: unknown) {
+              sentRealtimeInputs.push(payload);
+            },
+            sendContextUpdate() {},
+            sendToolResponse(resp: unknown) {
+              sentToolResponses.push(resp);
+            },
+            close() {},
+          } as never;
+        },
+      } as never,
+    }),
+  });
+
+  await new Promise<void>((resolve) => testServer.listen(0, '127.0.0.1', () => resolve()));
+  const address = testServer.address();
+  assert.ok(address && typeof address === 'object');
+
+  try {
+    const clientWs = new WebSocket(`ws://127.0.0.1:${address.port}${LIVE_TUTOR_WS_PATH}`);
+    const receivedMessages: Array<Record<string, unknown>> = [];
+    clientWs.on('message', (data) => {
+      receivedMessages.push(JSON.parse(data.toString()) as Record<string, unknown>);
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      clientWs.once('open', () => resolve());
+      clientWs.once('error', reject);
+    });
+
+    clientWs.send(
+      JSON.stringify({
+        type: 'start',
+        voiceName: 'Zephyr',
+        screenAwarenessEnabled: false,
+        quickDoubt: {
+          selectedText: 'Explain this attached diagram',
+          relatedImageDataUrl: validDataUrl,
+        },
+      })
+    );
+
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (receivedMessages.some((m) => m.type === 'ready')) resolve();
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+
+    // Selected image pushed into live model session even though Screen Awareness is OFF
+    assert.equal(
+      sentRealtimeInputs.some((p) => {
+        const vid = (p as { video?: { data?: string; mimeType?: string } }).video;
+        return vid?.data === validPngBase64 && vid?.mimeType === 'image/png';
+      }),
+      true
+    );
+
+    // Viewport snapshot remains blocked while Screen Awareness is OFF
+    clientWs.send(
+      JSON.stringify({
+        type: 'video',
+        data: Buffer.from('viewport-bytes').toString('base64'),
+        mimeType: 'image/jpeg',
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(stateSnapshots.some((s) => s.hasEphemeralSnapshot), false);
+    assert.equal(stateSnapshots.some((s) => s.hasSelectedImage), true);
+
+    // Invoke visual tool call -> emits visual_rectify_progress (generating_diagram)
+    triggerToolCallFn?.();
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        const hasProgress = receivedMessages.some((m) => m.type === 'visual_rectify_progress');
+        const hasOutcome = receivedMessages.some(
+          (m) => m.type === 'visual_rectify' || m.type === 'visual_rectify_error'
+        );
+        if (hasProgress && hasOutcome) resolve();
+        else setTimeout(check, 10);
+      };
+      check();
+    });
+
+    const progressEvent = receivedMessages.find((m) => m.type === 'visual_rectify_progress');
+    assert.equal(progressEvent?.stage, 'generating_diagram');
+    assert.equal(sentToolResponses.length, 1);
+
+    // Stop wipes selected image immediately
+    clientWs.send(JSON.stringify({ type: 'stop' }));
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (receivedMessages.some((m) => m.type === 'closed')) resolve();
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+
+    const finalSnapshot = stateSnapshots[stateSnapshots.length - 1];
+    assert.equal(finalSnapshot?.hasSelectedImage, false);
+    assert.equal(finalSnapshot?.hasEphemeralSnapshot, false);
+
+    clientWs.close();
+  } finally {
+    wss.close();
+    await new Promise<void>((resolve) => testServer.close(() => resolve()));
+  }
+});
+
+test('imageRetrieval: translates Bengali STEM diagram queries to clean English fallback queries', () => {
+  assert.equal(translateBengaliStemQuery('মাইটোকন্ড্রিয়া এর গঠন'), 'mitochondria diagram');
+  assert.equal(translateBengaliStemQuery('সালোকসংশ্লেষ প্রক্রিয়া'), 'photosynthesis process diagram');
+  assert.equal(translateBengaliStemQuery('ওহমের সূত্র ব্যাখ্যা'), 'ohms law electric circuit');
+  assert.equal(translateBengaliStemQuery('convex lens ray diagram'), null);
+});
+
+test('deriveTutorActivityState & buildUnifiedAskProTimeline: handles all AI states and merges session-scoped timelines chronologically', () => {
+  assert.equal(
+    deriveTutorActivityState({
+      connectionState: 'connected',
+      isTutorSpeaking: false,
+      isThinking: false,
+      isMicMuted: false,
+      isMicActive: true,
+      visualProgressStage: 'generating_diagram',
+      isVisualReadyPulse: false,
+      isUnderstandingContext: false,
+    }),
+    'generating_diagram'
+  );
+  assert.equal(
+    deriveTutorActivityState({
+      connectionState: 'connected',
+      isTutorSpeaking: false,
+      isThinking: false,
+      isMicMuted: false,
+      isMicActive: true,
+      visualProgressStage: null,
+      isVisualReadyPulse: false,
+      isUnderstandingContext: true,
+    }),
+    'understanding_context'
+  );
+  assert.equal(
+    deriveTutorActivityState({
+      connectionState: 'connected',
+      isTutorSpeaking: false,
+      isThinking: false,
+      isMicMuted: false,
+      isMicActive: true,
+      visualProgressStage: null,
+      isVisualReadyPulse: true,
+      isUnderstandingContext: false,
+    }),
+    'visual_ready'
+  );
+
+  const miniMsgs: LiveTranscriptMessage[] = [
+    { id: 'm1', role: 'user', text: 'Explain Ohm law', timestamp: 100, source: 'text' },
+    { id: 'm2', role: 'model', text: 'V = IR.', timestamp: 300, source: 'text' },
+  ];
+  const voiceMsgs: LiveTranscriptMessage[] = [
+    {
+      id: 'v1',
+      role: 'user',
+      text: 'Show diagram',
+      timestamp: 200,
+      source: 'voice',
+      miniChatSessionId: 'session-A',
+    },
+    {
+      id: 'v-other',
+      role: 'model',
+      text: 'Old session message',
+      timestamp: 250,
+      source: 'voice',
+      miniChatSessionId: 'session-OTHER',
+    },
+    {
+      id: 'm2',
+      role: 'model',
+      text: 'Duplicate ID should not repeat',
+      timestamp: 300,
+      source: 'voice',
+      miniChatSessionId: 'session-A',
+    },
+  ];
+
+  const merged = buildUnifiedAskProTimeline(miniMsgs, voiceMsgs, 'session-A');
+  assert.deepEqual(
+    merged.map((m) => m.id),
+    ['m1', 'v1', 'm2']
+  );
+});
+
 
 
 

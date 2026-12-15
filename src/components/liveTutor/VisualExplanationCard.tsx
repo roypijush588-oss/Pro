@@ -66,19 +66,26 @@ export function VisualExplanationCard({
     result.highlights.length > 0 || result.arrows.length > 0 || result.labels.length > 0;
 
   const [viewMode, setViewMode] = useState<RectifyViewMode>('explained');
+  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+
+  React.useEffect(() => {
+    setImageLoadFailed(false);
+  }, [snapshotPreviewUrl]);
+
+  const effectiveHasSnapshot = hasSnapshot && !imageLoadFailed;
 
   const tabs = useMemo(() => {
     const available: Array<{ id: RectifyViewMode; label: string; icon: React.ReactNode }> = [
       { id: 'explained', label: 'Explained', icon: <Sparkles className="w-3.5 h-3.5" /> },
     ];
-    if (hasSnapshot || hasComparison) {
+    if (effectiveHasSnapshot || hasComparison) {
       available.push({
         id: 'compare',
         label: 'Compare',
         icon: <Columns2 className="w-3.5 h-3.5" />,
       });
     }
-    if (hasSnapshot) {
+    if (effectiveHasSnapshot) {
       available.push({
         id: 'original',
         label: 'Original',
@@ -86,16 +93,17 @@ export function VisualExplanationCard({
       });
     }
     return available;
-  }, [hasComparison, hasSnapshot]);
+  }, [hasComparison, effectiveHasSnapshot]);
 
   const renderAnnotatedImage = (showOverlays: boolean) => {
-    if (!hasSnapshot || !snapshotPreviewUrl) return null;
+    if (!effectiveHasSnapshot || !snapshotPreviewUrl) return null;
     return (
       <div className="space-y-2.5">
         <div className="relative w-full overflow-hidden rounded-xl border border-[#DCE3F0] dark:border-[#24324D] bg-[#0B1221]">
           <img
             src={snapshotPreviewUrl}
             alt={result.title}
+            onError={() => setImageLoadFailed(true)}
             className="block w-full h-auto max-h-[340px] object-contain mx-auto select-none"
           />
           {showOverlays && hasAnnotations && (
@@ -245,7 +253,7 @@ export function VisualExplanationCard({
 
   return (
     <section
-      className="my-3 rounded-2xl border border-[#DCE3F0] dark:border-[#24324D] bg-[#F8FAFE] dark:bg-[#0F172A] overflow-hidden shadow-xs"
+      className="animate-pro-visual-enter my-3 rounded-2xl border border-[#DCE3F0] dark:border-[#24324D] bg-[#F8FAFE] dark:bg-[#0F172A] overflow-hidden shadow-xs"
       aria-label={`Pro Visual Rectify: ${result.title}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[#E6ECF7] dark:border-[#24324D] bg-[#EDF2FF]/70 dark:bg-[#131C31]">
@@ -304,7 +312,7 @@ export function VisualExplanationCard({
 
         {viewMode === 'compare' && (
           <div className="space-y-3">
-            {hasSnapshot && (
+            {effectiveHasSnapshot && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <div className="text-xs font-semibold text-[#475569] dark:text-slate-400">

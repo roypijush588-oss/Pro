@@ -63,6 +63,8 @@ export function HomeworkSolver() {
   const handleClearAll = () => {
     setText('');
     setImageUrls([]);
+    setSolution(null);
+    setSolutionTitle('');
     setErrorMessage(null);
   };
 
@@ -277,6 +279,7 @@ export function HomeworkSolver() {
 
             <SecondaryButton
               onClick={handleClearAll}
+              disabled={!text.trim() && imageUrls.length === 0 && !solution && !errorMessage}
               leftIcon={<Trash2 className="w-3.5 h-3.5" />}
               className="!min-h-[36px] !rounded-[10px] !px-3 !text-[11px] !font-bold"
             >

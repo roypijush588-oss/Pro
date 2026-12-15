@@ -104,9 +104,23 @@
       .animate-gemini-breathe {
         animation: gemini-orb-breathe 3.2s ease-in-out infinite;
       }
+      @keyframes pro-visual-enter {
+        from {
+          opacity: 0;
+          transform: translateY(6px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      .animate-pro-visual-enter {
+        animation: pro-visual-enter 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
       @media (prefers-reduced-motion: reduce) {
         .animate-gemini-spin,
-        .animate-gemini-breathe {
+        .animate-gemini-breathe,
+        .animate-pro-visual-enter {
           animation: none !important;
         }
       }

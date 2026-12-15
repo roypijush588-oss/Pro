@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
 import { useStore } from '../store/useStore';
 import { generateQuiz, formatGeminiErrorMessage } from '../lib/gemini';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -16,6 +15,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Award,
+  Trash2,
 } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
 import { MathContent } from './MathContent';
@@ -42,10 +42,10 @@ interface ExamScoreRecord {
 const EXAM_SCORES_KEY = 'pro-exam-scores';
 
 const EXAM_SUBJECTS = [
-  { id: 'Mathematics', short: 'M', desc: 'Algebra, Geometry, Trigonometry', badgeBg: 'bg-[#EDF1FF] text-[#4863D3]' },
-  { id: 'Physical Science', short: 'PS', desc: 'Light, Electricity, Chemistry', badgeBg: 'bg-[#E8F5F6] text-[#267F87]' },
-  { id: 'Life Science', short: 'LS', desc: 'Coordination, Genetics, Ecology', badgeBg: 'bg-[#EFF7ED] text-[#4C8751]' },
-  { id: 'History', short: 'H', desc: 'Modern India & World Movements', badgeBg: 'bg-[#FFF1E5] text-[#B87529]' },
+  { id: 'Mathematics', short: 'M', desc: 'Algebra, Geometry, Trigonometry', badgeBg: 'bg-[#EDF1FF] text-[#4863D3] dark:bg-blue-500/20 dark:text-blue-300' },
+  { id: 'Physical Science', short: 'PS', desc: 'Light, Electricity, Chemistry', badgeBg: 'bg-[#E8F5F6] text-[#267F87] dark:bg-teal-500/20 dark:text-teal-300' },
+  { id: 'Life Science', short: 'LS', desc: 'Coordination, Genetics, Ecology', badgeBg: 'bg-[#EFF7ED] text-[#4C8751] dark:bg-emerald-500/20 dark:text-emerald-300' },
+  { id: 'History', short: 'H', desc: 'Modern India & World Movements', badgeBg: 'bg-[#FFF1E5] text-[#B87529] dark:bg-amber-500/20 dark:text-amber-300' },
 ];
 
 function loadSavedScores(): ExamScoreRecord[] {
@@ -66,6 +66,7 @@ export function ExamBoosterView() {
     activeQuizSetId,
     setActiveQuizSetId,
     addQuizSet,
+    deleteQuizSet,
     recordStudyActivity,
   } = useStore();
 
@@ -466,7 +467,9 @@ export function ExamBoosterView() {
                 value={String(durationMinutes)}
                 onChange={(e) => setDurationMinutes(Number(e.target.value))}
               >
+                <option value="10">10 minutes</option>
                 <option value="15">15 minutes</option>
+                <option value="20">20 minutes</option>
                 <option value="30">30 minutes</option>
                 <option value="45">45 minutes</option>
                 <option value="90">90 minutes</option>
@@ -552,33 +555,50 @@ export function ExamBoosterView() {
               {quizSets.map((set) => {
                 const previousScore = savedScores.find((s) => s.quizId === set.id);
                 return (
-                  <motion.button
+                  <div
                     key={set.id}
-                    type="button"
-                    whileTap={{ scale: 0.985 }}
-                    onClick={() => {
-                      setCurrentSetId(set.id);
-                      setActiveQuizSetId(set.id);
-                      setAnswers({});
-                      setFlaggedIndices([]);
-                      setPhase('instructions');
-                    }}
-                    className="text-left bg-white dark:bg-[#131C31] p-4 rounded-[18px] border border-[#E7EBF3] dark:border-[#24324D] shadow-[0_4px_18px_rgba(25,41,74,0.045)] hover:border-[#315FE8] dark:hover:border-[#3B82F6]/60 transition-colors space-y-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
+                    className="relative bg-white dark:bg-[#131C31] rounded-[18px] border border-[#E7EBF3] dark:border-[#24324D] shadow-[0_4px_18px_rgba(25,41,74,0.045)] hover:border-[#315FE8] dark:hover:border-[#3B82F6]/60 transition-colors flex items-stretch"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <h4 className="font-display font-bold text-sm text-[#172033] dark:text-slate-100 line-clamp-2">
-                        {set.title}
-                      </h4>
-                      {previousScore && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-300 shrink-0 tabular-nums">
-                          {previousScore.pct}%
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-[#748097] dark:text-slate-400 tabular-nums">
-                      {set.questions.length} question{set.questions.length === 1 ? '' : 's'}
-                    </p>
-                  </motion.button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCurrentSetId(set.id);
+                        setActiveQuizSetId(set.id);
+                        setAnswers({});
+                        setFlaggedIndices([]);
+                        setPhase('instructions');
+                      }}
+                      className="flex-1 min-w-0 p-4 text-left space-y-2 rounded-l-[18px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <h4 className="font-display font-bold text-sm text-[#172033] dark:text-slate-100 line-clamp-2">
+                          {set.title}
+                        </h4>
+                        {previousScore && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-300 shrink-0 tabular-nums">
+                            {previousScore.pct}%
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#748097] dark:text-slate-400 tabular-nums">
+                        {set.questions.length} question{set.questions.length === 1 ? '' : 's'}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (currentSetId === set.id) {
+                          setCurrentSetId(null);
+                        }
+                        deleteQuizSet(set.id);
+                      }}
+                      aria-label={`Delete ${set.title}`}
+                      title="Delete paper"
+                      className="px-3 text-[#94A3B8] hover:text-rose-600 dark:hover:text-rose-400 rounded-r-[18px] inline-flex items-center justify-center shrink-0 transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -653,9 +673,11 @@ export function ExamBoosterView() {
                 onChange={(e) => setDurationMinutes(Number(e.target.value))}
               >
                 <option value="10">10 minutes</option>
+                <option value="15">15 minutes</option>
                 <option value="20">20 minutes</option>
                 <option value="30">30 minutes</option>
                 <option value="45">45 minutes</option>
+                <option value="90">90 minutes</option>
               </SelectField>
             </div>
             <PrimaryButton

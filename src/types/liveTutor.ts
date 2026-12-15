@@ -32,6 +32,12 @@ export interface LiveTutorSettings {
   screenConsentGranted: boolean;
 }
 
+export interface QuickDoubtAttachment {
+  id: string;
+  dataUrl: string;
+  alt?: string;
+}
+
 export interface QuickDoubtContext {
   id: string;
   selectedText: string;
@@ -41,6 +47,7 @@ export interface QuickDoubtContext {
   nearbyContext: string;
   relatedImageDataUrl?: string;
   relatedImageAlt?: string;
+  attachments?: QuickDoubtAttachment[];
   subjectHint?: string;
   createdAt: number;
   skipAutoExplain?: boolean;
@@ -113,6 +120,16 @@ export interface VisualRectifyResult {
   comparison?: VisualComparison;
 }
 
+export type VisualRectifyProgressStage =
+  | 'preparing_visual'
+  | 'generating_diagram';
+
+export interface VisualErrorPayload {
+  message: string;
+  prompt?: string;
+  mode?: string;
+}
+
 export interface LiveTranscriptMessage {
   id: string;
   role: 'user' | 'model' | 'system';
@@ -120,9 +137,13 @@ export interface LiveTranscriptMessage {
   timestamp: number;
   source: 'voice' | 'text' | 'quick_doubt' | 'screen';
   visualRectify?: VisualRectifyResult;
+  visualError?: VisualErrorPayload;
   snapshotPreviewUrl?: string;
   quickDoubt?: QuickDoubtContext;
+  followUps?: string[];
   isPartial?: boolean;
+  voiceSessionScope?: 'ask_pro' | 'study' | 'note';
+  miniChatSessionId?: string;
 }
 
 export type LiveConnectionState =
@@ -140,6 +161,10 @@ export type TutorLiveActivityState =
   | 'listening'
   | 'thinking'
   | 'speaking'
+  | 'understanding_context'
+  | 'preparing_visual'
+  | 'generating_diagram'
+  | 'visual_ready'
   | 'muted'
   | 'error'
   | 'closed';

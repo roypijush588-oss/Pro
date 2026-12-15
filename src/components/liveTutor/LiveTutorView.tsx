@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Brain,
   Maximize2,
@@ -7,10 +7,12 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useGeminiLive } from '../../hooks/useGeminiLive';
-import { useScreenAwareness } from '../../hooks/useScreenAwareness';
 import {
-  extractLearningMemories,
+  LIVE_VOICE_OPTIONS,
+  type LiveVoiceName,
+  useLiveTutor,
+} from '../../contexts/LiveTutorContext';
+import {
   formatGeminiErrorMessage,
   generateVisualRectify as generateVisualRectifyApi,
   solveLiveDoubt,
@@ -29,7 +31,6 @@ import { LiveContextCard } from './LiveContextCard';
 import { LiveTutorChat } from './LiveTutorChat';
 import { LiveTutorControls } from './LiveTutorControls';
 import { MemoryPanel } from './MemoryPanel';
-import { ScreenConsentModal } from './ScreenConsentModal';
 
 interface LiveTutorViewProps {
   variant?: 'page' | 'drawer';
@@ -39,8 +40,6 @@ interface LiveTutorViewProps {
   onExpandToPage?: () => void;
 }
 
-const VOICE_OPTIONS = ['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir'] as const;
-
 export function LiveTutorView({
   variant = 'drawer',
   currentRoute = 'study',
@@ -49,7 +48,6 @@ export function LiveTutorView({
   onExpandToPage,
 }: LiveTutorViewProps) {
   const liveTutorSettings = useStore((s) => s.liveTutorSettings);
-  const setLiveTutorSetting = useStore((s) => s.setLiveTutorSetting);
   const activeQuickDoubt = useStore((s) => s.activeQuickDoubt);
   const setActiveQuickDoubt = useStore((s) => s.setActiveQuickDoubt);
   const liveTranscript = useStore((s) => s.liveTranscript);
@@ -59,8 +57,6 @@ export function LiveTutorView({
   const memories = useStore((s) => s.memories);
   const pendingMemorySuggestions = useStore((s) => s.pendingMemorySuggestions);
   const lastExtractedTranscriptKey = useStore((s) => s.lastExtractedTranscriptKey);
-  const setLastExtractedTranscriptKey = useStore((s) => s.setLastExtractedTranscriptKey);
-  const addMemories = useStore((s) => s.addMemories);
   const approveMemorySuggestion = useStore((s) => s.approveMemorySuggestion);
   const dismissMemorySuggestion = useStore((s) => s.dismissMemorySuggestion);
   const touchMemoriesUsed = useStore((s) => s.touchMemoriesUsed);
@@ -68,11 +64,8 @@ export function LiveTutorView({
   const addToast = useStore((s) => s.addToast);
 
   const [activeSubTab, setActiveSubTab] = useState<'chat' | 'memory'>('chat');
-  const [selectedVoice, setSelectedVoice] = useState<string>('Zephyr');
-  const [isConsentModalOpen, setIsConsentModalOpen] = useState(false);
   const [isSolvingText, setIsSolvingText] = useState(false);
   const [visualLoadingId, setVisualLoadingId] = useState<string | null>(null);
-  const [isExtractingMemories, setIsExtractingMemories] = useState(false);
 
   const {
     connectionState,
@@ -81,178 +74,42 @@ export function LiveTutorView({
     isMicMuted,
     isSpeakerMuted,
     isTutorSpeaking,
+    visualProgressStage,
+    clearVisualError,
     micLevel,
     micPermissionDenied,
     errorMessage,
-    startSession,
-    endSession,
+    selectedVoice,
+    setSelectedVoice,
+    screenAwareness,
+    isExtractingMemories,
+    startLive,
+    endLive,
     toggleMicMute,
     toggleSpeakerMute,
+    toggleScreenAwareness,
     sendTextMessage,
-    sendVideoFrame,
-    sendContextUpdate,
-  } = useGeminiLive();
-
-  const screenAwareness = useScreenAwareness({
-    enabled: liveTutorSettings.screenAwareness,
-    consentGranted: liveTutorSettings.screenConsentGranted,
-    sessionActive: isConnected,
-    pageRoute: currentRoute,
-    pageTitle: currentPageTitle,
-    intervalMs: 3000,
-    onFrameCaptured: (snapshot) => {
-      sendVideoFrame(snapshot);
-    },
-  });
-
-  // Notify an active Live Voice session whenever Quick Doubt or Screen Awareness settings update
-  const prevDoubtIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!isConnected) {
-      prevDoubtIdRef.current = activeQuickDoubt?.id ?? null;
-      return;
-    }
-    const nextDoubtId = activeQuickDoubt?.id ?? null;
-    if (nextDoubtId !== prevDoubtIdRef.current) {
-      prevDoubtIdRef.current = nextDoubtId;
-      sendContextUpdate({
-        screenAwarenessEnabled: liveTutorSettings.screenAwareness,
-        visualExplanationsEnabled: liveTutorSettings.visualExplanations,
-        quickDoubt: activeQuickDoubt,
-      });
-    }
-  }, [
-    activeQuickDoubt,
-    isConnected,
-    liveTutorSettings.screenAwareness,
-    liveTutorSettings.visualExplanations,
-    sendContextUpdate,
-  ]);
-
-  useEffect(() => {
-    if (!isConnected) return;
-    sendContextUpdate({
-      screenAwarenessEnabled: liveTutorSettings.screenAwareness,
-      visualExplanationsEnabled: liveTutorSettings.visualExplanations,
-    });
-  }, [
-    isConnected,
-    liveTutorSettings.screenAwareness,
-    liveTutorSettings.visualExplanations,
-    sendContextUpdate,
-  ]);
+    extractMemoriesFromTranscript,
+  } = useLiveTutor();
 
   const handleToggleScreenAwareness = () => {
-    if (!liveTutorSettings.screenAwareness) {
-      if (!liveTutorSettings.screenConsentGranted) {
-        setIsConsentModalOpen(true);
-        return;
-      }
-      setLiveTutorSetting('screenAwareness', true);
-    } else {
-      setLiveTutorSetting('screenAwareness', false);
-    }
-  };
-
-  const handleAcceptConsent = () => {
-    setLiveTutorSetting('screenConsentGranted', true);
-    setLiveTutorSetting('screenAwareness', true);
-    setIsConsentModalOpen(false);
+    toggleScreenAwareness();
   };
 
   const handleStartLive = async () => {
-    const summary = extractVisibleScreenTextSummary();
-    await startSession({
-      voiceName: selectedVoice,
+    await startLive({
+      customPageTitle: currentPageTitle,
+      scope: 'study',
       quickDoubt: activeQuickDoubt,
-      screenMeta: {
-        pageRoute: currentRoute,
-        pageTitle: currentPageTitle,
-        visibleHeading: summary.visibleHeading,
-        visibleTextSummary: summary.visibleTextSummary,
-      },
-      enableMic: true,
     });
   };
 
-  const handleExtractMemories = useCallback(
-    async (options?: { manual?: boolean }) => {
-      if (!liveTutorSettings.persistentMemory || isExtractingMemories) {
-        return;
-      }
-      const finalized = liveTranscript.filter((m) => !m.isPartial && m.text.trim().length > 0);
-      if (finalized.length < 2) {
-        return;
-      }
-      const transcriptKey = `${finalized.length}:${finalized[finalized.length - 1]?.id ?? ''}`;
-      if (!options?.manual && transcriptKey === lastExtractedTranscriptKey) {
-        return;
-      }
-
-      setIsExtractingMemories(true);
-      try {
-        const summaryText = finalized
-          .slice(-14)
-          .map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.text}`)
-          .join('\n');
-        const extracted = await extractLearningMemories({
-          conversationSummary: summaryText,
-          subjectHint: activeQuickDoubt?.subjectHint || currentPageTitle,
-        });
-        setLastExtractedTranscriptKey(transcriptKey);
-
-        if (extracted.length > 0) {
-          const addedCount = addMemories(extracted, {
-            respectDismissed: !options?.manual,
-          });
-          if (addedCount > 0) {
-            addToast({
-              title: `Saved ${addedCount} learning memor${addedCount > 1 ? 'ies' : 'y'}`,
-              description: 'Pro will use this automatically in future sessions.',
-              tone: 'success',
-            });
-          } else if (options?.manual) {
-            addToast({
-              title: 'Learning memory is already up to date',
-              tone: 'info',
-            });
-          }
-        } else if (options?.manual) {
-          addToast({
-            title: 'No new durable memories found',
-            description: 'Your saved learning memory is already up to date.',
-            tone: 'info',
-          });
-        }
-      } catch {
-        if (options?.manual) {
-          addToast({
-            title: 'Could not extract memories right now',
-            tone: 'warning',
-          });
-        }
-      } finally {
-        setIsExtractingMemories(false);
-      }
-    },
-    [
-      activeQuickDoubt?.subjectHint,
-      addMemories,
-      addToast,
-      currentPageTitle,
-      isExtractingMemories,
-      lastExtractedTranscriptKey,
-      liveTranscript,
-      liveTutorSettings.persistentMemory,
-      setLastExtractedTranscriptKey,
-    ]
-  );
+  const handleExtractMemories = async (options?: { manual?: boolean }) => {
+    await extractMemoriesFromTranscript(currentPageTitle, options);
+  };
 
   const handleEndLive = async () => {
-    await endSession();
-    if (liveTutorSettings.persistentMemory && liveTranscript.length >= 3) {
-      void handleExtractMemories();
-    }
+    await endLive();
   };
 
   const runDoubtQuery = async (params: {
@@ -357,6 +214,7 @@ export function LiveTutorView({
 
   const handleVisualizeMessage = async (msg: LiveTranscriptMessage) => {
     if (!liveTutorSettings.visualExplanations) return;
+    clearVisualError();
     setVisualLoadingId(msg.id);
     try {
       let imageUrl: string | undefined = activeQuickDoubt?.relatedImageDataUrl;
@@ -375,7 +233,9 @@ export function LiveTutorView({
       }
 
       const result = await generateVisualRectifyApi({
-        prompt: `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
+        prompt:
+          msg.visualError?.prompt ||
+          `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
         selectedText: activeQuickDoubt?.selectedText,
         pageTitle: activeQuickDoubt?.pageTitle || currentPageTitle,
         sectionTitle: activeQuickDoubt?.sectionTitle,
@@ -385,6 +245,7 @@ export function LiveTutorView({
 
       updateLiveTranscriptMessage(msg.id, {
         visualRectify: result,
+        visualError: undefined,
         ...(imageUrl && result.highlights.length > 0 ? { snapshotPreviewUrl: imageUrl } : {}),
       });
     } catch (err) {
@@ -479,12 +340,12 @@ export function LiveTutorView({
 
           <select
             value={selectedVoice}
-            onChange={(e) => setSelectedVoice(e.target.value)}
+            onChange={(e) => setSelectedVoice(e.target.value as LiveVoiceName)}
             disabled={isConnected}
             aria-label="Tutor voice selection"
             className="min-h-[36px] rounded-xl border border-[#DCE3F0] dark:border-[#24324D] bg-white dark:bg-[#131C31] px-2 text-xs font-medium text-[#172033] dark:text-slate-100 disabled:opacity-50"
           >
-            {VOICE_OPTIONS.map((v) => (
+            {LIVE_VOICE_OPTIONS.map((v) => (
               <option key={v} value={v}>
                 {v} Voice
               </option>
@@ -569,6 +430,7 @@ export function LiveTutorView({
               messages={liveTranscript}
               isSolvingText={isSolvingText}
               isTutorSpeaking={isTutorSpeaking}
+              visualProgressStage={visualProgressStage}
               visualExplanationsEnabled={liveTutorSettings.visualExplanations}
               persistentMemoryEnabled={liveTutorSettings.persistentMemory}
               pendingSuggestions={pendingMemorySuggestions}
@@ -581,6 +443,8 @@ export function LiveTutorView({
               })()}
               visualLoadingId={visualLoadingId}
               onVisualizeMessage={(m) => void handleVisualizeMessage(m)}
+              onRetryVisual={(m) => void handleVisualizeMessage(m)}
+              onSelectFollowUp={(q) => void runDoubtQuery({ question: q, source: 'text' })}
               onExtractMemories={() => void handleExtractMemories({ manual: true })}
               onApproveMemory={approveMemorySuggestion}
               onDismissMemory={dismissMemorySuggestion}
@@ -616,12 +480,6 @@ export function LiveTutorView({
           onSubmitText={(txt) => void runDoubtQuery({ question: txt, source: 'text' })}
         />
       )}
-
-      <ScreenConsentModal
-        isOpen={isConsentModalOpen}
-        onAccept={handleAcceptConsent}
-        onDecline={() => setIsConsentModalOpen(false)}
-      />
     </div>
   );
 }

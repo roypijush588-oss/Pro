@@ -113,13 +113,41 @@ function inferSubjectFromContext(text: string): string | undefined {
   return undefined;
 }
 
+export function extractSafeImageDataUrl(img: HTMLImageElement | null): string | undefined {
+  if (!img || !img.src) return undefined;
+  if (img.src.startsWith('data:image/')) {
+    return img.src;
+  }
+  try {
+    if (!img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) {
+      return undefined;
+    }
+    const parsed = new URL(img.src, window.location.href);
+    if (parsed.origin !== window.location.origin) {
+      return undefined;
+    }
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.8);
+  } catch {
+    return undefined;
+  }
+}
+
 export function buildQuickDoubtContextFromRange(
   range: Range,
   meta: { pageRoute: string; pageTitle: string }
 ): QuickDoubtContext | null {
   const rawSelected = extractRangeTextPreservingMath(range);
   const selectedText = rawSelected.slice(0, 2200).trim();
-  if (selectedText.length < 2) return null;
 
   const commonNode = range.commonAncestorContainer;
   const anchorEl =
@@ -148,24 +176,35 @@ export function buildQuickDoubtContextFromRange(
   const nearbyCard = anchorEl?.closest('figure, article, section, [data-doubt-block]');
   if (nearbyCard) {
     const img = nearbyCard.querySelector('img');
-    if (img && img.src && img.src.startsWith('data:image/')) {
-      relatedImageDataUrl = img.src;
-      relatedImageAlt = img.alt || undefined;
-    } else if (img && img.alt) {
-      relatedImageAlt = img.alt;
+    if (img) {
+      relatedImageDataUrl = extractSafeImageDataUrl(img);
+      if (img.alt) {
+        relatedImageAlt = img.alt;
+      }
     }
+  }
+
+  const effectiveSelectedText =
+    selectedText.length >= 2
+      ? selectedText
+      : relatedImageDataUrl
+        ? relatedImageAlt || 'Selected diagram / image'
+        : '';
+
+  if (effectiveSelectedText.length < 2 && !relatedImageDataUrl) {
+    return null;
   }
 
   return {
     id: `qd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    selectedText,
+    selectedText: effectiveSelectedText,
     pageTitle: meta.pageTitle,
     pageRoute: meta.pageRoute,
     sectionTitle,
     nearbyContext,
     ...(relatedImageDataUrl ? { relatedImageDataUrl } : {}),
     ...(relatedImageAlt ? { relatedImageAlt } : {}),
-    subjectHint: inferSubjectFromContext(`${sectionTitle} ${nearbyContext} ${selectedText}`),
+    subjectHint: inferSubjectFromContext(`${sectionTitle} ${nearbyContext} ${effectiveSelectedText}`),
     createdAt: Date.now(),
   };
 }

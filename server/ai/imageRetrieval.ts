@@ -98,6 +98,54 @@ const ENGLISH_DIAGRAM_TAG_RE = /(?:^|[-_ ])en(?:\.[a-z]{3,4})?$|\benglish\b/i;
 const FOREIGN_LANG_DIAGRAM_TAG_RE =
   /(?:[-_ ](?:ar|as|bg|bn|ca|cs|da|de|el|eo|es|et|eu|fa|fi|fr|gl|he|hi|hr|hu|hy|id|it|ja|ka|kk|km|kn|ko|lt|lv|mk|ml|mr|ms|nl|ne|nn|no|pl|pt|ro|ru|si|sk|sl|sq|sr|sv|ta|te|th|tr|uk|ur|vi|zh))(?:[-_ ]|\.[a-z]{3,4}|$)/i;
 
+const BENGALI_STEM_TO_ENGLISH: Array<[RegExp, string]> = [
+  [/মাইটোকন্ড্রিয়া|মাইটোকনড্রিয়া/, "mitochondria diagram"],
+  [/সালোকসংশ্লেষ/, "photosynthesis process diagram"],
+  [/নেফ্রন/, "nephron kidney diagram"],
+  [/নিউরন|স্নায়ুকোষ/, "neuron cell diagram"],
+  [/হৃৎপিণ্ড|হৃদপিণ্ড/, "human heart anatomy diagram"],
+  [/প্রতিসরণ|আলোর প্রতিসরণ/, "refraction of light prism"],
+  [/উত্তল\s*লেন্স|লেন্স/, "convex lens ray diagram"],
+  [/অবতল\s*লেন্স/, "concave lens ray diagram"],
+  [/প্রিজম/, "optical prism light dispersion"],
+  [/ওহমের\s*সূত্র|তড়িৎ\s*বর্তনী/, "ohms law electric circuit"],
+  [/আগ্নেয়গিরি/, "volcano cross section diagram"],
+  [/ব-দ্বীপ|বদ্বীপ/, "river delta formation"],
+  [/মাইটোসিস/, "mitosis cell division diagram"],
+  [/মিয়োসিস/, "meiosis cell division diagram"],
+  [/প্রতিবর্ত\s*ক্রিয়া/, "reflex arc diagram"],
+  [/পরাগযোগ/, "pollination flower diagram"],
+  [/শ্বসন|ফুসফুস/, "human respiratory system diagram"],
+  [/ডিএনএ/, "dna double helix structure"],
+  [/ক্লোরোপ্লাস্ট/, "chloroplast structure diagram"],
+  [/কোষ|প্রাণী\s*কোষ|উদ্ভিদ\s*কোষ/, "eukaryotic cell diagram"],
+  [/নিউক্লিয়াস/, "cell nucleus diagram"],
+  [/পাচনতন্ত্র|পৌষ্টিকতন্ত্র/, "human digestive system diagram"],
+  [/চোখ|মানব\s*চক্ষু/, "human eye anatomy diagram"],
+  [/কান/, "human ear anatomy diagram"],
+  [/তড়িৎচুম্বকীয়\s*আবেশ/, "electromagnetic induction coil"],
+  [/সরল\s*দোলক/, "simple pendulum physics diagram"],
+  [/জলচক্র/, "water cycle diagram"],
+];
+
+export function translateBengaliStemQuery(rawQuery: string): string | null {
+  if (!/[\u0980-\u09FF]/.test(rawQuery)) return null;
+  const matches: string[] = [];
+  for (const [pattern, english] of BENGALI_STEM_TO_ENGLISH) {
+    if (pattern.test(rawQuery)) {
+      matches.push(english);
+    }
+  }
+  const asciiWords = rawQuery
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const combined = [...matches, ...(asciiWords.length >= 3 ? [asciiWords] : [])]
+    .join(" ")
+    .trim();
+  return combined.length >= 3 ? sanitizeImageQuery(combined) : null;
+}
+
 export function clearImageCacheForTesting(): void {
   imageSearchCache.clear();
 }
@@ -328,9 +376,24 @@ async function verifyImageUrlReachable(
       },
       signal: controller.signal,
     });
-    if (!response.ok) return false;
-    const contentType = (response.headers.get("content-type") || "").toLowerCase();
-    return !contentType || contentType.startsWith("image/");
+    if (response.ok) {
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      return !contentType || contentType.startsWith("image/");
+    }
+    if (response.status === 405 || response.status === 403) {
+      const rangeResp = await fetcher(imageUrl, {
+        method: "GET",
+        headers: {
+          "User-Agent": WIKIMEDIA_USER_AGENT,
+          Range: "bytes=0-0",
+        },
+        signal: controller.signal,
+      });
+      if (!rangeResp.ok) return false;
+      const contentType = (rangeResp.headers.get("content-type") || "").toLowerCase();
+      return !contentType || contentType.startsWith("image/");
+    }
+    return false;
   } catch {
     return false;
   } finally {
@@ -631,15 +694,34 @@ export async function retrieveEducationalImages(
     }));
   }
 
-  const [commonsSettled, wikiSettled] = await Promise.allSettled([
-    searchCommonsImages(query, coreTerms, captionFallback, timeoutMs, fetcher),
-    searchWikipediaLeadImages(query, coreTerms, captionFallback, timeoutMs, fetcher),
+  let searchQuery = query;
+  let searchCoreTerms = coreTerms;
+
+  let [commonsSettled, wikiSettled] = await Promise.allSettled([
+    searchCommonsImages(searchQuery, searchCoreTerms, captionFallback, timeoutMs, fetcher),
+    searchWikipediaLeadImages(searchQuery, searchCoreTerms, captionFallback, timeoutMs, fetcher),
   ]);
 
-  const combined: Array<RetrievedImage & { _score: number }> = [
+  let combined: Array<RetrievedImage & { _score: number }> = [
     ...(commonsSettled.status === "fulfilled" ? commonsSettled.value : []),
     ...(wikiSettled.status === "fulfilled" ? wikiSettled.value : []),
   ];
+
+  if (combined.length === 0) {
+    const fallbackEnglish = translateBengaliStemQuery(rawQuery);
+    if (fallbackEnglish && fallbackEnglish.toLowerCase() !== query.toLowerCase()) {
+      searchQuery = fallbackEnglish;
+      searchCoreTerms = extractCoreQueryTerms(fallbackEnglish);
+      [commonsSettled, wikiSettled] = await Promise.allSettled([
+        searchCommonsImages(searchQuery, searchCoreTerms, captionFallback, timeoutMs, fetcher),
+        searchWikipediaLeadImages(searchQuery, searchCoreTerms, captionFallback, timeoutMs, fetcher),
+      ]);
+      combined = [
+        ...(commonsSettled.status === "fulfilled" ? commonsSettled.value : []),
+        ...(wikiSettled.status === "fulfilled" ? wikiSettled.value : []),
+      ];
+    }
+  }
 
   if (combined.length === 0) {
     return [];

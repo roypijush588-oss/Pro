@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertCircle,
   ArrowUp,
   AudioLines,
   Check,
   Copy,
+  Eye,
+  EyeOff,
+  ImagePlus,
   Layers,
   Loader2,
   Mic,
@@ -25,6 +29,8 @@ import {
   solveLiveDoubt,
   transcribeAudio,
 } from '../../lib/gemini';
+import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../../lib/imageUtils';
+import { buildUnifiedAskProTimeline } from '../../lib/liveTutorHelpers';
 import {
   base64WavToObjectUrl,
   prepareTextForSpeech,
@@ -35,7 +41,11 @@ import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { formatMemoriesForPrompt, retrieveRelevantMemories } from '../../services/memoryService';
 import { captureProAppViewport, extractVisibleScreenTextSummary } from '../../services/screenContextService';
 import { useStore } from '../../store/useStore';
-import type { LiveTranscriptMessage, QuickDoubtActionKind } from '../../types/liveTutor';
+import type {
+  LiveTranscriptMessage,
+  QuickDoubtActionKind,
+  QuickDoubtContext,
+} from '../../types/liveTutor';
 import { MathContent } from '../MathContent';
 import { GeminiOrb, type GeminiOrbVisualState } from './GeminiOrb';
 import { VisualExplanationCard } from './VisualExplanationCard';
@@ -92,6 +102,8 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+export { buildUnifiedAskProTimeline };
+
 function mapTutorStateToOrb(
   state: ReturnType<typeof useLiveTutor>['tutorActivityState']
 ): GeminiOrbVisualState {
@@ -99,6 +111,13 @@ function mapTutorStateToOrb(
     case 'connecting':
     case 'reconnecting':
       return 'connecting';
+    case 'understanding_context':
+      return 'understanding';
+    case 'preparing_visual':
+    case 'generating_diagram':
+      return 'preparing_visual';
+    case 'visual_ready':
+      return 'visual_ready';
     case 'speaking':
       return 'speaking';
     case 'thinking':
@@ -124,6 +143,14 @@ function getVoiceProStatusText(
       return 'Connecting Voice Pro...';
     case 'reconnecting':
       return 'Reconnecting Voice Pro...';
+    case 'understanding_context':
+      return 'Understanding selected content...';
+    case 'preparing_visual':
+      return 'Preparing your visual explanation...';
+    case 'generating_diagram':
+      return 'Generating diagram...';
+    case 'visual_ready':
+      return 'Visual explanation ready';
     case 'speaking':
       return 'Voice Pro is speaking';
     case 'thinking':
@@ -146,6 +173,7 @@ export function AskProMiniChat({
   const miniChatState = useStore((s) => s.miniChatState);
   const miniChatMessages = useStore((s) => s.miniChatMessages);
   const activeQuickDoubt = useStore((s) => s.activeQuickDoubt);
+  const setActiveQuickDoubt = useStore((s) => s.setActiveQuickDoubt);
   const minimizeAskProMiniChat = useStore((s) => s.minimizeAskProMiniChat);
   const reopenAskProMiniChat = useStore((s) => s.reopenAskProMiniChat);
   const dismissAskProMiniChat = useStore((s) => s.dismissAskProMiniChat);
@@ -169,14 +197,18 @@ export function AskProMiniChat({
     isMicActive,
     isMicMuted,
     isSpeakerMuted,
+    visualProgressStage,
+    clearVisualError,
     micLevel,
     outputLevel,
     micPermissionDenied,
     errorMessage: liveErrorMessage,
+    screenAwareness,
     startLive,
     endLive,
     toggleMicMute,
     toggleSpeakerMute,
+    toggleScreenAwareness,
     sendTextMessage: sendLiveTextMessage,
   } = useLiveTutor();
 
@@ -188,7 +220,7 @@ export function AskProMiniChat({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [visualLoadingId, setVisualLoadingId] = useState<string | null>(null);
-  const [voiceSessionStartTs, setVoiceSessionStartTs] = useState<number | null>(null);
+  const imageFileInputRef = useRef<HTMLInputElement>(null);
 
   // Per-message natural speech playback
   const [playingAudioMsgId, setPlayingAudioMsgId] = useState<string | null>(null);
@@ -274,23 +306,32 @@ export function AskProMiniChat({
     };
   }, [cleanupRecordingResources, stopAudioPlayback]);
 
-  // Keep Ask Pro voice turns scoped to this quick doubt session
-  useEffect(() => {
-    if (!activeQuickDoubt?.id) {
-      setVoiceSessionStartTs(null);
-      return;
-    }
-    if (isLiveActiveOrConnecting) {
-      setVoiceSessionStartTs((prev) => prev ?? activeQuickDoubt.createdAt);
-    } else {
-      setVoiceSessionStartTs(null);
-    }
-  }, [activeQuickDoubt?.id, activeQuickDoubt?.createdAt, isLiveActiveOrConnecting]);
+  // Unify Ask Pro text messages and Voice Pro turns for this session chronologically
+  const unifiedMessages = useMemo(
+    () => buildUnifiedAskProTimeline(miniChatMessages, liveTranscript, activeQuickDoubt?.id),
+    [activeQuickDoubt?.id, liveTranscript, miniChatMessages]
+  );
 
-  const activeVoiceTurns = useMemo(() => {
-    if (voiceSessionStartTs === null) return [];
-    return liveTranscript.filter((m) => m.timestamp >= voiceSessionStartTs);
-  }, [liveTranscript, voiceSessionStartTs]);
+  // Derive attached image list from QuickDoubt context
+  const attachedImages = useMemo(() => {
+    if (activeQuickDoubt?.attachments && activeQuickDoubt.attachments.length > 0) {
+      return activeQuickDoubt.attachments;
+    }
+    if (activeQuickDoubt?.relatedImageDataUrl) {
+      return [
+        {
+          id: 'primary',
+          dataUrl: activeQuickDoubt.relatedImageDataUrl,
+          alt: activeQuickDoubt.relatedImageAlt || 'Selected visual',
+        },
+      ];
+    }
+    return [];
+  }, [
+    activeQuickDoubt?.attachments,
+    activeQuickDoubt?.relatedImageAlt,
+    activeQuickDoubt?.relatedImageDataUrl,
+  ]);
 
   // Reset error & adjust scroll when opening mini-chat
   useEffect(() => {
@@ -306,7 +347,7 @@ export function AskProMiniChat({
     const el = scrollContainerRef.current;
     if (!el || miniChatState !== 'open') return;
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [miniChatMessages, activeVoiceTurns, isSolving, miniChatState]);
+  }, [unifiedMessages, isSolving, visualProgressStage, miniChatState]);
 
   // Auto-resize mini-chat textarea
   useEffect(() => {
@@ -498,6 +539,9 @@ export function AskProMiniChat({
           timestamp: Date.now(),
           source: params.action ? 'quick_doubt' : 'text',
           ...(res.visualRectify ? { visualRectify: res.visualRectify } : {}),
+          ...(Array.isArray(res.followUps) && res.followUps.length > 0
+            ? { followUps: res.followUps }
+            : {}),
           ...(userAttachmentUrl && res.visualRectify?.highlights.length
             ? { snapshotPreviewUrl: userAttachmentUrl }
             : {}),
@@ -534,7 +578,7 @@ export function AskProMiniChat({
       miniChatState !== 'open' ||
       !activeQuickDoubt ||
       activeQuickDoubt.skipAutoExplain ||
-      miniChatMessages.length > 0 ||
+      unifiedMessages.length > 0 ||
       isSolving ||
       !isOnline
     ) {
@@ -546,20 +590,80 @@ export function AskProMiniChat({
     lastAutoExplainedIdRef.current = activeQuickDoubt.id;
 
     const cleanTopic = activeQuickDoubt.selectedText.replace(/\s+/g, ' ').trim();
-    const promptPreview =
-      cleanTopic.length <= 96
+    const promptPreview = cleanTopic
+      ? cleanTopic.length <= 96
         ? `Explain "${cleanTopic}" clearly`
-        : `Explain this topic from ${activeQuickDoubt.sectionTitle || activeQuickDoubt.pageTitle}`;
+        : `Explain this topic from ${activeQuickDoubt.sectionTitle || activeQuickDoubt.pageTitle}`
+      : `Explain this diagram from ${activeQuickDoubt.sectionTitle || activeQuickDoubt.pageTitle}`;
 
     void runMiniDoubtQuery({ question: promptPreview, hideUserMessage: true });
   }, [
     activeQuickDoubt,
     isOnline,
     isSolving,
-    miniChatMessages.length,
     miniChatState,
     runMiniDoubtQuery,
+    unifiedMessages.length,
   ]);
+
+  const handleAttachImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+    setErrorMsg(null);
+    try {
+      const existingUrls = attachedImages.map((a) => a.dataUrl);
+      const { urls, addedNames, truncated } = await prepareMultipleImageDataUrls(
+        files,
+        existingUrls,
+        MAX_UPLOAD_IMAGES
+      );
+      const nextAttachments = urls.map((dataUrl, idx) => ({
+        id: `att-${Date.now()}-${idx}`,
+        dataUrl,
+        alt: addedNames[idx] || `Attached visual ${idx + 1}`,
+      }));
+
+      const summary = extractVisibleScreenTextSummary();
+      const baseContext: QuickDoubtContext = activeQuickDoubt ?? {
+        id: `qd-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        selectedText: summary.visibleHeading || currentPageTitle,
+        pageTitle: currentPageTitle,
+        pageRoute: currentRoute,
+        sectionTitle: summary.visibleHeading || currentPageTitle,
+        nearbyContext: summary.visibleTextSummary.slice(0, 750),
+        createdAt: Date.now(),
+        skipAutoExplain: true,
+      };
+
+      setActiveQuickDoubt({
+        ...baseContext,
+        relatedImageDataUrl: urls[0],
+        relatedImageAlt: addedNames[0] || baseContext.relatedImageAlt || 'Attached diagram',
+        attachments: nextAttachments,
+      });
+
+      if (truncated) {
+        addToast({
+          title: `Up to ${MAX_UPLOAD_IMAGES} images supported`,
+          tone: 'info',
+        });
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to attach image.');
+    }
+  };
+
+  const handleRemoveAttachment = (attId: string) => {
+    if (!activeQuickDoubt) return;
+    const remaining = attachedImages.filter((a) => a.id !== attId);
+    setActiveQuickDoubt({
+      ...activeQuickDoubt,
+      relatedImageDataUrl: remaining[0]?.dataUrl,
+      relatedImageAlt: remaining[0]?.alt,
+      attachments: remaining,
+    });
+  };
 
   const handleStartNewPageChat = useCallback(
     (autoExplain: boolean) => {
@@ -599,10 +703,29 @@ export function AskProMiniChat({
         cleanupRecordingResources();
       }
     }
-    setVoiceSessionStartTs(Date.now());
+
+    let targetContext = activeQuickDoubt;
+    if (!targetContext) {
+      const summary = extractVisibleScreenTextSummary();
+      targetContext = {
+        id: `qd-voice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        selectedText: summary.visibleHeading || currentPageTitle,
+        pageTitle: currentPageTitle,
+        pageRoute: currentRoute,
+        sectionTitle: summary.visibleHeading || currentPageTitle,
+        nearbyContext: summary.visibleTextSummary.slice(0, 750),
+        createdAt: Date.now(),
+        skipAutoExplain: true,
+      };
+      setActiveQuickDoubt(targetContext);
+    }
+
     void startLive({
       customPageTitle:
-        activeQuickDoubt?.sectionTitle || activeQuickDoubt?.pageTitle || currentPageTitle,
+        targetContext.sectionTitle || targetContext.pageTitle || currentPageTitle,
+      scope: 'ask_pro',
+      miniChatSessionId: targetContext.id,
+      quickDoubt: targetContext,
     });
   };
 
@@ -698,17 +821,27 @@ export function AskProMiniChat({
   const handleSubmitText = () => {
     const trimmed = inputText.trim();
     if (!trimmed || isSolving || isTranscribing) return;
+    setInputText('');
     if (isLiveConnected && sendLiveTextMessage(trimmed)) {
-      setInputText('');
       return;
     }
-    setInputText('');
     void runMiniDoubtQuery({ question: trimmed });
   };
 
-  const handleVisualizeMessage = async (msg: LiveTranscriptMessage, isVoiceTurn = false) => {
+  const handleSelectFollowUp = (question: string) => {
+    const trimmed = question.trim();
+    if (!trimmed || isSolving || isTranscribing) return;
+    if (isLiveConnected && sendLiveTextMessage(trimmed)) {
+      return;
+    }
+    void runMiniDoubtQuery({ question: trimmed });
+  };
+
+  const handleVisualizeMessage = async (msg: LiveTranscriptMessage) => {
     if (!liveTutorSettings.visualExplanations || !isOnline) return;
+    clearVisualError();
     setVisualLoadingId(msg.id);
+    const isVoiceTurn = liveTranscript.some((m) => m.id === msg.id);
     try {
       const userAttachmentUrl = activeQuickDoubt?.relatedImageDataUrl;
       let imageUrl: string | undefined = userAttachmentUrl;
@@ -725,7 +858,9 @@ export function AskProMiniChat({
       }
 
       const result = await generateVisualRectifyApi({
-        prompt: `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
+        prompt:
+          msg.visualError?.prompt ||
+          `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
         selectedText: activeQuickDoubt?.selectedText,
         pageTitle: activeQuickDoubt?.pageTitle || currentPageTitle,
         sectionTitle: activeQuickDoubt?.sectionTitle,
@@ -735,6 +870,7 @@ export function AskProMiniChat({
 
       const patch = {
         visualRectify: result,
+        visualError: undefined,
         ...(userAttachmentUrl && result.highlights.length > 0
           ? { snapshotPreviewUrl: userAttachmentUrl }
           : {}),
@@ -916,6 +1052,31 @@ export function AskProMiniChat({
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
+                    onClick={() => void toggleScreenAwareness()}
+                    aria-label={
+                      screenAwareness
+                        ? 'Screen Awareness is on (Pro viewport only)'
+                        : 'Enable Screen Awareness for Voice Pro'
+                    }
+                    title={
+                      screenAwareness
+                        ? 'Screen Awareness on (Pro tab only)'
+                        : 'Screen Awareness off'
+                    }
+                    className={`min-h-[40px] min-w-[40px] rounded-xl inline-flex items-center justify-center transition-colors ${
+                      screenAwareness
+                        ? 'bg-[#EDF2FF] text-[#315FE8] dark:bg-[#1A2D55] dark:text-[#60A5FA]'
+                        : 'text-[#475569] dark:text-slate-300 hover:bg-[#F4F6FB] dark:hover:bg-[#1E2B48]'
+                    }`}
+                  >
+                    {screenAwareness ? (
+                      <Eye className="w-4 h-4" />
+                    ) : (
+                      <EyeOff className="w-4 h-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleStartNewPageChat(false)}
                     aria-label="Start a new chat"
                     title="New chat"
@@ -978,6 +1139,9 @@ export function AskProMiniChat({
                               activeQuickDoubt?.sectionTitle ||
                               activeQuickDoubt?.pageTitle ||
                               currentPageTitle,
+                            scope: 'ask_pro',
+                            miniChatSessionId: activeQuickDoubt?.id,
+                            quickDoubt: activeQuickDoubt ?? undefined,
                           })
                         }
                         aria-label="Reconnect Voice Pro"
@@ -1059,49 +1223,36 @@ export function AskProMiniChat({
                   </div>
                 )}
 
-                {activeQuickDoubt &&
-                  miniChatMessages.length === 0 &&
-                  activeVoiceTurns.length === 0 &&
-                  !isSolving && (
-                    <div className="rounded-2xl border border-[#DCE5FD] dark:border-[#273B66] bg-[#F5F8FF] dark:bg-[#131E38] p-3.5 space-y-3">
-                      <p className="text-xs sm:text-sm text-[#172033] dark:text-slate-100 leading-relaxed line-clamp-3">
-                        &ldquo;{activeQuickDoubt.selectedText}&rdquo;
-                      </p>
-                      {activeQuickDoubt.relatedImageDataUrl && (
-                        <img
-                          src={activeQuickDoubt.relatedImageDataUrl}
-                          alt={activeQuickDoubt.relatedImageAlt || 'Selected visual'}
-                          className="h-16 w-20 rounded-lg object-cover border border-[#DCE3F0] dark:border-[#24324D]"
-                        />
-                      )}
-                      <div className="flex flex-wrap gap-1.5">
-                        {MINI_QUICK_ACTIONS.map((item) => (
-                          <button
-                            key={item.action}
-                            type="button"
-                            disabled={isSolving || isTranscribing}
-                            onClick={() =>
-                              void runMiniDoubtQuery({ question: item.label, action: item.action })
-                            }
-                            className="min-h-[34px] px-3 py-1 rounded-lg border border-[#D4E0FA] dark:border-[#2B4173] bg-white dark:bg-[#0D1425] hover:border-[#315FE8] text-xs font-semibold text-[#192D5A] dark:text-blue-200 hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] transition-colors disabled:opacity-50"
-                          >
-                            {item.label}
-                          </button>
-                        ))}
-                      </div>
+                {activeQuickDoubt && unifiedMessages.length === 0 && !isSolving && (
+                  <div className="rounded-2xl border border-[#DCE5FD] dark:border-[#273B66] bg-[#F5F8FF] dark:bg-[#131E38] p-3.5 space-y-3">
+                    <p className="text-xs sm:text-sm text-[#172033] dark:text-slate-100 leading-relaxed line-clamp-3">
+                      &ldquo;{activeQuickDoubt.selectedText}&rdquo;
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {MINI_QUICK_ACTIONS.map((item) => (
+                        <button
+                          key={item.action}
+                          type="button"
+                          disabled={isSolving || isTranscribing}
+                          onClick={() =>
+                            void runMiniDoubtQuery({ question: item.label, action: item.action })
+                          }
+                          className="min-h-[34px] px-3 py-1 rounded-lg border border-[#D4E0FA] dark:border-[#2B4173] bg-white dark:bg-[#0D1425] hover:border-[#315FE8] text-xs font-semibold text-[#192D5A] dark:text-blue-200 hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] transition-colors disabled:opacity-50"
+                        >
+                          {item.label}
+                        </button>
+                      ))}
                     </div>
-                  )}
+                  </div>
+                )}
 
-                {!activeQuickDoubt &&
-                  miniChatMessages.length === 0 &&
-                  activeVoiceTurns.length === 0 &&
-                  !isSolving && (
-                    <div className="rounded-2xl bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
-                      Ask any question about <strong className="font-semibold">{currentPageTitle}</strong>, or tap the voice button below to talk with <strong className="font-semibold">Voice Pro</strong>.
-                    </div>
-                  )}
+                {!activeQuickDoubt && unifiedMessages.length === 0 && !isSolving && (
+                  <div className="rounded-2xl bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
+                    Ask any question about <strong className="font-semibold">{currentPageTitle}</strong>, attach an image, or tap the voice button below to talk with <strong className="font-semibold">Voice Pro</strong>.
+                  </div>
+                )}
 
-                {miniChatMessages.map((msg) => {
+                {unifiedMessages.map((msg) => {
                   const isUser = msg.role === 'user';
                   if (isUser) {
                     return (
@@ -1123,108 +1274,78 @@ export function AskProMiniChat({
                     >
                       <div className="text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
                         <MathContent variant="prose">{msg.text}</MathContent>
-                      </div>
-
-                      {msg.visualRectify && (
-                        <VisualExplanationCard
-                          result={msg.visualRectify}
-                          snapshotPreviewUrl={msg.snapshotPreviewUrl}
-                        />
-                      )}
-
-                      <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-[#E4E9F3] dark:border-[#22304D]">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleMessageAudio(msg.id, msg.text)}
-                          className={`inline-flex items-center gap-1 text-xs font-semibold py-1 px-2 rounded-md transition-colors ${
-                            isAudioPlaying || isAudioLoading
-                              ? 'text-[#315FE8] dark:text-[#60A5FA] bg-[#EDF2FF] dark:bg-[#1A2D55]'
-                              : 'text-[#64748B] dark:text-slate-400 hover:text-[#315FE8] dark:hover:text-[#60A5FA]'
-                          }`}
-                        >
-                          {isAudioLoading ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : isAudioPlaying ? (
-                            <Square className="w-3 h-3 fill-current" />
-                          ) : (
-                            <Volume2 className="w-3.5 h-3.5" />
-                          )}
-                          <span>
-                            {isAudioLoading ? 'Loading' : isAudioPlaying ? 'Stop' : 'Listen'}
-                          </span>
-                        </button>
-                        {liveTutorSettings.visualExplanations && !msg.visualRectify && isOnline && (
-                          <button
-                            type="button"
-                            disabled={visualLoadingId === msg.id}
-                            onClick={() => void handleVisualizeMessage(msg, false)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-1 px-2 rounded-md disabled:opacity-50"
-                          >
-                            {visualLoadingId === msg.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Layers className="w-3.5 h-3.5" />
-                            )}
-                            <span>Visualize</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void handleCopy(msg.id, msg.text)}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-2 rounded-md"
-                        >
-                          {copiedId === msg.id ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
-                              <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {activeVoiceTurns.map((msg) => {
-                  const isUser = msg.role === 'user';
-                  if (isUser) {
-                    return (
-                      <div key={msg.id} className="flex justify-end">
-                        <div className="max-w-[85%] rounded-[18px] rounded-br-[6px] bg-[#192D5A] dark:bg-[#234394] text-white px-4 py-2.5 text-sm leading-relaxed shadow-xs">
-                          <MathContent variant="inline">{msg.text}</MathContent>
-                        </div>
-                      </div>
-                    );
-                  }
-                  return (
-                    <div
-                      key={msg.id}
-                      className="w-full rounded-2xl bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 space-y-2.5"
-                    >
-                      <div className="text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
-                        <MathContent variant="prose">{msg.text}</MathContent>
                         {msg.isPartial && (
                           <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#315FE8] animate-pulse align-middle rounded-xs" />
                         )}
                       </div>
+
                       {msg.visualRectify && (
                         <VisualExplanationCard
                           result={msg.visualRectify}
                           snapshotPreviewUrl={msg.snapshotPreviewUrl}
                         />
                       )}
+
+                      {msg.visualError && !msg.visualRectify && (
+                        <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30 px-3 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                            <span className="truncate">{msg.visualError.message}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={visualLoadingId === msg.id || !isOnline}
+                            onClick={() => void handleVisualizeMessage(msg)}
+                            className="shrink-0 px-2.5 py-1 rounded-lg bg-white dark:bg-[#131C31] border border-amber-300 dark:border-amber-700 font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 disabled:opacity-50"
+                          >
+                            Retry
+                          </button>
+                        </div>
+                      )}
+
+                      {!msg.isPartial && msg.followUps && msg.followUps.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {msg.followUps.map((q) => (
+                            <button
+                              key={q}
+                              type="button"
+                              disabled={isSolving || isTranscribing}
+                              onClick={() => handleSelectFollowUp(q)}
+                              className="text-left min-h-[32px] px-3 py-1 rounded-lg border border-[#D4E0FA] dark:border-[#2B4173] bg-white dark:bg-[#0D1425] hover:border-[#315FE8] text-xs font-medium text-[#192D5A] dark:text-blue-200 hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] transition-colors disabled:opacity-50"
+                            >
+                              {q}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
                       {!msg.isPartial && (
                         <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-[#E4E9F3] dark:border-[#22304D]">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleMessageAudio(msg.id, msg.text)}
+                            className={`inline-flex items-center gap-1 text-xs font-semibold py-1 px-2 rounded-md transition-colors ${
+                              isAudioPlaying || isAudioLoading
+                                ? 'text-[#315FE8] dark:text-[#60A5FA] bg-[#EDF2FF] dark:bg-[#1A2D55]'
+                                : 'text-[#64748B] dark:text-slate-400 hover:text-[#315FE8] dark:hover:text-[#60A5FA]'
+                            }`}
+                          >
+                            {isAudioLoading ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : isAudioPlaying ? (
+                              <Square className="w-3 h-3 fill-current" />
+                            ) : (
+                              <Volume2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {isAudioLoading ? 'Loading' : isAudioPlaying ? 'Stop' : 'Listen'}
+                            </span>
+                          </button>
                           {liveTutorSettings.visualExplanations && !msg.visualRectify && isOnline && (
                             <button
                               type="button"
                               disabled={visualLoadingId === msg.id}
-                              onClick={() => void handleVisualizeMessage(msg, true)}
+                              onClick={() => void handleVisualizeMessage(msg)}
                               className="inline-flex items-center gap-1 text-xs font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-1 px-2 rounded-md disabled:opacity-50"
                             >
                               {visualLoadingId === msg.id ? (
@@ -1258,6 +1379,17 @@ export function AskProMiniChat({
                   );
                 })}
 
+                {visualProgressStage && (
+                  <div className="rounded-2xl border border-[#DCE5FD] dark:border-[#273B66] bg-[#F5F8FF] dark:bg-[#131E38] px-4 py-3 flex items-center gap-3 animate-pro-visual-enter">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#315FE8] shrink-0" />
+                    <span className="text-xs font-semibold text-[#192D5A] dark:text-blue-200">
+                      {visualProgressStage === 'generating_diagram'
+                        ? 'Generating diagram...'
+                        : 'Preparing your visual explanation...'}
+                    </span>
+                  </div>
+                )}
+
                 {isSolving && (
                   <div className="flex items-center gap-2 text-xs font-medium text-[#64748B] dark:text-slate-400 px-1 py-1">
                     <Loader2 className="w-4 h-4 animate-spin text-[#315FE8]" />
@@ -1284,7 +1416,41 @@ export function AskProMiniChat({
               </div>
 
               {/* Bottom Composer */}
-              <div className="px-4 py-3 border-t border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] shrink-0">
+              <div className="px-4 py-3 border-t border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] shrink-0 space-y-2">
+                <input
+                  ref={imageFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={(e) => void handleAttachImages(e)}
+                  className="hidden"
+                />
+
+                {attachedImages.length > 0 && (
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {attachedImages.map((att) => (
+                      <div
+                        key={att.id}
+                        className="relative shrink-0 h-14 w-16 rounded-xl overflow-hidden border border-[#DCE3F0] dark:border-[#2C3E66] bg-[#FAFBFD] dark:bg-[#0E1628]"
+                      >
+                        <img
+                          src={att.dataUrl}
+                          alt={att.alt}
+                          className="w-full h-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveAttachment(att.id)}
+                          aria-label={`Remove ${att.alt}`}
+                          className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-slate-900/75 text-white inline-flex items-center justify-center hover:bg-rose-600 transition-colors"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {isRecording ? (
                   <div className="flex items-center justify-between gap-2 rounded-full border border-rose-200 dark:border-rose-500/40 bg-rose-50/70 dark:bg-rose-500/10 px-4 py-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-rose-600 dark:text-rose-400">
@@ -1311,7 +1477,21 @@ export function AskProMiniChat({
                   </div>
                 ) : (
                   <div className="flex items-end gap-2">
-                    <div className="flex-1 flex items-end gap-1 rounded-full border border-[#DCE3F0] dark:border-[#263656] bg-[#FAFBFD] dark:bg-[#0E1628] pl-4 pr-1.5 py-1 focus-within:border-[#315FE8] focus-within:bg-white dark:focus-within:bg-[#101A2F] transition-colors">
+                    <div className="flex-1 flex items-end gap-1 rounded-full border border-[#DCE3F0] dark:border-[#263656] bg-[#FAFBFD] dark:bg-[#0E1628] pl-2 pr-1.5 py-1 focus-within:border-[#315FE8] focus-within:bg-white dark:focus-within:bg-[#101A2F] transition-colors">
+                      <button
+                        type="button"
+                        onClick={() => imageFileInputRef.current?.click()}
+                        disabled={isSolving || isTranscribing || attachedImages.length >= MAX_UPLOAD_IMAGES}
+                        aria-label="Attach diagram or image"
+                        title={
+                          attachedImages.length >= MAX_UPLOAD_IMAGES
+                            ? `Up to ${MAX_UPLOAD_IMAGES} images supported`
+                            : 'Attach image'
+                        }
+                        className="w-9 h-9 rounded-full inline-flex items-center justify-center text-[#5C6980] dark:text-slate-300 hover:text-[#315FE8] hover:bg-[#EDF2FF] dark:hover:bg-[#1D2D50] disabled:opacity-45 shrink-0 transition-colors"
+                      >
+                        <ImagePlus className="w-4 h-4" />
+                      </button>
                       <textarea
                         ref={textareaRef}
                         rows={1}
@@ -1332,7 +1512,7 @@ export function AskProMiniChat({
                               : 'Ask about this...'
                         }
                         aria-label="Ask about selected text"
-                        className="flex-1 min-w-0 min-h-[38px] max-h-[104px] py-1.5 text-sm text-[#172033] dark:text-slate-100 placeholder:text-[#8E99AD] dark:placeholder:text-slate-500 bg-transparent outline-none resize-none leading-6"
+                        className="flex-1 min-w-0 min-h-[38px] max-h-[104px] py-1.5 pl-1 text-sm text-[#172033] dark:text-slate-100 placeholder:text-[#8E99AD] dark:placeholder:text-slate-500 bg-transparent outline-none resize-none leading-6"
                       />
                       {!isLiveConnected && !isLiveConnecting && (
                         <button

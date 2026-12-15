@@ -46,6 +46,14 @@ function getActivityLabel(
       return 'Connecting Live...';
     case 'reconnecting':
       return 'Reconnecting Live...';
+    case 'understanding_context':
+      return 'Understanding context...';
+    case 'preparing_visual':
+      return 'Preparing visual explanation...';
+    case 'generating_diagram':
+      return 'Generating diagram...';
+    case 'visual_ready':
+      return 'Visual explanation ready';
     case 'speaking':
       return 'Pro is speaking';
     case 'thinking':
@@ -68,6 +76,13 @@ function mapToOrbState(
     case 'connecting':
     case 'reconnecting':
       return 'connecting';
+    case 'understanding_context':
+      return 'understanding';
+    case 'preparing_visual':
+    case 'generating_diagram':
+      return 'preparing_visual';
+    case 'visual_ready':
+      return 'visual_ready';
     case 'speaking':
       return 'speaking';
     case 'thinking':

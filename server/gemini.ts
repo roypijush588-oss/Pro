@@ -2835,6 +2835,7 @@ export interface QuickDoubtSolveInput {
 export interface QuickDoubtSolveOutput {
   reply: string;
   visualRectify?: VisualRectifyResult;
+  followUps?: string[];
 }
 
 const ACTION_INSTRUCTIONS: Record<QuickDoubtActionKind, string> = {
@@ -2851,6 +2852,32 @@ const ACTION_INSTRUCTIONS: Record<QuickDoubtActionKind, string> = {
   check_understanding:
     "Briefly recap the core idea in 2 sentences, then pose 1–2 crisp diagnostic check questions (wait for the student's answer or give subtle hints without spoiling everything immediately).",
 };
+
+function parseQuickDoubtFollowUps(rawReply: string): {
+  cleanReply: string;
+  followUps?: string[];
+} {
+  const match = rawReply.match(/\n*FOLLOW_UPS_JSON:\s*(\[[\s\S]*?\])\s*$/i);
+  if (!match || match.index === undefined) {
+    return { cleanReply: rawReply.trim() };
+  }
+  const cleanReply = rawReply.slice(0, match.index).trim();
+  try {
+    const parsed = JSON.parse(match[1]) as unknown;
+    if (Array.isArray(parsed)) {
+      const followUps = parsed
+        .map((item) => (typeof item === "string" ? item.replace(/\s+/g, " ").trim() : ""))
+        .filter((item) => item.length >= 4 && item.length <= 90)
+        .slice(0, 2);
+      if (followUps.length > 0) {
+        return { cleanReply, followUps };
+      }
+    }
+  } catch {
+    // ignore malformed optional followUps marker
+  }
+  return { cleanReply };
+}
 
 export async function solveQuickDoubt(
   input: QuickDoubtSolveInput
@@ -2876,7 +2903,7 @@ export async function solveQuickDoubt(
     input.pageTitle ? `Page: ${input.pageTitle}` : "",
     input.pageRoute ? `Route: ${input.pageRoute}` : "",
     input.sectionTitle ? `Section: ${input.sectionTitle}` : "",
-    `Selected Text:\n"${input.selectedText}"`,
+    input.selectedText ? `Selected Content:\n"${input.selectedText}"` : "",
     input.nearbyContext ? `Nearby Educational Context:\n${input.nearbyContext}` : "",
     questionText ? `Student Question:\n${questionText}` : "",
   ]
@@ -2886,14 +2913,16 @@ export async function solveQuickDoubt(
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
 FEATURE CONTRACT — Pro QUICK DOUBT TUTOR
-- The learner brought up a topic or snippet inside Pro (like "Ask Pro") and expects an immediate, well-organized explanation.
+- The learner brought up a topic, formula, or diagram inside Pro ("Ask Pro") and expects an immediate, well-organized explanation.
 - Action goal: ${actionInstruction}
-- Understand the bigger topic/law/formula immediately from the selected text and nearby context (for instance, Newton's Laws, quadratic equations, photosynthesis, etc.) so the learner never has to re-explain what page they are reading.
+- Understand the bigger topic/law/formula immediately from the selected text, attached image, and nearby context so the learner never has to re-explain what page they are reading.
+- When an image is attached, analyze that image as the primary source and never guess blurry/cut-off labels.
 - RESPONSE STRUCTURE (MANDATORY — keep it clean, scannable, and well-organized):
   1. Start directly with **Core Idea** (1–2 clear sentences, no filler greetings).
   2. Follow with clear short Markdown headings (### ...) and concise bullet points or numbered steps highlighting **key terms** in bold.
   3. Include a **Formula / Example** section using clean $...$ or $$...$$ math when formulas or applications apply.
   4. End with a single crisp **Key Takeaway** bullet or line.
+  5. After the response, on a final new line you may optionally append: FOLLOW_UPS_JSON: ["short follow-up question 1", "short follow-up question 2"] (max 2 natural follow-ups matching the student's language, <= 65 chars each).
 - Keep paragraphs short (2–3 lines max) so every part is effortless to scan in a compact chat drawer.
 - Support Bengali, English, or mixed Bengali-English educational terminology smoothly (keep technical terms clear).${memoryBlock}`;
 
@@ -2908,11 +2937,16 @@ FEATURE CONTRACT — Pro QUICK DOUBT TUTOR
     };
   }
 
+  const questionWantsVisual =
+    /(diagram|visual|rectify|highlight|compare|draw|mistake|step[- ]by[- ]step|show me where|চিত্র|ছবি|ডায়াগ্রাম|ভুল|দেখাও)/i.test(
+      questionText
+    );
   const wantsVisual =
     Boolean(input.includeVisual) &&
     (input.action === "with_diagram" ||
       input.action === "step_by_step" ||
-      Boolean(input.imageUrl));
+      Boolean(input.imageUrl) ||
+      questionWantsVisual);
 
   const [textResponse, visualResult] = await Promise.all([
     generateContentWithFallback({
@@ -2930,23 +2964,28 @@ FEATURE CONTRACT — Pro QUICK DOUBT TUTOR
           imageUrl: input.imageUrl,
           language: input.language,
           mode:
-            input.action === "with_diagram"
+            input.action === "with_diagram" || /diagram|draw|চিত্র|ডায়াগ্রাম/i.test(questionText)
               ? "diagram"
-              : input.imageUrl
-                ? "highlight"
-                : "math_rectify",
+              : /compare|vs|পার্থক্য|তুলনা/i.test(questionText)
+                ? "compare"
+                : input.imageUrl
+                  ? "highlight"
+                  : "math_rectify",
         }).catch(() => undefined)
       : Promise.resolve(undefined),
   ]);
 
-  const reply = textResponse.text?.trim() || "";
-  if (!reply) {
+  const rawReply = textResponse.text?.trim() || "";
+  if (!rawReply) {
     throw new Error("Could not generate an explanation for the selected doubt.");
   }
 
+  const { cleanReply, followUps } = parseQuickDoubtFollowUps(rawReply);
+
   return {
-    reply,
+    reply: cleanReply || rawReply,
     ...(visualResult ? { visualRectify: visualResult } : {}),
+    ...(followUps ? { followUps } : {}),
   };
 }
 
