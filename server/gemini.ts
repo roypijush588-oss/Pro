@@ -703,17 +703,36 @@ export interface SummaryOptions {
   language: string;
 }
 
+function normalizeImageUrls(imageInput?: string | string[]): string[] {
+  if (!imageInput) return [];
+  if (Array.isArray(imageInput)) {
+    return imageInput.filter((url): url is string => typeof url === "string" && url.length > 0);
+  }
+  return [imageInput];
+}
+
+function buildImageInlineParts(
+  imageUrls: string[]
+): Array<{ inlineData: { data: string; mimeType: string } }> {
+  return imageUrls.map((url) => {
+    const { data, mimeType } = parseDataUrl(url);
+    return { inlineData: { data, mimeType } };
+  });
+}
+
 export async function generateSummary(
   text: string,
   options: SummaryOptions,
-  imageUrl?: string,
+  imageInput?: string | string[],
   url?: string
 ): Promise<string> {
+  const imageUrls = normalizeImageUrls(imageInput);
+  const hasImages = imageUrls.length > 0;
   const isSameAsSource = /^(?:auto|same as source)$/i.test(options.language.trim());
   const classification = classifyStudyRequest({
     feature: "summary",
     text,
-    hasImage: Boolean(imageUrl),
+    hasImage: hasImages,
     hasUrl: Boolean(url),
     summaryLanguage: isSameAsSource ? undefined : options.language,
     summaryMode: options.mode,
@@ -725,7 +744,7 @@ export async function generateSummary(
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
 FEATURE CONTRACT — SUMMARY
-1. Transform supplied text, image, or URL content into a well-organized summary preserving central meaning, definitions, dates, units, formulas, conditions, and key relationships.
+1. Transform supplied text, image(s), or URL content into a well-organized summary preserving central meaning, definitions, dates, units, formulas, conditions, and key relationships.
 2. Obey requested preferences strictly:
    - Target Length: ~${options.length} of the original scope (do not pad short summaries into essays).
    - Format: ${options.format} (${options.format === "Bullet points" ? "use organized grouped bullets with clear subheadings" : "use cohesive, well-structured paragraphs with short headings only where helpful"}).
@@ -733,7 +752,7 @@ FEATURE CONTRACT — SUMMARY
    - Output Language: ${resolvedLanguageDesc}${!isSameAsSource ? ` (Write the entire summary in ${options.language}, even if the source is in another language.)` : ""}
 3. Include only relevant sections (e.g., Title, Core Idea, Grouped Main Points, Key Terms/Formulas/Comparisons in real Markdown tables if present, Key Takeaway).
 4. Ground claims in the supplied source; clearly mark any brief clarifying example added outside the source.
-5. For images: read legible text, labels, tables, and formulas in logical order. State clearly if any section, number, sign, or label is blurred or cut off instead of guessing.`;
+5. For images: read legible text, labels, tables, and formulas across all uploaded images in logical order. State clearly if any section, number, sign, or label is blurred or cut off instead of guessing.`;
 
   let contents:
     | string
@@ -741,16 +760,16 @@ FEATURE CONTRACT — SUMMARY
 
   if (url) {
     contents = `Summarize the content retrieved from this URL (${resolvedLanguageDesc}):\n${url}`;
-  } else if (imageUrl) {
-    const { data, mimeType } = parseDataUrl(imageUrl);
+  } else if (hasImages) {
     const extraInstructions = text.trim()
       ? `\n\nLearner Focus / Additional Context:\n${text.trim()}`
       : "";
+    const imageNoun = imageUrls.length > 1 ? `these ${imageUrls.length} images (in order)` : "this image";
     contents = {
       parts: [
-        { inlineData: { data, mimeType } },
+        ...buildImageInlineParts(imageUrls),
         {
-          text: `Analyze and summarize the visible text, notes, diagrams, formulas, and tables in this image (${resolvedLanguageDesc}).${extraInstructions}`,
+          text: `Analyze and summarize the visible text, notes, diagrams, formulas, and tables across ${imageNoun} (${resolvedLanguageDesc}).${extraInstructions}`,
         },
       ],
     };
@@ -917,13 +936,15 @@ export async function generateInteractiveStudy(topic: string, language?: string)
 
 export async function solveHomework(
   text: string,
-  imageUrl?: string,
+  imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const imageUrls = normalizeImageUrls(imageInput);
+  const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
     feature: "homework",
     text,
-    hasImage: Boolean(imageUrl),
+    hasImage: hasImages,
     summaryLanguage: language,
   });
 
@@ -944,15 +965,15 @@ FEATURE CONTRACT — HOMEWORK SOLVER
     ? `\n\nRespond strictly in ${classification.languageHint}, even if the prompt or image text is in another language.`
     : "";
 
-  if (imageUrl) {
-    const { data, mimeType } = parseDataUrl(imageUrl);
+  if (hasImages) {
+    const imageNoun = imageUrls.length > 1 ? `these ${imageUrls.length} images (in order)` : "this image";
     contents = {
       parts: [
-        { inlineData: { data, mimeType } },
+        ...buildImageInlineParts(imageUrls),
         {
           text: (text.trim()
-            ? `Solve the homework problem shown in the image. Student note/question:\n${text.trim()}`
-            : "Read and solve the homework problem shown in this image carefully.") + langReminder,
+            ? `Solve the homework problem(s) shown across ${imageNoun}. Student note/question:\n${text.trim()}`
+            : `Read and solve the homework problem(s) shown across ${imageNoun} carefully.`) + langReminder,
         },
       ],
     };
@@ -970,13 +991,15 @@ FEATURE CONTRACT — HOMEWORK SOLVER
 
 export async function createNotes(
   text: string,
-  imageUrl?: string,
+  imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const imageUrls = normalizeImageUrls(imageInput);
+  const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
     feature: "notemaker",
     text,
-    hasImage: Boolean(imageUrl),
+    hasImage: hasImages,
     summaryLanguage: language,
   });
 
@@ -1001,15 +1024,15 @@ FEATURE CONTRACT — NOTE MAKER
     ? `\n\nWrite the entire study notes strictly in ${classification.languageHint}, even if the source material is in another language.`
     : "";
 
-  if (imageUrl) {
-    const { data, mimeType } = parseDataUrl(imageUrl);
+  if (hasImages) {
+    const imageNoun = imageUrls.length > 1 ? `these ${imageUrls.length} images (in order)` : "this image";
     contents = {
       parts: [
-        { inlineData: { data, mimeType } },
+        ...buildImageInlineParts(imageUrls),
         {
           text: (text.trim()
-            ? `Convert this image and the following context into organized study notes:\n${text.trim()}`
-            : "Extract all legible material from this image and organize it into structured study notes.") + langReminder,
+            ? `Convert ${imageNoun} and the following context into organized study notes:\n${text.trim()}`
+            : `Extract all legible material across ${imageNoun} and organize it into structured study notes.`) + langReminder,
         },
       ],
     };
@@ -1027,13 +1050,15 @@ FEATURE CONTRACT — NOTE MAKER
 
 export async function generateQuestions(
   text: string,
-  imageUrl?: string,
+  imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const imageUrls = normalizeImageUrls(imageInput);
+  const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
     feature: "questions",
     text,
-    hasImage: Boolean(imageUrl),
+    hasImage: hasImages,
     summaryLanguage: language,
   });
 
@@ -1053,12 +1078,12 @@ FEATURE CONTRACT — QUESTION SET (MARKDOWN)
     ? `\n\nWrite all questions, options, answers, and explanations strictly in ${classification.languageHint}, even if the prompt or source is in another language.`
     : "";
 
-  if (imageUrl) {
-    const { data, mimeType } = parseDataUrl(imageUrl);
+  if (hasImages) {
+    const imageNoun = imageUrls.length > 1 ? `these ${imageUrls.length} images (in order)` : "this image";
     contents = {
       parts: [
-        { inlineData: { data, mimeType } },
-        { text: `Generate study questions and separated answers based on this image.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}${langReminder}` },
+        ...buildImageInlineParts(imageUrls),
+        { text: `Generate study questions and separated answers based on ${imageNoun}.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}${langReminder}` },
       ],
     };
   } else {
@@ -1075,13 +1100,15 @@ FEATURE CONTRACT — QUESTION SET (MARKDOWN)
 
 export async function generateRevisionContent(
   text: string,
-  imageUrl?: string,
+  imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const imageUrls = normalizeImageUrls(imageInput);
+  const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
     feature: "revision",
     text,
-    hasImage: Boolean(imageUrl),
+    hasImage: hasImages,
     summaryLanguage: language,
   });
 
@@ -1103,12 +1130,12 @@ Rule: NEVER label items as "high exam probability" or "guaranteed in exams" with
     ? `\n\nWrite the entire revision guide strictly in ${classification.languageHint}, even if the prompt or source is in another language.`
     : "";
 
-  if (imageUrl) {
-    const { data, mimeType } = parseDataUrl(imageUrl);
+  if (hasImages) {
+    const imageNoun = imageUrls.length > 1 ? `these ${imageUrls.length} images (in order)` : "this image";
     contents = {
       parts: [
-        { inlineData: { data, mimeType } },
-        { text: `Create concise active-recall revision material from this image.${text.trim() ? `\n\nFocus:\n${text.trim()}` : ""}${langReminder}` },
+        ...buildImageInlineParts(imageUrls),
+        { text: `Create concise active-recall revision material from ${imageNoun}.${text.trim() ? `\n\nFocus:\n${text.trim()}` : ""}${langReminder}` },
       ],
     };
   } else {
@@ -1125,13 +1152,15 @@ Rule: NEVER label items as "high exam probability" or "guaranteed in exams" with
 
 export async function generatePractice(
   text: string,
-  imageUrl?: string,
+  imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const imageUrls = normalizeImageUrls(imageInput);
+  const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
     feature: "practice",
     text,
-    hasImage: Boolean(imageUrl),
+    hasImage: hasImages,
     summaryLanguage: language,
   });
 
@@ -1149,12 +1178,12 @@ FEATURE CONTRACT — PRACTICE WORKSHEET (MARKDOWN)
     ? `\n\nWrite all practice questions, options, answers, and step-by-step solutions strictly in ${classification.languageHint}, even if the prompt or source is in another language.`
     : "";
 
-  if (imageUrl) {
-    const { data, mimeType } = parseDataUrl(imageUrl);
+  if (hasImages) {
+    const imageNoun = imageUrls.length > 1 ? `these ${imageUrls.length} images (in order)` : "this image";
     contents = {
       parts: [
-        { inlineData: { data, mimeType } },
-        { text: `Generate practice questions and separated step-by-step solutions from this image.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}${langReminder}` },
+        ...buildImageInlineParts(imageUrls),
+        { text: `Generate practice questions and separated step-by-step solutions from ${imageNoun}.${text.trim() ? `\n\nRequest:\n${text.trim()}` : ""}${langReminder}` },
       ],
     };
   } else {
@@ -1171,13 +1200,15 @@ FEATURE CONTRACT — PRACTICE WORKSHEET (MARKDOWN)
 
 export async function generateStructuredPractice(
   text: string,
-  imageUrl?: string,
+  imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const imageUrls = normalizeImageUrls(imageInput);
+  const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
     feature: "practice",
     text,
-    hasImage: Boolean(imageUrl),
+    hasImage: hasImages,
     summaryLanguage: language,
   });
 
@@ -1217,13 +1248,13 @@ Rules:
     | string
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
-  if (imageUrl) {
-    const { data, mimeType } = parseDataUrl(imageUrl);
+  if (hasImages) {
+    const imageNoun = imageUrls.length > 1 ? `these ${imageUrls.length} images (in order)` : "this image";
     contents = {
       parts: [
-        { inlineData: { data, mimeType } },
+        ...buildImageInlineParts(imageUrls),
         {
-          text: `Generate structured JSON practice questions grounded in this image.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, answers, and explanations strictly in ${classification.languageHint}.` : ""}`,
+          text: `Generate structured JSON practice questions grounded across ${imageNoun}.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, answers, and explanations strictly in ${classification.languageHint}.` : ""}`,
         },
       ],
     };
@@ -1254,13 +1285,15 @@ Rules:
 
 export async function generateStructuredQuestions(
   text: string,
-  imageUrl?: string,
+  imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const imageUrls = normalizeImageUrls(imageInput);
+  const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
     feature: "questions",
     text,
-    hasImage: Boolean(imageUrl),
+    hasImage: hasImages,
     summaryLanguage: language,
   });
 
@@ -1300,13 +1333,13 @@ Rules:
     | string
     | { parts: { text?: string; inlineData?: { data: string; mimeType: string } }[] };
 
-  if (imageUrl) {
-    const { data, mimeType } = parseDataUrl(imageUrl);
+  if (hasImages) {
+    const imageNoun = imageUrls.length > 1 ? `these ${imageUrls.length} images (in order)` : "this image";
     contents = {
       parts: [
-        { inlineData: { data, mimeType } },
+        ...buildImageInlineParts(imageUrls),
         {
-          text: `Generate structured JSON study questions grounded in this image.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, answers, and explanations strictly in ${classification.languageHint}.` : ""}`,
+          text: `Generate structured JSON study questions grounded across ${imageNoun}.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, answers, and explanations strictly in ${classification.languageHint}.` : ""}`,
         },
       ],
     };
@@ -1337,13 +1370,15 @@ Rules:
 
 export async function generateStudyLesson(
   topic: string,
-  imageUrl?: string,
+  imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const imageUrls = normalizeImageUrls(imageInput);
+  const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
     feature: "study",
     text: topic,
-    hasImage: Boolean(imageUrl),
+    hasImage: hasImages,
     summaryLanguage: language,
   });
 
@@ -1366,15 +1401,15 @@ Create a textbook-grade, mobile-friendly Markdown lesson using sections appropri
     ? `\n\nTeach the entire lesson strictly in ${classification.languageHint}, even if the topic prompt is in another language.`
     : "";
 
-  if (imageUrl) {
-    const { data, mimeType } = parseDataUrl(imageUrl);
+  if (hasImages) {
+    const imageNoun = imageUrls.length > 1 ? `these ${imageUrls.length} images (in order)` : "this image";
     contents = {
       parts: [
-        { inlineData: { data, mimeType } },
+        ...buildImageInlineParts(imageUrls),
         {
           text: (topic.trim()
-            ? `Teach a complete subject-adaptive study lesson from this image and prompt:\n${topic.trim()}`
-            : "Teach a complete subject-adaptive study lesson based on the contents of this image.") + langReminder,
+            ? `Teach a complete subject-adaptive study lesson from ${imageNoun} and prompt:\n${topic.trim()}`
+            : `Teach a complete subject-adaptive study lesson based on the contents across ${imageNoun}.`) + langReminder,
         },
       ],
     };
@@ -2804,15 +2839,15 @@ export interface QuickDoubtSolveOutput {
 
 const ACTION_INSTRUCTIONS: Record<QuickDoubtActionKind, string> = {
   explain_simply:
-    "Explain the selected concept in plain, intuitive language using a relatable everyday analogy and concise structure.",
+    "Explain the selected concept in plain, intuitive language using a clear structure: a crisp Core Idea, key bullet points with a relatable analogy, and a brief Key Takeaway.",
   step_by_step:
-    "Break the concept or problem down into clear, logical, numbered steps showing every key transition.",
+    "Break the concept or problem down into clear, logical, numbered steps under clean headings showing every key transition.",
   give_example:
-    "Give 1–2 concrete worked examples or real-world applications connected directly to the selected material.",
+    "Briefly state the core rule first, then present 1–2 clearly structured worked examples or real-world applications connected directly to the selected material.",
   with_diagram:
-    "Explain visually with a structured diagram / visual comparison breakdown so the learner can picture how the parts connect.",
+    "Explain visually with a structured breakdown and clear conceptual flow so the learner can picture how the parts connect.",
   follow_up:
-    "Answer the student's specific follow-up question directly while tying back to the highlighted selection.",
+    "Answer the student's specific follow-up question directly with clean structured bullets or steps while tying back to the highlighted selection.",
   check_understanding:
     "Briefly recap the core idea in 2 sentences, then pose 1–2 crisp diagnostic check questions (wait for the student's answer or give subtle hints without spoiling everything immediately).",
 };
@@ -2823,7 +2858,7 @@ export async function solveQuickDoubt(
   const questionText = input.question?.trim() || "";
   const actionInstruction = input.action
     ? ACTION_INSTRUCTIONS[input.action]
-    : "Directly explain the selected passage or doubt clearly, connecting it to the surrounding context.";
+    : "Explain the topic directly using a well-organized, clear structure tailored to the learner's context.";
 
   const combinedText = `${questionText} ${input.selectedText} ${input.nearbyContext ?? ""}`.trim();
   const classification = classifyStudyRequest({
@@ -2851,11 +2886,16 @@ export async function solveQuickDoubt(
   const systemInstruction = `${buildFeaturePromptPrefix(classification)}
 
 FEATURE CONTRACT — Pro QUICK DOUBT TUTOR
-- The learner highlighted a specific snippet inside Pro and tapped "Ask Pro".
+- The learner brought up a topic or snippet inside Pro (like "Ask Pro") and expects an immediate, well-organized explanation.
 - Action goal: ${actionInstruction}
 - Understand the bigger topic/law/formula immediately from the selected text and nearby context (for instance, Newton's Laws, quadratic equations, photosynthesis, etc.) so the learner never has to re-explain what page they are reading.
-- Support Bengali, English, or mixed Bengali-English educational terminology smoothly (keep technical terms clear).
-- Format mathematical expressions cleanly with $...$ or $$...$$.${memoryBlock}`;
+- RESPONSE STRUCTURE (MANDATORY — keep it clean, scannable, and well-organized):
+  1. Start directly with **Core Idea** (1–2 clear sentences, no filler greetings).
+  2. Follow with clear short Markdown headings (### ...) and concise bullet points or numbered steps highlighting **key terms** in bold.
+  3. Include a **Formula / Example** section using clean $...$ or $$...$$ math when formulas or applications apply.
+  4. End with a single crisp **Key Takeaway** bullet or line.
+- Keep paragraphs short (2–3 lines max) so every part is effortless to scan in a compact chat drawer.
+- Support Bengali, English, or mixed Bengali-English educational terminology smoothly (keep technical terms clear).${memoryBlock}`;
 
   let contents: GenerateContentParameters["contents"] = `<quick_doubt_context>\n${contextBlock}\n</quick_doubt_context>`;
   if (input.imageUrl) {

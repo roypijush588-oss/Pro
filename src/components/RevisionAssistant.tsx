@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { Check, Download, ExternalLink, Plus, Trash2, Zap } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
 import { generateRevisionContent, formatGeminiErrorMessage } from '../lib/gemini';
-import { prepareImageDataUrl } from '../lib/imageUtils';
+import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useStore } from '../store/useStore';
 import { deriveHistoryTitle, formatHistoryTimestamp } from '../lib/historyUtils';
@@ -88,7 +88,7 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
 
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [revisionContent, setRevisionContent] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -177,22 +177,29 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
     setErrorMessage(null);
     try {
-      const prepared = await prepareImageDataUrl(file);
-      setImageUrl(prepared);
+      const { urls, truncated } = await prepareMultipleImageDataUrls(
+        files,
+        imageUrls,
+        MAX_UPLOAD_IMAGES
+      );
+      setImageUrls(urls);
+      if (truncated) {
+        setErrorMessage(`Up to ${MAX_UPLOAD_IMAGES} images can be attached at a time.`);
+      }
     } catch (error: unknown) {
       setErrorMessage(
-        error instanceof Error ? error.message : 'Failed to load the selected image.'
+        error instanceof Error ? error.message : 'Failed to load the selected images.'
       );
     }
   };
 
   const handleGenerateRevision = async () => {
-    if (!text.trim() && !imageUrl) return;
+    if (!text.trim() && imageUrls.length === 0) return;
     if (!isOnline) {
       setErrorMessage('Quick Revision requires an internet connection.');
       return;
@@ -202,18 +209,25 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
     setIsProcessing(true);
     setRevisionContent(null);
     try {
-      const result = await generateRevisionContent(text, imageUrl || undefined);
+      const result = await generateRevisionContent(
+        text,
+        imageUrls.length > 0 ? imageUrls : undefined
+      );
       if (result && result.trim()) {
         setRevisionContent(result);
         addNote({
           id: `rev-${Date.now()}`,
           title: deriveHistoryTitle(text, result, 'Quick Revision Sheet'),
-          originalText: text.trim() || 'Uploaded topic image',
+          originalText:
+            text.trim() ||
+            (imageUrls.length > 1
+              ? `Uploaded topic images (${imageUrls.length})`
+              : 'Uploaded topic image'),
           summary: result,
           date: new Date().toISOString(),
           folder: 'Revision',
           origin: 'revision',
-          originDetail: imageUrl ? 'Image Recap' : 'Quick Revision',
+          originDetail: imageUrls.length > 0 ? 'Image Recap' : 'Quick Revision',
           syncSource: 'online',
         });
         recordStudyActivity(1);
@@ -538,13 +552,15 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
               textValue={text}
               onTextChange={setText}
               textPlaceholder="Enter a topic or paste chapter notes to generate a formula & key-point cheat sheet..."
-              imageUrl={imageUrl}
+              imageUrls={imageUrls}
               onImageFile={handleImageUpload}
-              onClearImage={() => setImageUrl('')}
+              onRemoveImage={(idx) => setImageUrls((prev) => prev.filter((_, i) => i !== idx))}
+              onClearImage={() => setImageUrls([])}
+              maxImages={MAX_UPLOAD_IMAGES}
               imageContextPlaceholder="Optional focus..."
               onSubmit={handleGenerateRevision}
               isProcessing={isProcessing}
-              canSubmit={Boolean(text.trim() || imageUrl)}
+              canSubmit={Boolean(text.trim() || imageUrls.length > 0)}
               isOnline={isOnline}
               offlineNotice="Offline — connect to generate."
               submitLabel="Generate revision sheet"

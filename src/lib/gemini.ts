@@ -244,8 +244,34 @@ async function postGemini<T>(endpoint: string, payload: Record<string, unknown>)
   return requestPromise;
 }
 
-export async function generateSummary(text: string, options: SummaryOptions, imageUrl?: string, url?: string) {
-  return postGemini<string>('summary', { text, options, imageUrl, url });
+function buildImagePayloadFields(imageInput?: string | string[]): {
+  imageUrl?: string;
+  imageUrls?: string[];
+} {
+  if (!imageInput) return {};
+  if (Array.isArray(imageInput)) {
+    const cleaned = imageInput.filter(
+      (item): item is string => typeof item === 'string' && item.length > 0
+    );
+    if (cleaned.length === 0) return {};
+    if (cleaned.length === 1) return { imageUrl: cleaned[0] };
+    return { imageUrls: cleaned };
+  }
+  return { imageUrl: imageInput };
+}
+
+export async function generateSummary(
+  text: string,
+  options: SummaryOptions,
+  imageInput?: string | string[],
+  url?: string
+) {
+  return postGemini<string>('summary', {
+    text,
+    options,
+    ...buildImagePayloadFields(imageInput),
+    url,
+  });
 }
 
 export async function generateFlashcards(text: string) {
@@ -274,40 +300,53 @@ export async function generateInteractiveStudy(topic: string) {
   }>('interactive-study', { topic });
 }
 
-export async function solveHomework(text: string, imageUrl?: string, language?: string) {
+export async function solveHomework(
+  text: string,
+  imageInput?: string | string[],
+  language?: string
+) {
   return postGemini<string>('homework', {
     text,
-    imageUrl,
+    ...buildImagePayloadFields(imageInput),
     ...(language && language !== 'Auto' ? { language } : {}),
   });
 }
 
-export async function createNotes(text: string, imageUrl?: string) {
-  return postGemini<string>('notes', { text, imageUrl });
+export async function createNotes(text: string, imageInput?: string | string[]) {
+  return postGemini<string>('notes', { text, ...buildImagePayloadFields(imageInput) });
 }
 
-export async function generateQuestions(text: string, imageUrl?: string) {
-  return postGemini<string>('questions', { text, imageUrl });
+export async function generateQuestions(text: string, imageInput?: string | string[]) {
+  return postGemini<string>('questions', { text, ...buildImagePayloadFields(imageInput) });
 }
 
-export async function generateRevisionContent(text: string, imageUrl?: string) {
-  return postGemini<string>('revision', { text, imageUrl });
+export async function generateRevisionContent(text: string, imageInput?: string | string[]) {
+  return postGemini<string>('revision', { text, ...buildImagePayloadFields(imageInput) });
 }
 
-export async function generatePractice(text: string, imageUrl?: string) {
-  return postGemini<string>('practice', { text, imageUrl });
+export async function generatePractice(text: string, imageInput?: string | string[]) {
+  return postGemini<string>('practice', { text, ...buildImagePayloadFields(imageInput) });
 }
 
-export async function generateStructuredPractice(text: string, imageUrl?: string) {
-  return postGemini<string>('structured-practice', { text, imageUrl });
+export async function generateStructuredPractice(text: string, imageInput?: string | string[]) {
+  return postGemini<string>('structured-practice', {
+    text,
+    ...buildImagePayloadFields(imageInput),
+  });
 }
 
-export async function generateStructuredQuestions(text: string, imageUrl?: string) {
-  return postGemini<string>('structured-questions', { text, imageUrl });
+export async function generateStructuredQuestions(text: string, imageInput?: string | string[]) {
+  return postGemini<string>('structured-questions', {
+    text,
+    ...buildImagePayloadFields(imageInput),
+  });
 }
 
-export async function generateStudyLesson(topic: string, imageUrl?: string) {
-  return postGemini<string>('study-lesson', { topic, imageUrl });
+export async function generateStudyLesson(topic: string, imageInput?: string | string[]) {
+  return postGemini<string>('study-lesson', {
+    topic,
+    ...buildImagePayloadFields(imageInput),
+  });
 }
 
 export async function chatWithSummary(summary: string, question: string) {

@@ -253,6 +253,46 @@ function validateOptionalImageDataUrl(value: unknown): string | undefined {
   }
 }
 
+function validateOptionalImageDataUrls(
+  singleValue: unknown,
+  arrayValue: unknown
+): string[] {
+  const results: string[] = [];
+
+  if (arrayValue !== undefined && arrayValue !== null) {
+    if (!Array.isArray(arrayValue)) {
+      throw new HttpError(400, 'imageUrls must be an array of valid base64 image data URLs.');
+    }
+    if (arrayValue.length > MAX_IMAGES_COUNT) {
+      throw new HttpError(400, `A maximum of ${MAX_IMAGES_COUNT} images is allowed per request.`);
+    }
+    for (const item of arrayValue) {
+      if (typeof item !== 'string' || !item.trim()) {
+        throw new HttpError(400, 'Each imageUrls entry must be a valid base64 image data URL.');
+      }
+      try {
+        parseDataUrl(item);
+        results.push(item);
+      } catch (err) {
+        throw new HttpError(
+          400,
+          err instanceof Error ? err.message : 'Invalid image data URL.'
+        );
+      }
+    }
+  }
+
+  const single = validateOptionalImageDataUrl(singleValue);
+  if (single && !results.includes(single)) {
+    if (results.length >= MAX_IMAGES_COUNT) {
+      throw new HttpError(400, `A maximum of ${MAX_IMAGES_COUNT} images is allowed per request.`);
+    }
+    results.unshift(single);
+  }
+
+  return results;
+}
+
 function validateLanguage(value: unknown, fallback = 'English'): string {
   if (value === undefined || value === null || value === '') return fallback;
   if (typeof value !== 'string') {
@@ -472,17 +512,17 @@ export async function dispatchGeminiEndpoint(
     case 'summary': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH);
       const options = resolveSummaryOptions(body.options, body.language);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
       const rawUrl =
         typeof body.url === 'string' && body.url.trim().length > 0 ? body.url.trim() : undefined;
       if (body.url !== undefined && body.url !== null && typeof body.url !== 'string') {
         throw new HttpError(400, 'URL must be a string.');
       }
       const url = rawUrl ? validatePublicHttpUrl(rawUrl) : undefined;
-      if (!text.trim() && !imageUrl && !url) {
+      if (!text.trim() && imageUrls.length === 0 && !url) {
         throw new HttpError(400, 'Please provide text, an image, or a URL to summarize.');
       }
-      return generateSummary(text, options, imageUrl, url);
+      return generateSummary(text, options, imageUrls.length > 0 ? imageUrls : undefined, url);
     }
 
     case 'flashcards': {
@@ -502,74 +542,74 @@ export async function dispatchGeminiEndpoint(
 
     case 'homework': {
       const text = requireBoundedString(body.text, 'Question text', MAX_TEXT_INPUT_LENGTH);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
-      if (!text.trim() && !imageUrl) {
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      if (!text.trim() && imageUrls.length === 0) {
         throw new HttpError(400, 'Please provide a homework question or image.');
       }
-      return solveHomework(text, imageUrl, language);
+      return solveHomework(text, imageUrls.length > 0 ? imageUrls : undefined, language);
     }
 
     case 'notes': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
-      if (!text.trim() && !imageUrl) {
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      if (!text.trim() && imageUrls.length === 0) {
         throw new HttpError(400, 'Please provide content or an image to create notes.');
       }
-      return createNotes(text, imageUrl, language);
+      return createNotes(text, imageUrls.length > 0 ? imageUrls : undefined, language);
     }
 
     case 'questions': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
-      if (!text.trim() && !imageUrl) {
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      if (!text.trim() && imageUrls.length === 0) {
         throw new HttpError(400, 'Please provide content or an image to generate questions.');
       }
-      return generateQuestions(text, imageUrl, language);
+      return generateQuestions(text, imageUrls.length > 0 ? imageUrls : undefined, language);
     }
 
     case 'revision': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
-      if (!text.trim() && !imageUrl) {
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      if (!text.trim() && imageUrls.length === 0) {
         throw new HttpError(400, 'Please provide content or an image to generate revision material.');
       }
-      return generateRevisionContent(text, imageUrl, language);
+      return generateRevisionContent(text, imageUrls.length > 0 ? imageUrls : undefined, language);
     }
 
     case 'practice': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
-      if (!text.trim() && !imageUrl) {
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      if (!text.trim() && imageUrls.length === 0) {
         throw new HttpError(400, 'Please provide content or an image to generate practice material.');
       }
-      return generatePractice(text, imageUrl, language);
+      return generatePractice(text, imageUrls.length > 0 ? imageUrls : undefined, language);
     }
 
     case 'structured-practice': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
-      if (!text.trim() && !imageUrl) {
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      if (!text.trim() && imageUrls.length === 0) {
         throw new HttpError(400, 'Please provide content or an image to generate structured practice.');
       }
-      return generateStructuredPractice(text, imageUrl, language);
+      return generateStructuredPractice(text, imageUrls.length > 0 ? imageUrls : undefined, language);
     }
 
     case 'structured-questions': {
       const text = requireBoundedString(body.text, 'Text content', MAX_TEXT_INPUT_LENGTH);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
-      if (!text.trim() && !imageUrl) {
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      if (!text.trim() && imageUrls.length === 0) {
         throw new HttpError(400, 'Please provide content or an image to generate structured questions.');
       }
-      return generateStructuredQuestions(text, imageUrl, language);
+      return generateStructuredQuestions(text, imageUrls.length > 0 ? imageUrls : undefined, language);
     }
 
     case 'study-lesson': {
       const topic = requireBoundedString(body.topic, 'Topic', MAX_TOPIC_INPUT_LENGTH);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
-      if (!topic.trim() && !imageUrl) {
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      if (!topic.trim() && imageUrls.length === 0) {
         throw new HttpError(400, 'Please provide a topic or an image to generate a study lesson.');
       }
-      return generateStudyLesson(topic, imageUrl, language);
+      return generateStudyLesson(topic, imageUrls.length > 0 ? imageUrls : undefined, language);
     }
 
     case 'study-chat': {

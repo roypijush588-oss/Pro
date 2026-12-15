@@ -79,6 +79,37 @@
       .rotate-y-180 {
         transform: rotateY(180deg);
       }
+      @keyframes gemini-orb-spin {
+        0% {
+          transform: rotate(0deg);
+        }
+        100% {
+          transform: rotate(360deg);
+        }
+      }
+      @keyframes gemini-orb-breathe {
+        0%,
+        100% {
+          transform: scale(0.96);
+          opacity: 0.45;
+        }
+        50% {
+          transform: scale(1.06);
+          opacity: 0.78;
+        }
+      }
+      .animate-gemini-spin {
+        animation: gemini-orb-spin 9s linear infinite;
+      }
+      .animate-gemini-breathe {
+        animation: gemini-orb-breathe 3.2s ease-in-out infinite;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .animate-gemini-spin,
+        .animate-gemini-breathe {
+          animation: none !important;
+        }
+      }
     </style>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
     <script>

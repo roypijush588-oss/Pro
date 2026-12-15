@@ -420,14 +420,14 @@ export const useStore = create<AppState>()(
       setActiveQuickDoubt: (ctx) => set({ activeQuickDoubt: ctx }),
       openAskProMiniChat: (ctx) =>
         set((state) => {
-          const isSameDoubt =
-            state.activeQuickDoubt?.selectedText === ctx.selectedText &&
-            state.activeQuickDoubt?.pageRoute === ctx.pageRoute &&
+          const isSameContextInstance =
+            Boolean(ctx.id) &&
+            state.activeQuickDoubt?.id === ctx.id &&
             state.miniChatMessages.length > 0;
           return {
             activeQuickDoubt: ctx,
             miniChatState: 'open',
-            miniChatMessages: isSameDoubt ? state.miniChatMessages : [],
+            miniChatMessages: isSameContextInstance ? state.miniChatMessages : [],
           };
         }),
       minimizeAskProMiniChat: () =>

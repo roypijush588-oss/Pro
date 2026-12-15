@@ -43,6 +43,7 @@ export interface QuickDoubtContext {
   relatedImageAlt?: string;
   subjectHint?: string;
   createdAt: number;
+  skipAutoExplain?: boolean;
 }
 
 export type QuickDoubtActionKind =

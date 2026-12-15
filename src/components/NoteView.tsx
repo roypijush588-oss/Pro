@@ -1,9 +1,15 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useStore } from '../store/useStore';
 import {
+  AudioLines,
   Columns,
   MessageSquare,
+  Mic,
+  MicOff,
+  PhoneOff,
+  RefreshCw,
+  Square,
   Volume2,
   VolumeX,
   Loader2,
@@ -25,7 +31,9 @@ import {
   generateFlashcards,
   generateQuiz,
   generateSpeech,
+  transcribeAudio,
 } from '../lib/gemini';
+import { useLiveTutor } from '../contexts/LiveTutorContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   HISTORY_ORIGIN_META,
@@ -45,7 +53,70 @@ import html2pdf from 'html2pdf.js';
 import { Surface } from './ui/Surface';
 import { IconButton } from './ui/Button';
 import { renderOriginIcon } from './HistoryView';
+import { GeminiOrb, type GeminiOrbVisualState } from './liveTutor/GeminiOrb';
 import { cn } from '../lib/utils';
+
+function mapNoteTutorStateToOrb(
+  state: ReturnType<typeof useLiveTutor>['tutorActivityState']
+): GeminiOrbVisualState {
+  switch (state) {
+    case 'connecting':
+    case 'reconnecting':
+      return 'connecting';
+    case 'speaking':
+      return 'speaking';
+    case 'thinking':
+      return 'thinking';
+    case 'listening':
+      return 'listening';
+    case 'muted':
+      return 'muted';
+    case 'error':
+      return 'error';
+    default:
+      return 'idle';
+  }
+}
+
+function getNoteVoiceProLabel(
+  state: ReturnType<typeof useLiveTutor>['tutorActivityState'],
+  isMicActive: boolean,
+  micPermissionDenied: boolean
+): string {
+  switch (state) {
+    case 'connecting':
+      return 'Connecting Voice Pro...';
+    case 'reconnecting':
+      return 'Reconnecting Voice Pro...';
+    case 'speaking':
+      return 'Voice Pro is speaking';
+    case 'thinking':
+      return 'Voice Pro is thinking...';
+    case 'muted':
+      return micPermissionDenied || !isMicActive ? 'Mic unavailable' : 'Mic muted';
+    case 'error':
+      return 'Voice Pro disconnected';
+    case 'listening':
+      return 'Voice Pro · Listening';
+    default:
+      return 'Voice Pro';
+  }
+}
+
+function readAudioBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not process recorded audio.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 interface NoteViewProps {
   noteId: string;
@@ -72,7 +143,32 @@ export function NoteView({
   const setActiveQuizSetId = useStore((state) => state.setActiveQuizSetId);
   const recordStudyActivity = useStore((state) => state.recordStudyActivity);
   const addToast = useStore((state) => state.addToast);
+  const setActiveQuickDoubt = useStore((state) => state.setActiveQuickDoubt);
+  const liveTutorSettings = useStore((state) => state.liveTutorSettings);
+  const liveTranscript = useStore((state) => state.liveTranscript);
   const isOnline = useOnlineStatus();
+
+  const {
+    connectionState,
+    tutorActivityState,
+    isConnected: isLiveConnected,
+    isConnecting: isLiveConnecting,
+    isMicActive,
+    isMicMuted,
+    isSpeakerMuted,
+    micLevel,
+    outputLevel,
+    micPermissionDenied,
+    errorMessage: liveErrorMessage,
+    startLive,
+    endLive,
+    toggleMicMute,
+    toggleSpeakerMute,
+    sendTextMessage: sendLiveTextMessage,
+  } = useLiveTutor();
+
+  const isLiveActiveOrConnecting =
+    isLiveConnected || isLiveConnecting || connectionState === 'error';
 
   const [isComparing, setIsComparing] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -89,17 +185,31 @@ export function NoteView({
   const [chatInput, setChatInput] = useState('');
   const [messages, setMessages] = useState<{ role: 'user' | 'ai'; content: string }[]>([]);
   const [isChatting, setIsChatting] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [voiceSessionStartTs, setVoiceSessionStartTs] = useState<number | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  // TTS state
+  // Chat voice dictation state
+  const [isChatRecording, setIsChatRecording] = useState(false);
+  const [isChatTranscribing, setIsChatTranscribing] = useState(false);
+  const [chatRecordingSeconds, setChatRecordingSeconds] = useState(0);
+  const chatRecorderRef = useRef<MediaRecorder | null>(null);
+  const chatStreamRef = useRef<MediaStream | null>(null);
+  const chatAudioChunksRef = useRef<Blob[]>([]);
+  const chatRecordingTimerRef = useRef<number | null>(null);
+  const discardChatRecordingRef = useRef(false);
+
+  // TTS state (shared cleanly across note read-aloud and chat reply Listen)
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [activeChatAudioIdx, setActiveChatAudioIdx] = useState<number | null>(null);
+  const [generatingChatAudioIdx, setGeneratingChatAudioIdx] = useState<number | null>(null);
   const [audioError, setAudioError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioObjectUrlRef = useRef<string | null>(null);
   const playbackSessionRef = useRef(0);
 
-  const stopAudioPlayback = () => {
+  const stopAudioPlayback = useCallback(() => {
     playbackSessionRef.current += 1;
     if (audioRef.current) {
       audioRef.current.onended = null;
@@ -114,7 +224,26 @@ export function NoteView({
     }
     setIsGeneratingAudio(false);
     setIsPlaying(false);
-  };
+    setGeneratingChatAudioIdx(null);
+    setActiveChatAudioIdx(null);
+  }, []);
+
+  const cleanupChatRecording = useCallback(() => {
+    if (chatRecordingTimerRef.current !== null) {
+      window.clearInterval(chatRecordingTimerRef.current);
+      chatRecordingTimerRef.current = null;
+    }
+    if (chatStreamRef.current) {
+      for (const track of chatStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      chatStreamRef.current = null;
+    }
+    chatRecorderRef.current = null;
+    chatAudioChunksRef.current = [];
+    setIsChatRecording(false);
+    setChatRecordingSeconds(0);
+  }, []);
 
   useEffect(() => {
     if (note) {
@@ -128,17 +257,33 @@ export function NoteView({
     setIsComparing(false);
     setIsChatOpen(false);
     setMessages([]);
+    setChatError(null);
     setLastSavedAt(null);
+    setVoiceSessionStartTs(null);
     return () => {
       stopAudioPlayback();
+      discardChatRecordingRef.current = true;
+      if (chatRecorderRef.current && chatRecorderRef.current.state !== 'inactive') {
+        try {
+          chatRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      cleanupChatRecording();
     };
-  }, [noteId]);
+  }, [noteId, stopAudioPlayback, cleanupChatRecording]);
+
+  const activeNoteVoiceTurns = useMemo(() => {
+    if (voiceSessionStartTs === null) return [];
+    return liveTranscript.filter((m) => m.timestamp >= voiceSessionStartTs);
+  }, [liveTranscript, voiceSessionStartTs]);
 
   useEffect(() => {
     if (chatEndRef.current) {
       chatEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages]);
+  }, [messages, activeNoteVoiceTurns]);
 
   const resolvedPracticeQuestions = useMemo(() => {
     if (!note) return [];
@@ -291,13 +436,20 @@ export function NoteView({
     void playAudioChunk(chunks, 0, sessionId);
   };
 
-  const handleChatSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!chatInput.trim()) return;
+  const sendNoteChatText = async (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    setChatError(null);
+
+    if (isLiveConnected && sendLiveTextMessage(trimmed)) {
+      setChatInput('');
+      return;
+    }
+
     if (!navigator.onLine) {
       setMessages((prev) => [
         ...prev,
-        { role: 'user', content: chatInput },
+        { role: 'user', content: trimmed },
         {
           role: 'ai',
           content:
@@ -308,13 +460,12 @@ export function NoteView({
       return;
     }
 
-    const userMsg = chatInput;
-    setMessages((prev) => [...prev, { role: 'user', content: userMsg }]);
+    setMessages((prev) => [...prev, { role: 'user', content: trimmed }]);
     setChatInput('');
     setIsChatting(true);
 
     try {
-      const reply = await chatWithSummary(note.summary, userMsg);
+      const reply = await chatWithSummary(note.summary, trimmed);
       setMessages((prev) => [...prev, { role: 'ai', content: reply }]);
     } catch (error: unknown) {
       setMessages((prev) => [
@@ -326,6 +477,232 @@ export function NoteView({
       ]);
     } finally {
       setIsChatting(false);
+    }
+  };
+
+  const handleChatSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await sendNoteChatText(chatInput);
+  };
+
+  const handleToggleNoteVoicePro = () => {
+    setChatError(null);
+    stopAudioPlayback();
+    if (isLiveConnected || isLiveConnecting) {
+      void endLive();
+      return;
+    }
+    if (isChatRecording) {
+      discardChatRecordingRef.current = true;
+      if (chatRecorderRef.current && chatRecorderRef.current.state !== 'inactive') {
+        chatRecorderRef.current.stop();
+      } else {
+        cleanupChatRecording();
+      }
+    }
+    const summaryText = (editedSummary || note.summary || '').trim();
+    setActiveQuickDoubt({
+      id: `note-voice-${note.id}-${Date.now()}`,
+      selectedText: summaryText.slice(0, 1200) || note.title || 'Saved Study Note',
+      pageTitle: note.title || 'My Notes',
+      pageRoute: 'note-view',
+      sectionTitle: note.title || 'Saved Study Note',
+      nearbyContext: summaryText.slice(0, 800),
+      createdAt: Date.now(),
+      skipAutoExplain: true,
+    });
+    setVoiceSessionStartTs(Date.now());
+    void startLive({ customPageTitle: note.title || 'My Notes' });
+  };
+
+  const playChatAudioChunk = async (
+    idx: number,
+    chunks: string[],
+    chunkIndex: number,
+    sessionId: number,
+    prefetchedPromise?: Promise<string>
+  ) => {
+    if (playbackSessionRef.current !== sessionId || chunkIndex >= chunks.length) {
+      if (playbackSessionRef.current === sessionId) {
+        stopAudioPlayback();
+      }
+      return;
+    }
+
+    try {
+      setGeneratingChatAudioIdx(idx);
+      const base64Wav = await (prefetchedPromise ?? generateSpeech(chunks[chunkIndex], 'Kore'));
+      if (playbackSessionRef.current !== sessionId) return;
+      if (!base64Wav) {
+        throw new Error('Could not generate voice audio.');
+      }
+
+      const objectUrl = base64WavToObjectUrl(base64Wav);
+      if (playbackSessionRef.current !== sessionId) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+      }
+      audioObjectUrlRef.current = objectUrl;
+
+      const audio = new Audio(objectUrl);
+      audioRef.current = audio;
+
+      const nextPrefetch =
+        chunkIndex + 1 < chunks.length ? generateSpeech(chunks[chunkIndex + 1], 'Kore') : undefined;
+
+      audio.onended = () => {
+        if (playbackSessionRef.current !== sessionId) return;
+        if (chunkIndex + 1 < chunks.length) {
+          void playChatAudioChunk(idx, chunks, chunkIndex + 1, sessionId, nextPrefetch);
+        } else {
+          stopAudioPlayback();
+        }
+      };
+
+      audio.onerror = () => {
+        if (playbackSessionRef.current !== sessionId) return;
+        stopAudioPlayback();
+        setChatError('Unable to play generated speech.');
+      };
+
+      setGeneratingChatAudioIdx(null);
+      setActiveChatAudioIdx(idx);
+      await audio.play();
+    } catch (error: unknown) {
+      if (playbackSessionRef.current !== sessionId) return;
+      stopAudioPlayback();
+      setChatError(formatGeminiErrorMessage(error, 'Could not play voice audio right now.'));
+    }
+  };
+
+  const handleToggleChatReplyAudio = (idx: number, rawText: string) => {
+    setChatError(null);
+    if (activeChatAudioIdx === idx || generatingChatAudioIdx === idx) {
+      stopAudioPlayback();
+      return;
+    }
+
+    stopAudioPlayback();
+
+    if (!isOnline) {
+      setChatError("You're offline. Voice playback requires an internet connection.");
+      return;
+    }
+
+    const spokenText = prepareTextForSpeech(rawText);
+    const chunks = splitTextIntoSpeechChunks(spokenText);
+    if (chunks.length === 0) {
+      setChatError('This reply has no spoken text to read aloud.');
+      return;
+    }
+
+    const sessionId = ++playbackSessionRef.current;
+    void playChatAudioChunk(idx, chunks, 0, sessionId);
+  };
+
+  const startChatVoiceRecording = async () => {
+    setChatError(null);
+    stopAudioPlayback();
+    if (!isOnline) {
+      setChatError("You're offline. Voice dictation requires an internet connection.");
+      return;
+    }
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setChatError('Voice recording is not supported in this browser.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      chatStreamRef.current = stream;
+      const candidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const mimeType = candidates.find((t) => MediaRecorder.isTypeSupported(t));
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+      chatRecorderRef.current = recorder;
+      chatAudioChunksRef.current = [];
+      discardChatRecordingRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chatAudioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const shouldDiscard = discardChatRecordingRef.current;
+        const usedMime = recorder.mimeType || mimeType || 'audio/webm';
+        const chunks = [...chatAudioChunksRef.current];
+        cleanupChatRecording();
+
+        if (shouldDiscard || chunks.length === 0) return;
+
+        const audioBlob = new Blob(chunks, { type: usedMime });
+        if (audioBlob.size < 400) {
+          setChatError('Recording was too short. Try speaking a bit longer.');
+          return;
+        }
+
+        setIsChatTranscribing(true);
+        try {
+          const dataUrl = await readAudioBlobAsDataUrl(audioBlob);
+          const transcript = await transcribeAudio(dataUrl);
+          if (!transcript.trim()) {
+            setChatError("Didn't catch any speech—try speaking closer to your mic.");
+            return;
+          }
+          await sendNoteChatText(transcript);
+        } catch (err) {
+          setChatError(formatGeminiErrorMessage(err, 'Could not transcribe voice.'));
+        } finally {
+          setIsChatTranscribing(false);
+        }
+      };
+
+      recorder.start(250);
+      setIsChatRecording(true);
+      setChatRecordingSeconds(0);
+      chatRecordingTimerRef.current = window.setInterval(() => {
+        setChatRecordingSeconds((prev) => {
+          if (prev >= 89) {
+            recorder.stop();
+            return prev;
+          }
+          return prev + 1;
+        });
+      }, 1000);
+    } catch {
+      cleanupChatRecording();
+      setChatError('Microphone permission was denied.');
+    }
+  };
+
+  const stopAndSendChatRecording = () => {
+    discardChatRecordingRef.current = false;
+    if (chatRecorderRef.current && chatRecorderRef.current.state !== 'inactive') {
+      chatRecorderRef.current.stop();
+    }
+  };
+
+  const cancelChatRecording = () => {
+    discardChatRecordingRef.current = true;
+    if (chatRecorderRef.current && chatRecorderRef.current.state !== 'inactive') {
+      chatRecorderRef.current.stop();
+    } else {
+      cleanupChatRecording();
     }
   };
 
@@ -830,20 +1207,132 @@ export function NoteView({
             padding="none"
             className="w-full lg:w-96 flex flex-col overflow-hidden shrink-0 h-[500px] lg:h-[580px] rounded-[18px] border-[#E7EBF3] dark:border-[#24324D] print:hidden"
           >
-            <div className="p-4 border-b border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628] flex justify-between items-center">
-              <h3 className="font-display text-sm font-extrabold text-[#172033] dark:text-slate-100 flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-[#315FE8]" />
-                <span>Ask about this note</span>
+            <div className="px-4 py-3 border-b border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628] flex justify-between items-center gap-2">
+              <h3 className="font-display text-sm font-extrabold text-[#172033] dark:text-slate-100 flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-4 h-4 text-[#315FE8] shrink-0" />
+                <span className="truncate">Ask about this note</span>
               </h3>
-              <IconButton label="Close chat" size="sm" onClick={() => setIsChatOpen(false)}>
-                <X className="w-4 h-4" />
-              </IconButton>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleToggleNoteVoicePro}
+                  disabled={!liveTutorSettings.liveVoice && !isLiveConnected && !isLiveConnecting}
+                  aria-label={isLiveConnected || isLiveConnecting ? 'Stop Voice Pro' : 'Start Voice Pro'}
+                  title={isLiveConnected || isLiveConnecting ? 'Stop Voice Pro' : 'Voice Pro'}
+                  className={cn(
+                    'min-h-[32px] px-2.5 rounded-lg inline-flex items-center justify-center gap-1 text-[11px] font-bold transition-colors disabled:opacity-45',
+                    isLiveConnected || isLiveConnecting
+                      ? 'bg-[#315FE8] text-white'
+                      : 'bg-[#EDF2FF] dark:bg-[#1A2D55] text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#DFE8FF]'
+                  )}
+                >
+                  {isLiveConnected || isLiveConnecting ? (
+                    <PhoneOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <AudioLines className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isLiveConnected || isLiveConnecting ? 'End Voice' : 'Voice Pro'}</span>
+                </button>
+                <IconButton
+                  label="Close chat"
+                  size="sm"
+                  onClick={() => {
+                    stopAudioPlayback();
+                    setIsChatOpen(false);
+                  }}
+                >
+                  <X className="w-4 h-4" />
+                </IconButton>
+              </div>
             </div>
 
+            {isLiveActiveOrConnecting && (
+              <div className="px-3.5 py-2 border-b border-[#DCE5FD] dark:border-[#24324D] bg-[#F5F8FF] dark:bg-[#101A30] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <GeminiOrb
+                    size="md"
+                    state={mapNoteTutorStateToOrb(tutorActivityState)}
+                    audioLevel={Math.max(micLevel, outputLevel)}
+                    className="scale-[0.72] -my-1.5 -ml-1 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-[#172033] dark:text-white truncate">
+                      {getNoteVoiceProLabel(tutorActivityState, isMicActive, micPermissionDenied)}
+                    </p>
+                    {connectionState === 'error' && liveErrorMessage && (
+                      <p className="text-[10px] text-rose-600 dark:text-rose-300 truncate">
+                        {liveErrorMessage}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {connectionState === 'error' ? (
+                    <button
+                      type="button"
+                      onClick={() => void startLive({ customPageTitle: note.title || 'My Notes' })}
+                      aria-label="Reconnect Voice Pro"
+                      className="min-h-[30px] px-2 rounded-lg bg-[#315FE8] text-white text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Retry</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!isLiveConnected || !isMicActive}
+                        onClick={toggleMicMute}
+                        aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
+                        className={cn(
+                          'min-h-[30px] min-w-[30px] rounded-lg border inline-flex items-center justify-center transition-colors disabled:opacity-45',
+                          isMicMuted || !isMicActive
+                            ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                            : 'border-[#D4E0FA] dark:border-[#2C3E66] bg-white dark:bg-[#131C31] text-[#315FE8] dark:text-[#60A5FA]'
+                        )}
+                      >
+                        {isMicMuted || !isMicActive ? (
+                          <MicOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Mic className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!isLiveConnected}
+                        onClick={toggleSpeakerMute}
+                        aria-label={isSpeakerMuted ? 'Unmute Voice Pro speaker' : 'Mute Voice Pro speaker'}
+                        className={cn(
+                          'min-h-[30px] min-w-[30px] rounded-lg border inline-flex items-center justify-center transition-colors disabled:opacity-45',
+                          isSpeakerMuted
+                            ? 'border-[#D4E0FA] dark:border-[#2C3E66] bg-[#F4F6FB] dark:bg-[#0D1425] text-[#64748B]'
+                            : 'border-[#D4E0FA] dark:border-[#2C3E66] bg-white dark:bg-[#131C31] text-[#315FE8] dark:text-[#60A5FA]'
+                        )}
+                      >
+                        {isSpeakerMuted ? (
+                          <VolumeX className="w-3.5 h-3.5" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void endLive()}
+                    aria-label="End Voice Pro"
+                    className="min-h-[30px] min-w-[30px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center justify-center transition-colors"
+                  >
+                    <PhoneOff className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex-1 p-4 overflow-y-auto space-y-3">
-              {messages.length === 0 && (
+              {messages.length === 0 && activeNoteVoiceTurns.length === 0 && (
                 <div className="text-center text-[#748097] dark:text-slate-400 text-xs mt-10 px-4">
-                  Ask follow-up questions, request simpler wording, or verify a formula from this note.
+                  Ask follow-up questions, request simpler wording, or tap Voice Pro to talk through this note.
                 </div>
               )}
               {messages.map((msg, idx) => (
@@ -853,7 +1342,7 @@ export function NoteView({
                 >
                   <div
                     className={cn(
-                      'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed',
+                      'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed space-y-1.5',
                       msg.role === 'user'
                         ? 'bg-[#315FE8] text-white rounded-tr-sm'
                         : 'bg-[#F5F7FB] dark:bg-[#18233E] text-[#172033] dark:text-slate-100 rounded-tl-sm border border-[#E7EBF3] dark:border-[#24324D]'
@@ -867,6 +1356,62 @@ export function NoteView({
                     >
                       <MathContent>{msg.content}</MathContent>
                     </div>
+                    {msg.role === 'ai' && (
+                      <div className="flex justify-end pt-1 border-t border-[#E4E9F3] dark:border-[#24324D]">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleChatReplyAudio(idx, msg.content)}
+                          className={cn(
+                            'inline-flex items-center gap-1 text-[11px] font-semibold px-1.5 py-0.5 rounded-md transition-colors',
+                            activeChatAudioIdx === idx || generatingChatAudioIdx === idx
+                              ? 'text-[#315FE8] dark:text-[#60A5FA] bg-[#EDF2FF] dark:bg-[#1A2D55]'
+                              : 'text-[#64748B] dark:text-slate-400 hover:text-[#315FE8] dark:hover:text-[#60A5FA]'
+                          )}
+                        >
+                          {generatingChatAudioIdx === idx ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : activeChatAudioIdx === idx ? (
+                            <Square className="w-2.5 h-2.5 fill-current" />
+                          ) : (
+                            <Volume2 className="w-3 h-3" />
+                          )}
+                          <span>
+                            {generatingChatAudioIdx === idx
+                              ? 'Loading'
+                              : activeChatAudioIdx === idx
+                                ? 'Stop'
+                                : 'Listen'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {activeNoteVoiceTurns.map((turn) => (
+                <div
+                  key={turn.id}
+                  className={`flex ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={cn(
+                      'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed',
+                      turn.role === 'user'
+                        ? 'bg-[#315FE8] text-white rounded-tr-sm'
+                        : 'bg-[#F5F7FB] dark:bg-[#18233E] text-[#172033] dark:text-slate-100 rounded-tl-sm border border-[#E7EBF3] dark:border-[#24324D]'
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'prose dark:prose-invert prose-xs sm:prose-sm max-w-none prose-p:my-1',
+                        turn.role === 'user' ? 'prose-invert text-white' : ''
+                      )}
+                    >
+                      <MathContent>{turn.text}</MathContent>
+                      {turn.isPartial && (
+                        <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#315FE8] animate-pulse align-middle rounded-xs" />
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -877,30 +1422,133 @@ export function NoteView({
                   </div>
                 </div>
               )}
+              {chatError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2"
+                >
+                  <span>{chatError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setChatError(null)}
+                    aria-label="Dismiss chat error"
+                    className="p-0.5"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
               <div ref={chatEndRef} />
             </div>
 
-            <form
-              onSubmit={handleChatSubmit}
-              className="p-3 border-t border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] flex items-center gap-2"
-            >
-              <input
-                type="text"
-                aria-label="Ask a question about this note"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Ask a question..."
-                className="flex-1 min-h-[40px] bg-[#FAFBFD] dark:bg-[#0E1628] border border-[#D9E0EC] dark:border-[#24324D] text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] rounded-[10px] px-3 py-2 text-xs outline-none focus:border-[#315FE8]"
-              />
-              <button
-                type="submit"
-                disabled={!chatInput.trim() || isChatting}
-                aria-label="Send question"
-                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[10px] bg-[#315FE8] text-white hover:bg-[#2448C7] disabled:opacity-45 transition-colors"
+            {isChatRecording ? (
+              <div className="p-3 border-t border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31]">
+                <div className="flex items-center justify-between gap-2 rounded-full border border-rose-200 dark:border-rose-500/40 bg-rose-50/70 dark:bg-rose-500/10 px-3.5 py-1.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-rose-600 dark:text-rose-400">
+                    <span className="w-2 h-2 rounded-full bg-rose-600 animate-pulse" />
+                    <span>Listening... {chatRecordingSeconds}s</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={cancelChatRecording}
+                      className="px-2.5 py-1 rounded-full text-xs font-semibold text-[#5C6980] dark:text-slate-300"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={stopAndSendChatRecording}
+                      className="px-3 py-1 rounded-full bg-[#315FE8] text-white text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                      <span>Send</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleChatSubmit}
+                className="p-3 border-t border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] flex items-center gap-1.5"
               >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
+                <div className="flex-1 flex items-center gap-1 min-h-[40px] bg-[#FAFBFD] dark:bg-[#0E1628] border border-[#D9E0EC] dark:border-[#24324D] rounded-full pl-3.5 pr-1 focus-within:border-[#315FE8]">
+                  <input
+                    type="text"
+                    aria-label="Ask a question about this note"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    disabled={isChatTranscribing}
+                    placeholder={
+                      isChatTranscribing
+                        ? 'Transcribing voice...'
+                        : isLiveConnected
+                          ? 'Type to send to Voice Pro...'
+                          : 'Ask a question...'
+                    }
+                    className="flex-1 min-w-0 bg-transparent text-[#172033] dark:text-slate-100 placeholder:text-[#94A3B8] py-2 text-xs outline-none"
+                  />
+                  {!isLiveConnected && !isLiveConnecting && (
+                    <button
+                      type="button"
+                      onClick={() => void startChatVoiceRecording()}
+                      disabled={isChatting || isChatTranscribing}
+                      aria-label="Dictate question"
+                      title="Dictate question"
+                      className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[#172033] dark:text-slate-200 hover:text-[#315FE8] hover:bg-[#EDF2FF] dark:hover:bg-[#1D2D50] disabled:opacity-45 shrink-0 transition-colors"
+                    >
+                      {isChatTranscribing ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#315FE8]" />
+                      ) : (
+                        <Mic className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+                </div>
+                {chatInput.trim() ? (
+                  <button
+                    type="submit"
+                    disabled={isChatting || isChatTranscribing}
+                    aria-label="Send question"
+                    className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-full bg-[#315FE8] text-white hover:bg-[#2448C7] disabled:opacity-45 transition-colors shrink-0"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleToggleNoteVoicePro}
+                    disabled={
+                      isChatting ||
+                      isChatTranscribing ||
+                      (!liveTutorSettings.liveVoice && !isLiveConnected && !isLiveConnecting)
+                    }
+                    aria-label={
+                      isLiveConnected || isLiveConnecting
+                        ? 'Stop Voice Pro'
+                        : 'Start Voice Pro'
+                    }
+                    title={
+                      isLiveConnected || isLiveConnecting
+                        ? 'Stop Voice Pro'
+                        : 'Start Voice Pro'
+                    }
+                    className={cn(
+                      'min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-full text-white disabled:opacity-45 transition-colors shrink-0',
+                      isLiveConnected || isLiveConnecting
+                        ? 'bg-rose-600 hover:bg-rose-700'
+                        : 'bg-[#315FE8] hover:bg-[#2448C7]'
+                    )}
+                  >
+                    {isLiveConnected || isLiveConnecting ? (
+                      <PhoneOff className="w-4 h-4" />
+                    ) : (
+                      <AudioLines className="w-4 h-4" />
+                    )}
+                  </button>
+                )}
+              </form>
+            )}
           </Surface>
         )}
       </div>

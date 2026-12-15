@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileText,
   Image as ImageIcon,
+  Plus,
   Type,
   Upload,
   WifiOff,
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
 import { createNotes, formatGeminiErrorMessage } from '../lib/gemini';
-import { prepareImageDataUrl } from '../lib/imageUtils';
+import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useStore } from '../store/useStore';
 import { deriveHistoryTitle, formatHistoryTimestamp, inferHistoryOrigin } from '../lib/historyUtils';
@@ -68,7 +69,7 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
   const [layout, setLayout] = useState<MakerLayout>('Exam notes');
   const [sourceMode, setSourceMode] = useState<'text' | 'image'>('text');
   const [text, setText] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [generatedNotes, setGeneratedNotes] = useState<string | null>(null);
   const [generatedTitle, setGeneratedTitle] = useState('');
@@ -84,23 +85,30 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
   );
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
 
     setErrorMessage(null);
     try {
-      const prepared = await prepareImageDataUrl(file);
-      setImageUrl(prepared);
+      const { urls, truncated } = await prepareMultipleImageDataUrls(
+        files,
+        imageUrls,
+        MAX_UPLOAD_IMAGES
+      );
+      setImageUrls(urls);
+      if (truncated) {
+        setErrorMessage(`Up to ${MAX_UPLOAD_IMAGES} images can be attached at a time.`);
+      }
     } catch (error: unknown) {
       setErrorMessage(
-        error instanceof Error ? error.message : 'Failed to load the selected image.'
+        error instanceof Error ? error.message : 'Failed to load the selected images.'
       );
     }
   };
 
   const canCreate =
-    sourceMode === 'image' ? Boolean(imageUrl) : Boolean(text.trim() || topic.trim());
+    sourceMode === 'image' ? imageUrls.length > 0 : Boolean(text.trim() || topic.trim());
 
   const handleCreateNotes = async () => {
     if (!canCreate) return;
@@ -126,7 +134,7 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
     try {
       const result = await createNotes(
         composedText,
-        sourceMode === 'image' && imageUrl ? imageUrl : undefined
+        sourceMode === 'image' && imageUrls.length > 0 ? imageUrls : undefined
       );
       if (result && result.trim()) {
         const title = topic.trim() || deriveHistoryTitle(text, result, `${subject} Study Notes`);
@@ -135,7 +143,12 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
         addNote({
           id: `notes-${Date.now()}`,
           title,
-          originalText: text.trim() || topic.trim() || 'Uploaded study image',
+          originalText:
+            text.trim() ||
+            topic.trim() ||
+            (imageUrls.length > 1
+              ? `Uploaded study images (${imageUrls.length})`
+              : 'Uploaded study image'),
           summary: result,
           date: new Date().toISOString(),
           folder: subject,
@@ -306,11 +319,12 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
                   ref={fileInputRef}
                   type="file"
                   accept="image/*"
+                  multiple
                   onChange={handleImageUpload}
                   className="sr-only"
-                  aria-label="Upload textbook page image"
+                  aria-label="Upload textbook page images"
                 />
-                {!imageUrl ? (
+                {imageUrls.length === 0 ? (
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
@@ -318,27 +332,85 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
                   >
                     <Upload className="w-5 h-5 text-[#315FE8] dark:text-blue-400 mb-2" />
                     <b className="text-xs font-bold text-[#172033] dark:text-slate-100">
-                      Upload textbook or notebook image
+                      Upload textbook or notebook images
                     </b>
                     <span className="text-[10px] text-[#748097] dark:text-slate-400 mt-0.5">
-                      JPG, PNG, or WebP
+                      Up to {MAX_UPLOAD_IMAGES} images · JPG, PNG, or WebP
                     </span>
                   </button>
                 ) : (
-                  <div className="relative rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] p-2.5">
-                    <img
-                      src={imageUrl}
-                      alt="Study source preview"
-                      className="max-h-[210px] mx-auto rounded-[8px] object-contain"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setImageUrl('')}
-                      aria-label="Remove image"
-                      className="absolute top-2 right-2 p-1.5 rounded-full bg-white/90 dark:bg-[#162038] border border-[#E7EBF3] dark:border-[#24324D] text-[#C94D5B]"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="space-y-2.5">
+                    {imageUrls.length === 1 ? (
+                      <div className="relative rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] p-2.5">
+                        <img
+                          src={imageUrls[0]}
+                          alt="Study source preview 1"
+                          className="max-h-[210px] mx-auto rounded-[8px] object-contain"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setImageUrls([])}
+                          aria-label="Remove image 1"
+                          className="absolute top-2 right-2 p-1.5 rounded-full bg-white/90 dark:bg-[#162038] border border-[#E7EBF3] dark:border-[#24324D] text-[#C94D5B]"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {imageUrls.map((src, idx) => (
+                          <div
+                            key={`note-img-${idx}`}
+                            className="relative aspect-[4/3] rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] overflow-hidden"
+                          >
+                            <img
+                              src={src}
+                              alt={`Study source preview ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-[5px] bg-[#172033]/75 text-white text-[9px] font-bold">
+                              {idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setImageUrls((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              aria-label={`Remove image ${idx + 1}`}
+                              className="absolute top-1.5 right-1.5 p-1 rounded-full bg-white/95 dark:bg-[#162038] border border-[#E7EBF3] dark:border-[#24324D] text-[#C94D5B]"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-[#748097] dark:text-slate-400">
+                        {imageUrls.length} of {MAX_UPLOAD_IMAGES}{' '}
+                        {imageUrls.length === 1 ? 'image' : 'images'} attached
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {imageUrls.length < MAX_UPLOAD_IMAGES && (
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[11px] font-bold text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB]"
+                          >
+                            <Plus className="w-3.5 h-3.5 text-[#315FE8] dark:text-blue-400" />
+                            Add more
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setImageUrls([])}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-[#F3CCD0] dark:border-rose-500/35 bg-[#FFF0F2] dark:bg-rose-500/15 text-[11px] font-bold text-[#C94D5B] dark:text-rose-300"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          {imageUrls.length === 1 ? 'Remove' : 'Clear all'}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>

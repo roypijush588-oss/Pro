@@ -47,6 +47,7 @@ import {
 import { createRateLimiter, type DistributedLimiterBackend } from '../server/rateLimiter.ts';
 import type { ApiRequest, ApiResponse } from '../server/httpUtils.ts';
 import type { LearningMemoryItem, LiveConnectionState } from '../src/types/liveTutor.ts';
+import { useStore } from '../src/store/useStore.ts';
 
 function createMockReq(options: {
   method?: string;
@@ -956,5 +957,80 @@ test('LivePcmPlayer: syncs server epoch on ready/interrupted without discarding 
     }
   }
 });
+
+test('AskPro mini-chat store: starts a fresh new chat for each new topic while restoring minimized chats on reopen', () => {
+  const store = useStore.getState();
+  store.dismissAskProMiniChat();
+
+  store.openAskProMiniChat({
+    id: 'topic-notes-1',
+    selectedText: 'Newton second law of motion',
+    pageTitle: 'Notes',
+    pageRoute: 'note-view',
+    sectionTitle: 'Laws of Motion',
+    nearbyContext: 'Force is proportional to rate of change of momentum.',
+    createdAt: Date.now(),
+  });
+
+  assert.equal(useStore.getState().miniChatState, 'open');
+  assert.equal(useStore.getState().miniChatMessages.length, 0);
+
+  store.addMiniChatMessage({
+    id: 'msg-1',
+    role: 'model',
+    text: '### Core Idea\nForce equals mass times acceleration.',
+    timestamp: Date.now(),
+    source: 'quick_doubt',
+  });
+  assert.equal(useStore.getState().miniChatMessages.length, 1);
+
+  // Minimize to orb and tap orb to reopen -> preserves thread
+  store.minimizeAskProMiniChat();
+  assert.equal(useStore.getState().miniChatState, 'minimized');
+  store.reopenAskProMiniChat();
+  assert.equal(useStore.getState().miniChatState, 'open');
+  assert.equal(useStore.getState().miniChatMessages.length, 1);
+
+  // Bring up a new topic on another page -> opens a fresh empty chat thread
+  store.openAskProMiniChat({
+    id: 'topic-flashcards-2',
+    selectedText: 'Photosynthesis light reactions',
+    pageTitle: 'Flashcards',
+    pageRoute: 'flashcards',
+    sectionTitle: 'Plant Biology',
+    nearbyContext: 'Light reactions occur in the thylakoid membrane.',
+    createdAt: Date.now() + 100,
+  });
+
+  assert.equal(useStore.getState().miniChatState, 'open');
+  assert.equal(useStore.getState().activeQuickDoubt?.pageRoute, 'flashcards');
+  assert.equal(useStore.getState().miniChatMessages.length, 0);
+
+  store.addMiniChatMessage({
+    id: 'msg-2',
+    role: 'model',
+    text: '### Core Idea\nLight reactions convert light energy into ATP and NADPH.',
+    timestamp: Date.now(),
+    source: 'quick_doubt',
+  });
+
+  // Same topic context id keeps its active messages
+  store.openAskProMiniChat({
+    id: 'topic-flashcards-2',
+    selectedText: 'Photosynthesis light reactions',
+    pageTitle: 'Flashcards',
+    pageRoute: 'flashcards',
+    sectionTitle: 'Plant Biology',
+    nearbyContext: 'Light reactions occur in the thylakoid membrane.',
+    createdAt: Date.now() + 100,
+  });
+  assert.equal(useStore.getState().miniChatMessages.length, 1);
+
+  store.dismissAskProMiniChat();
+  assert.equal(useStore.getState().miniChatState, 'closed');
+  assert.equal(useStore.getState().activeQuickDoubt, null);
+  assert.equal(useStore.getState().miniChatMessages.length, 0);
+});
+
 
 

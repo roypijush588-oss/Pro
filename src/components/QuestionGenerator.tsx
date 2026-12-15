@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
 import { generateStructuredQuestions, chatWithSummary, formatGeminiErrorMessage } from '../lib/gemini';
-import { prepareImageDataUrl } from '../lib/imageUtils';
+import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { normalizeComparableAnswer } from '../lib/mathText';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useStore } from '../store/useStore';
@@ -84,7 +84,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   const [chapterInput, setChapterInput] = useState('');
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isGeneratingMore, setIsGeneratingMore] = useState(false);
   const [data, setData] = useState<StructuredData | null>(null);
@@ -179,17 +179,24 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
 
     setErrorMessage(null);
     try {
-      const prepared = await prepareImageDataUrl(file);
-      setImageUrl(prepared);
+      const { urls, truncated } = await prepareMultipleImageDataUrls(
+        files,
+        imageUrls,
+        MAX_UPLOAD_IMAGES
+      );
+      setImageUrls(urls);
+      if (truncated) {
+        setErrorMessage(`Up to ${MAX_UPLOAD_IMAGES} images can be attached at a time.`);
+      }
     } catch (error: unknown) {
       setErrorMessage(
-        error instanceof Error ? error.message : 'Failed to load the selected image.'
+        error instanceof Error ? error.message : 'Failed to load the selected images.'
       );
     }
   };
@@ -207,7 +214,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   const handleGenerate = async (overrideSubject?: string, overrideChapter?: string) => {
     const effectiveSubject = overrideSubject ?? subject;
     const effectiveChapter = overrideChapter ?? chapterInput;
-    if (!text.trim() && !effectiveChapter.trim() && !imageUrl) return;
+    if (!text.trim() && !effectiveChapter.trim() && imageUrls.length === 0) return;
     if (!isOnline) {
       setErrorMessage('Question Bank generation requires an internet connection.');
       return;
@@ -223,7 +230,10 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
       ]
         .filter(Boolean)
         .join('\n\n');
-      const result = await generateStructuredQuestions(prompt, imageUrl || undefined);
+      const result = await generateStructuredQuestions(
+        prompt,
+        imageUrls.length > 0 ? imageUrls : undefined
+      );
       if (result) {
         try {
           const parsed = JSON.parse(result) as StructuredData;
@@ -245,7 +255,12 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                 firstTopic ? `# ${firstTopic}` : '',
                 `${effectiveSubject} Question Bank`
               ),
-              originalText: text.trim() || effectiveChapter.trim() || 'Uploaded topic image',
+              originalText:
+                text.trim() ||
+                effectiveChapter.trim() ||
+                (imageUrls.length > 1
+                  ? `Uploaded topic images (${imageUrls.length})`
+                  : 'Uploaded topic image'),
               summary: markdown,
               date: new Date().toISOString(),
               folder: effectiveSubject,
@@ -300,14 +315,23 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   };
 
   const handleGenerateMore = async () => {
-    if (!isOnline || isGeneratingMore || (!text.trim() && !chapterInput.trim() && !imageUrl)) return;
+    if (
+      !isOnline ||
+      isGeneratingMore ||
+      (!text.trim() && !chapterInput.trim() && imageUrls.length === 0)
+    ) {
+      return;
+    }
     setIsGeneratingMore(true);
     setErrorMessage(null);
     try {
       const prompt = buildGenerationPrompt(
         'Generate a fresh set of additional unique questions different from earlier ones.'
       );
-      const result = await generateStructuredQuestions(prompt, imageUrl || undefined);
+      const result = await generateStructuredQuestions(
+        prompt,
+        imageUrls.length > 0 ? imageUrls : undefined
+      );
       if (result) {
         const parsed = JSON.parse(result) as StructuredData;
         setData((prev) => {
@@ -331,7 +355,12 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
             addNote({
               id: historyEntryIdRef.current,
               title: deriveHistoryTitle(chapterInput.trim() || text, '', `${subject} Question Bank`),
-              originalText: text.trim() || chapterInput.trim() || 'Uploaded topic image',
+              originalText:
+                text.trim() ||
+                chapterInput.trim() ||
+                (imageUrls.length > 1
+                  ? `Uploaded topic images (${imageUrls.length})`
+                  : 'Uploaded topic image'),
               summary: markdown,
               date: new Date().toISOString(),
               folder: subject,
@@ -548,13 +577,15 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                 textValue={text}
                 onTextChange={setText}
                 textPlaceholder="Paste notes or specify subtopics to generate MCQs, VSA, SA & LA questions..."
-                imageUrl={imageUrl}
+                imageUrls={imageUrls}
                 onImageFile={handleImageUpload}
-                onClearImage={() => setImageUrl('')}
+                onRemoveImage={(idx) => setImageUrls((prev) => prev.filter((_, i) => i !== idx))}
+                onClearImage={() => setImageUrls([])}
+                maxImages={MAX_UPLOAD_IMAGES}
                 imageContextPlaceholder="Optional focus instructions..."
                 onSubmit={() => void handleGenerate()}
                 isProcessing={isProcessing}
-                canSubmit={Boolean(text.trim() || chapterInput.trim() || imageUrl)}
+                canSubmit={Boolean(text.trim() || chapterInput.trim() || imageUrls.length > 0)}
                 isOnline={isOnline}
                 offlineNotice="Offline — connect to generate."
                 submitLabel="Generate question bank"

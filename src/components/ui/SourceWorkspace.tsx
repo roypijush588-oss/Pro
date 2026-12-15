@@ -1,6 +1,6 @@
 import React, { useId, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Image as ImageIcon, Link as LinkIcon, Type, Upload, RefreshCw, X, WifiOff } from 'lucide-react';
+import { Image as ImageIcon, Link as LinkIcon, Plus, Type, Upload, X, WifiOff } from 'lucide-react';
 import { SegmentedControl, SegmentedOption } from './SegmentedControl';
 import { Surface } from './Surface';
 import { PrimaryButton } from './Button';
@@ -16,9 +16,11 @@ interface SourceWorkspaceProps {
   textValue: string;
   onTextChange: (val: string) => void;
   textPlaceholder: string;
-  imageUrl: string;
+  imageUrls: string[];
   onImageFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onRemoveImage: (index: number) => void;
   onClearImage: () => void;
+  maxImages?: number;
   imageContextPlaceholder?: string;
   urlValue?: string;
   onUrlChange?: (val: string) => void;
@@ -46,9 +48,11 @@ export function SourceWorkspace({
   textValue,
   onTextChange,
   textPlaceholder,
-  imageUrl,
+  imageUrls,
   onImageFile,
+  onRemoveImage,
   onClearImage,
+  maxImages = 5,
   imageContextPlaceholder = 'Add extra instructions or focus points (optional)...',
   urlValue = '',
   onUrlChange,
@@ -81,6 +85,8 @@ export function SourceWorkspace({
 
   const isSubmitDisabled = isProcessing || !canSubmit || (!offlineAllowsQueue && !isOnline);
   const showFooterLeft = Boolean(footerLeft) || !isOnline;
+  const hasImages = imageUrls.length > 0;
+  const canAddMoreImages = imageUrls.length < maxImages;
 
   return (
     <div className="space-y-4">
@@ -121,10 +127,11 @@ export function SourceWorkspace({
                 ref={fileInputRef}
                 onChange={onImageFile}
                 accept="image/*"
+                multiple
                 className="sr-only"
-                aria-label="Upload image"
+                aria-label="Upload images"
               />
-              {!imageUrl ? (
+              {!hasImages ? (
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -134,10 +141,10 @@ export function SourceWorkspace({
                     <Upload className="w-5 h-5" />
                   </div>
                   <span className="font-display text-sm font-bold text-[#172033] dark:text-slate-100">
-                    Drop a file here or browse
+                    Drop images here or browse
                   </span>
                   <span className="text-xs text-[#748097] dark:text-slate-400 mt-1">
-                    Upload a textbook page or image (JPG, PNG, WebP)
+                    Upload up to {maxImages} textbook pages or photos (JPG, PNG, WebP)
                   </span>
                 </button>
               ) : (
@@ -150,36 +157,80 @@ export function SourceWorkspace({
                     transition={{ duration: 0.2 }}
                     className="space-y-3"
                   >
-                    <div className="relative rounded-[14px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] overflow-hidden p-2">
-                      <img
-                        src={imageUrl}
-                        alt="Uploaded study page preview"
-                        className="w-full max-h-[240px] object-contain rounded-[10px] mx-auto"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] hover:bg-[#F5F7FB] dark:hover:bg-[#1C2946] text-xs font-semibold text-[#172033] dark:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/35"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        Replace
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onClearImage}
-                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-[10px] border border-[#F3CCD0] dark:border-rose-500/35 bg-[#FFF0F2] dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 text-xs font-semibold text-[#C94D5B] dark:text-rose-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        Remove
-                      </button>
+                    {imageUrls.length === 1 ? (
+                      <div className="relative rounded-[14px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] overflow-hidden p-2">
+                        <img
+                          src={imageUrls[0]}
+                          alt="Uploaded study page 1"
+                          className="w-full max-h-[240px] object-contain rounded-[10px] mx-auto"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => onRemoveImage(0)}
+                          aria-label="Remove image 1"
+                          className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/95 dark:bg-[#162038]/95 border border-[#E7EBF3] dark:border-[#24324D] text-[#C94D5B] dark:text-rose-300 flex items-center justify-center shadow-sm hover:bg-[#FFF0F2] dark:hover:bg-rose-500/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        {imageUrls.map((url, idx) => (
+                          <div
+                            key={`source-img-${idx}`}
+                            className="relative aspect-[4/3] rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] overflow-hidden"
+                          >
+                            <img
+                              src={url}
+                              alt={`Uploaded study page ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-[6px] bg-[#172033]/75 text-white text-[10px] font-bold">
+                              {idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onRemoveImage(idx)}
+                              aria-label={`Remove image ${idx + 1}`}
+                              className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-white/95 dark:bg-[#162038]/95 border border-[#E7EBF3] dark:border-[#24324D] text-[#C94D5B] dark:text-rose-300 flex items-center justify-center shadow-sm hover:bg-[#FFF0F2] dark:hover:bg-rose-500/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#748097] dark:text-slate-400">
+                        {imageUrls.length} of {maxImages} {imageUrls.length === 1 ? 'image' : 'images'} attached
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canAddMoreImages && (
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] hover:bg-[#F5F7FB] dark:hover:bg-[#1C2946] text-xs font-semibold text-[#172033] dark:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/35"
+                          >
+                            <Plus className="w-3.5 h-3.5 text-[#315FE8] dark:text-blue-400" />
+                            Add more
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={onClearImage}
+                          className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-[10px] border border-[#F3CCD0] dark:border-rose-500/35 bg-[#FFF0F2] dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 text-xs font-semibold text-[#C94D5B] dark:text-rose-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/35"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          {imageUrls.length === 1 ? 'Remove' : 'Clear all'}
+                        </button>
+                      </div>
                     </div>
                   </motion.div>
                 </AnimatePresence>
               )}
 
-              {imageUrl && (
+              {hasImages && (
                 <div>
                   <label htmlFor={imageContextId} className="sr-only">
                     Optional instructions

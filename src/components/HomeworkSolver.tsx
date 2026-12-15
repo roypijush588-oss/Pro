@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { ArrowRight, Download, ImagePlus, Sparkles, Trash2, WifiOff, X } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
 import { solveHomework, formatGeminiErrorMessage } from '../lib/gemini';
-import { prepareImageDataUrl } from '../lib/imageUtils';
+import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useStore } from '../store/useStore';
 import { deriveHistoryTitle, formatHistoryTimestamp, inferHistoryOrigin } from '../lib/historyUtils';
@@ -22,7 +22,7 @@ export function HomeworkSolver() {
 
   const [subject, setSubject] = useState('Mathematics');
   const [text, setText] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [solution, setSolution] = useState<string | null>(null);
   const [solutionTitle, setSolutionTitle] = useState<string>('');
@@ -38,29 +38,36 @@ export function HomeworkSolver() {
   );
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
 
     setErrorMessage(null);
     try {
-      const prepared = await prepareImageDataUrl(file);
-      setImageUrl(prepared);
+      const { urls, truncated } = await prepareMultipleImageDataUrls(
+        files,
+        imageUrls,
+        MAX_UPLOAD_IMAGES
+      );
+      setImageUrls(urls);
+      if (truncated) {
+        setErrorMessage(`Up to ${MAX_UPLOAD_IMAGES} images can be attached at a time.`);
+      }
     } catch (error: unknown) {
       setErrorMessage(
-        error instanceof Error ? error.message : 'Failed to load the selected image.'
+        error instanceof Error ? error.message : 'Failed to load the selected images.'
       );
     }
   };
 
   const handleClearAll = () => {
     setText('');
-    setImageUrl('');
+    setImageUrls([]);
     setErrorMessage(null);
   };
 
   const handleSolve = async () => {
-    if (!text.trim() && !imageUrl) return;
+    if (!text.trim() && imageUrls.length === 0) return;
     if (!isOnline) {
       setErrorMessage('Homework helper requires an internet connection.');
       return;
@@ -73,7 +80,10 @@ export function HomeworkSolver() {
     const promptPayload = [
       `Subject: ${subject}.`,
       aiLanguage !== 'Auto' ? `Answer Language: ${aiLanguage}.` : '',
-      text.trim() || 'Solve the problem shown in the attached image step by step.',
+      text.trim() ||
+        (imageUrls.length > 1
+          ? 'Solve the problems shown in the attached images step by step.'
+          : 'Solve the problem shown in the attached image step by step.'),
     ]
       .filter(Boolean)
       .join(' ');
@@ -81,7 +91,7 @@ export function HomeworkSolver() {
     try {
       const result = await solveHomework(
         promptPayload,
-        imageUrl || undefined,
+        imageUrls.length > 0 ? imageUrls : undefined,
         aiLanguage !== 'Auto' ? aiLanguage : undefined
       );
       if (result && result.trim()) {
@@ -91,12 +101,16 @@ export function HomeworkSolver() {
         addNote({
           id: `hw-${Date.now()}`,
           title,
-          originalText: text.trim() || 'Uploaded problem image',
+          originalText:
+            text.trim() ||
+            (imageUrls.length > 1
+              ? `Uploaded problem images (${imageUrls.length})`
+              : 'Uploaded problem image'),
           summary: result,
           date: new Date().toISOString(),
           folder: subject,
           origin: 'homework',
-          originDetail: imageUrl ? 'Photo Problem' : 'Step-by-Step',
+          originDetail: imageUrls.length > 0 ? 'Photo Problem' : 'Step-by-Step',
           syncSource: 'online',
         });
         recordStudyActivity(1);
@@ -127,7 +141,7 @@ export function HomeworkSolver() {
       .save();
   };
 
-  const canSolve = Boolean(text.trim() || imageUrl);
+  const canSolve = Boolean(text.trim() || imageUrls.length > 0);
 
   return (
     <div className="max-w-[1480px] mx-auto px-3.5 sm:px-6 md:px-8 py-4 sm:py-7 space-y-5">
@@ -190,22 +204,23 @@ export function HomeworkSolver() {
             ref={fileInputRef}
             type="file"
             accept="image/*"
+            multiple
             onChange={handleImageUpload}
             className="sr-only"
-            aria-label="Attach question image"
+            aria-label="Attach question images"
           />
 
-          {imageUrl && (
+          {imageUrls.length === 1 && (
             <div className="relative rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] p-2.5">
               <img
-                src={imageUrl}
-                alt="Attached homework problem"
+                src={imageUrls[0]}
+                alt="Attached homework problem 1"
                 className="max-h-[210px] mx-auto rounded-[8px] object-contain"
               />
               <button
                 type="button"
-                onClick={() => setImageUrl('')}
-                aria-label="Remove attached image"
+                onClick={() => setImageUrls([])}
+                aria-label="Remove attached image 1"
                 className="absolute top-2 right-2 p-1.5 rounded-full bg-white/90 dark:bg-[#162038] border border-[#E7EBF3] dark:border-[#24324D] text-[#C94D5B] shadow-sm hover:bg-[#FFF0F2]"
               >
                 <X className="w-3.5 h-3.5" />
@@ -213,14 +228,52 @@ export function HomeworkSolver() {
             </div>
           )}
 
+          {imageUrls.length > 1 && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {imageUrls.map((src, idx) => (
+                <div
+                  key={`hw-img-${idx}`}
+                  className="relative aspect-[4/3] rounded-[12px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] overflow-hidden"
+                >
+                  <img
+                    src={src}
+                    alt={`Attached homework problem ${idx + 1}`}
+                    className="w-full h-full object-cover"
+                  />
+                  <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-[5px] bg-[#172033]/75 text-white text-[9px] font-bold">
+                    {idx + 1}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setImageUrls((prev) => prev.filter((_, i) => i !== idx))}
+                    aria-label={`Remove attached image ${idx + 1}`}
+                    className="absolute top-1.5 right-1.5 p-1 rounded-full bg-white/95 dark:bg-[#162038] border border-[#E7EBF3] dark:border-[#24324D] text-[#C94D5B] shadow-sm hover:bg-[#FFF0F2]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-[7px]">
-            <SecondaryButton
-              onClick={() => fileInputRef.current?.click()}
-              leftIcon={<ImagePlus className="w-3.5 h-3.5 text-[#315FE8] dark:text-blue-400" />}
-              className="!min-h-[36px] !rounded-[10px] !px-3 !text-[11px] !font-bold"
-            >
-              {imageUrl ? 'Replace image' : '＋ Attach image'}
-            </SecondaryButton>
+            {imageUrls.length < MAX_UPLOAD_IMAGES && (
+              <SecondaryButton
+                onClick={() => fileInputRef.current?.click()}
+                leftIcon={<ImagePlus className="w-3.5 h-3.5 text-[#315FE8] dark:text-blue-400" />}
+                className="!min-h-[36px] !rounded-[10px] !px-3 !text-[11px] !font-bold"
+              >
+                {imageUrls.length > 0
+                  ? `＋ Add more (${imageUrls.length}/${MAX_UPLOAD_IMAGES})`
+                  : '＋ Attach images'}
+              </SecondaryButton>
+            )}
+
+            {imageUrls.length >= MAX_UPLOAD_IMAGES && (
+              <span className="text-[11px] font-semibold text-[#748097] dark:text-slate-400 px-1">
+                {imageUrls.length}/{MAX_UPLOAD_IMAGES} images attached
+              </span>
+            )}
 
             <SecondaryButton
               onClick={handleClearAll}

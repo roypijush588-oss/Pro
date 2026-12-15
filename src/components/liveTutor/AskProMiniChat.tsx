@@ -1,30 +1,43 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  ArrowUp,
+  AudioLines,
   Check,
   Copy,
   Layers,
   Loader2,
-  MessageCircle,
   Mic,
+  MicOff,
   Minus,
-  Send,
-  Sparkles,
+  PhoneOff,
+  RefreshCw,
   Square,
+  SquarePen,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
   formatGeminiErrorMessage,
+  generateSpeech,
   generateVisualRectify as generateVisualRectifyApi,
   solveLiveDoubt,
   transcribeAudio,
 } from '../../lib/gemini';
+import {
+  base64WavToObjectUrl,
+  prepareTextForSpeech,
+  splitTextIntoSpeechChunks,
+} from '../../lib/speechText';
+import { useLiveTutor } from '../../contexts/LiveTutorContext';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { formatMemoriesForPrompt, retrieveRelevantMemories } from '../../services/memoryService';
 import { captureProAppViewport, extractVisibleScreenTextSummary } from '../../services/screenContextService';
 import { useStore } from '../../store/useStore';
 import type { LiveTranscriptMessage, QuickDoubtActionKind } from '../../types/liveTutor';
 import { MathContent } from '../MathContent';
+import { GeminiOrb, type GeminiOrbVisualState } from './GeminiOrb';
 import { VisualExplanationCard } from './VisualExplanationCard';
 
 interface AskProMiniChatProps {
@@ -43,10 +56,10 @@ const MINI_QUICK_ACTIONS: Array<{
   { action: 'check_understanding', label: 'Check Me' },
 ];
 
-const DOT_SIZE = 48;
-const DOT_MARGIN_X = 12;
-const DOT_MIN_Y = 64;
-const DOT_BOTTOM_RESERVE = 88;
+const DOT_SIZE = 44;
+const DOT_MARGIN_X = 16;
+const DOT_MIN_Y = 68;
+const DOT_BOTTOM_RESERVE = 78;
 const DRAG_THRESHOLD_PX = 6;
 
 function clampDotPosition(x: number, y: number): { x: number; y: number } {
@@ -60,8 +73,8 @@ function clampDotPosition(x: number, y: number): { x: number; y: number } {
 }
 
 function getDefaultDotPosition(): { x: number; y: number } {
-  if (typeof window === 'undefined') return { x: 320, y: 560 };
-  return clampDotPosition(window.innerWidth - DOT_SIZE - 16, window.innerHeight - 164);
+  if (typeof window === 'undefined') return { x: 330, y: 560 };
+  return clampDotPosition(window.innerWidth - DOT_SIZE - 16, window.innerHeight - 124);
 }
 
 function readBlobAsDataUrl(blob: Blob): Promise<string> {
@@ -79,6 +92,53 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+function mapTutorStateToOrb(
+  state: ReturnType<typeof useLiveTutor>['tutorActivityState']
+): GeminiOrbVisualState {
+  switch (state) {
+    case 'connecting':
+    case 'reconnecting':
+      return 'connecting';
+    case 'speaking':
+      return 'speaking';
+    case 'thinking':
+      return 'thinking';
+    case 'listening':
+      return 'listening';
+    case 'muted':
+      return 'muted';
+    case 'error':
+      return 'error';
+    default:
+      return 'idle';
+  }
+}
+
+function getVoiceProStatusText(
+  state: ReturnType<typeof useLiveTutor>['tutorActivityState'],
+  isMicActive: boolean,
+  micPermissionDenied: boolean
+): string {
+  switch (state) {
+    case 'connecting':
+      return 'Connecting Voice Pro...';
+    case 'reconnecting':
+      return 'Reconnecting Voice Pro...';
+    case 'speaking':
+      return 'Voice Pro is speaking';
+    case 'thinking':
+      return 'Voice Pro is thinking...';
+    case 'muted':
+      return micPermissionDenied || !isMicActive ? 'Mic unavailable' : 'Mic muted';
+    case 'error':
+      return 'Voice Pro disconnected';
+    case 'listening':
+      return 'Voice Pro · Listening';
+    default:
+      return 'Voice Pro';
+  }
+}
+
 export function AskProMiniChat({
   currentRoute,
   currentPageTitle,
@@ -89,20 +149,53 @@ export function AskProMiniChat({
   const minimizeAskProMiniChat = useStore((s) => s.minimizeAskProMiniChat);
   const reopenAskProMiniChat = useStore((s) => s.reopenAskProMiniChat);
   const dismissAskProMiniChat = useStore((s) => s.dismissAskProMiniChat);
+  const openAskProMiniChat = useStore((s) => s.openAskProMiniChat);
   const addMiniChatMessage = useStore((s) => s.addMiniChatMessage);
   const updateMiniChatMessage = useStore((s) => s.updateMiniChatMessage);
   const liveTutorSettings = useStore((s) => s.liveTutorSettings);
+  const liveTranscript = useStore((s) => s.liveTranscript);
+  const updateLiveTranscriptMessage = useStore((s) => s.updateLiveTranscriptMessage);
   const memories = useStore((s) => s.memories);
   const touchMemoriesUsed = useStore((s) => s.touchMemoriesUsed);
   const recordStudyActivity = useStore((s) => s.recordStudyActivity);
   const addToast = useStore((s) => s.addToast);
   const isOnline = useOnlineStatus();
 
+  const {
+    connectionState,
+    tutorActivityState,
+    isConnected: isLiveConnected,
+    isConnecting: isLiveConnecting,
+    isMicActive,
+    isMicMuted,
+    isSpeakerMuted,
+    micLevel,
+    outputLevel,
+    micPermissionDenied,
+    errorMessage: liveErrorMessage,
+    startLive,
+    endLive,
+    toggleMicMute,
+    toggleSpeakerMute,
+    sendTextMessage: sendLiveTextMessage,
+  } = useLiveTutor();
+
+  const isLiveActiveOrConnecting =
+    isLiveConnected || isLiveConnecting || connectionState === 'error';
+
   const [inputText, setInputText] = useState('');
   const [isSolving, setIsSolving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [visualLoadingId, setVisualLoadingId] = useState<string | null>(null);
+  const [voiceSessionStartTs, setVoiceSessionStartTs] = useState<number | null>(null);
+
+  // Per-message natural speech playback
+  const [playingAudioMsgId, setPlayingAudioMsgId] = useState<string | null>(null);
+  const [generatingAudioMsgId, setGeneratingAudioMsgId] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioObjectUrlRef = useRef<string | null>(null);
+  const playbackSessionRef = useRef(0);
 
   // Voice dictation inside mini-chat
   const [isRecording, setIsRecording] = useState(false);
@@ -130,6 +223,24 @@ export function AskProMiniChat({
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const lastAutoExplainedIdRef = useRef<string | null>(null);
+
+  const stopAudioPlayback = useCallback(() => {
+    playbackSessionRef.current += 1;
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+      audioRef.current.src = '';
+      audioRef.current = null;
+    }
+    if (audioObjectUrlRef.current) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+      audioObjectUrlRef.current = null;
+    }
+    setGeneratingAudioMsgId(null);
+    setPlayingAudioMsgId(null);
+  }, []);
 
   const cleanupRecordingResources = useCallback(() => {
     if (recordingTimerRef.current !== null) {
@@ -150,6 +261,7 @@ export function AskProMiniChat({
 
   useEffect(() => {
     return () => {
+      stopAudioPlayback();
       discardRecordingRef.current = true;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try {
@@ -160,7 +272,25 @@ export function AskProMiniChat({
       }
       cleanupRecordingResources();
     };
-  }, [cleanupRecordingResources]);
+  }, [cleanupRecordingResources, stopAudioPlayback]);
+
+  // Keep Ask Pro voice turns scoped to this quick doubt session
+  useEffect(() => {
+    if (!activeQuickDoubt?.id) {
+      setVoiceSessionStartTs(null);
+      return;
+    }
+    if (isLiveActiveOrConnecting) {
+      setVoiceSessionStartTs((prev) => prev ?? activeQuickDoubt.createdAt);
+    } else {
+      setVoiceSessionStartTs(null);
+    }
+  }, [activeQuickDoubt?.id, activeQuickDoubt?.createdAt, isLiveActiveOrConnecting]);
+
+  const activeVoiceTurns = useMemo(() => {
+    if (voiceSessionStartTs === null) return [];
+    return liveTranscript.filter((m) => m.timestamp >= voiceSessionStartTs);
+  }, [liveTranscript, voiceSessionStartTs]);
 
   // Reset error & adjust scroll when opening mini-chat
   useEffect(() => {
@@ -176,14 +306,14 @@ export function AskProMiniChat({
     const el = scrollContainerRef.current;
     if (!el || miniChatState !== 'open') return;
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [miniChatMessages, isSolving, miniChatState]);
+  }, [miniChatMessages, activeVoiceTurns, isSolving, miniChatState]);
 
   // Auto-resize mini-chat textarea
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = '34px';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 34), 84);
+    el.style.height = '38px';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 38), 104);
     el.style.height = `${nextHeight}px`;
   }, [inputText]);
 
@@ -283,7 +413,11 @@ export function AskProMiniChat({
   };
 
   const runMiniDoubtQuery = useCallback(
-    async (params: { question: string; action?: QuickDoubtActionKind }) => {
+    async (params: {
+      question: string;
+      action?: QuickDoubtActionKind;
+      hideUserMessage?: boolean;
+    }) => {
       const trimmed = params.question.trim();
       if (!trimmed || isSolving) return;
 
@@ -293,19 +427,22 @@ export function AskProMiniChat({
       }
 
       setErrorMsg(null);
+      const targetContextId = activeQuickDoubt?.id ?? null;
       const selectedText =
         activeQuickDoubt?.selectedText ||
         extractVisibleScreenTextSummary().visibleTextSummary ||
         trimmed;
 
-      const userMsg: LiveTranscriptMessage = {
-        id: `mini-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        role: 'user',
-        text: trimmed,
-        timestamp: Date.now(),
-        source: params.action ? 'quick_doubt' : 'text',
-      };
-      addMiniChatMessage(userMsg);
+      if (!params.hideUserMessage) {
+        const userMsg: LiveTranscriptMessage = {
+          id: `mini-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'user',
+          text: trimmed,
+          timestamp: Date.now(),
+          source: params.action ? 'quick_doubt' : 'text',
+        };
+        addMiniChatMessage(userMsg);
+      }
       setIsSolving(true);
 
       try {
@@ -321,7 +458,8 @@ export function AskProMiniChat({
           touchMemoriesUsed(relevant.map((m) => m.id));
         }
 
-        let contextImageUrl = activeQuickDoubt?.relatedImageDataUrl;
+        const userAttachmentUrl = activeQuickDoubt?.relatedImageDataUrl;
+        let contextImageUrl = userAttachmentUrl;
         if (
           !contextImageUrl &&
           liveTutorSettings.screenAwareness &&
@@ -349,6 +487,10 @@ export function AskProMiniChat({
           includeVisual: liveTutorSettings.visualExplanations,
         });
 
+        if ((useStore.getState().activeQuickDoubt?.id ?? null) !== targetContextId) {
+          return;
+        }
+
         addMiniChatMessage({
           id: `mini-m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: 'model',
@@ -356,13 +498,15 @@ export function AskProMiniChat({
           timestamp: Date.now(),
           source: params.action ? 'quick_doubt' : 'text',
           ...(res.visualRectify ? { visualRectify: res.visualRectify } : {}),
-          ...(contextImageUrl && res.visualRectify?.highlights.length
-            ? { snapshotPreviewUrl: contextImageUrl }
+          ...(userAttachmentUrl && res.visualRectify?.highlights.length
+            ? { snapshotPreviewUrl: userAttachmentUrl }
             : {}),
         });
         recordStudyActivity(1);
       } catch (err: unknown) {
-        setErrorMsg(formatGeminiErrorMessage(err, 'Pro could not respond right now.'));
+        if ((useStore.getState().activeQuickDoubt?.id ?? null) === targetContextId) {
+          setErrorMsg(formatGeminiErrorMessage(err, 'Pro could not respond right now.'));
+        }
       } finally {
         setIsSolving(false);
       }
@@ -384,18 +528,190 @@ export function AskProMiniChat({
     ]
   );
 
+  // Automatically open with a clear, well-organized explanation when a fresh topic is brought up
+  useEffect(() => {
+    if (
+      miniChatState !== 'open' ||
+      !activeQuickDoubt ||
+      activeQuickDoubt.skipAutoExplain ||
+      miniChatMessages.length > 0 ||
+      isSolving ||
+      !isOnline
+    ) {
+      return;
+    }
+    if (lastAutoExplainedIdRef.current === activeQuickDoubt.id) {
+      return;
+    }
+    lastAutoExplainedIdRef.current = activeQuickDoubt.id;
+
+    const cleanTopic = activeQuickDoubt.selectedText.replace(/\s+/g, ' ').trim();
+    const promptPreview =
+      cleanTopic.length <= 96
+        ? `Explain "${cleanTopic}" clearly`
+        : `Explain this topic from ${activeQuickDoubt.sectionTitle || activeQuickDoubt.pageTitle}`;
+
+    void runMiniDoubtQuery({ question: promptPreview, hideUserMessage: true });
+  }, [
+    activeQuickDoubt,
+    isOnline,
+    isSolving,
+    miniChatMessages.length,
+    miniChatState,
+    runMiniDoubtQuery,
+  ]);
+
+  const handleStartNewPageChat = useCallback(
+    (autoExplain: boolean) => {
+      const summary = extractVisibleScreenTextSummary();
+      const topicHeading = summary.visibleHeading || currentPageTitle;
+      const snippet =
+        autoExplain && summary.visibleTextSummary
+          ? summary.visibleTextSummary.slice(0, 1200)
+          : topicHeading;
+
+      openAskProMiniChat({
+        id: `qd-new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        selectedText: snippet || currentPageTitle,
+        pageTitle: currentPageTitle,
+        pageRoute: currentRoute,
+        sectionTitle: topicHeading,
+        nearbyContext: summary.visibleTextSummary.slice(0, 750),
+        createdAt: Date.now(),
+        skipAutoExplain: !autoExplain,
+      });
+    },
+    [currentPageTitle, currentRoute, openAskProMiniChat]
+  );
+
+  const handleToggleVoicePro = () => {
+    setErrorMsg(null);
+    stopAudioPlayback();
+    if (isLiveConnected || isLiveConnecting) {
+      void endLive();
+      return;
+    }
+    if (isRecording) {
+      discardRecordingRef.current = true;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      } else {
+        cleanupRecordingResources();
+      }
+    }
+    setVoiceSessionStartTs(Date.now());
+    void startLive({
+      customPageTitle:
+        activeQuickDoubt?.sectionTitle || activeQuickDoubt?.pageTitle || currentPageTitle,
+    });
+  };
+
+  const playMessageAudioChunk = async (
+    messageId: string,
+    chunks: string[],
+    index: number,
+    sessionId: number,
+    prefetchedPromise?: Promise<string>
+  ) => {
+    if (playbackSessionRef.current !== sessionId || index >= chunks.length) {
+      if (playbackSessionRef.current === sessionId) {
+        stopAudioPlayback();
+      }
+      return;
+    }
+
+    try {
+      setGeneratingAudioMsgId(messageId);
+      const base64Wav = await (prefetchedPromise ?? generateSpeech(chunks[index], 'Kore'));
+      if (playbackSessionRef.current !== sessionId) return;
+      if (!base64Wav) {
+        throw new Error('Could not generate voice audio.');
+      }
+
+      const objectUrl = base64WavToObjectUrl(base64Wav);
+      if (playbackSessionRef.current !== sessionId) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+      }
+      audioObjectUrlRef.current = objectUrl;
+
+      const audio = new Audio(objectUrl);
+      audioRef.current = audio;
+
+      const nextPrefetch =
+        index + 1 < chunks.length ? generateSpeech(chunks[index + 1], 'Kore') : undefined;
+
+      audio.onended = () => {
+        if (playbackSessionRef.current !== sessionId) return;
+        if (index + 1 < chunks.length) {
+          void playMessageAudioChunk(messageId, chunks, index + 1, sessionId, nextPrefetch);
+        } else {
+          stopAudioPlayback();
+        }
+      };
+
+      audio.onerror = () => {
+        if (playbackSessionRef.current !== sessionId) return;
+        stopAudioPlayback();
+        setErrorMsg('Unable to play generated speech.');
+      };
+
+      setGeneratingAudioMsgId(null);
+      setPlayingAudioMsgId(messageId);
+      await audio.play();
+    } catch (err: unknown) {
+      if (playbackSessionRef.current !== sessionId) return;
+      stopAudioPlayback();
+      setErrorMsg(formatGeminiErrorMessage(err, 'Could not play voice audio right now.'));
+    }
+  };
+
+  const handleToggleMessageAudio = (messageId: string, rawText: string) => {
+    setErrorMsg(null);
+    if (playingAudioMsgId === messageId || generatingAudioMsgId === messageId) {
+      stopAudioPlayback();
+      return;
+    }
+
+    stopAudioPlayback();
+
+    if (!isOnline) {
+      setErrorMsg("You're offline. Voice playback requires an internet connection.");
+      return;
+    }
+
+    const spokenText = prepareTextForSpeech(rawText);
+    const chunks = splitTextIntoSpeechChunks(spokenText);
+    if (chunks.length === 0) {
+      setErrorMsg('This reply has no spoken text to read aloud.');
+      return;
+    }
+
+    const sessionId = ++playbackSessionRef.current;
+    void playMessageAudioChunk(messageId, chunks, 0, sessionId);
+  };
+
   const handleSubmitText = () => {
     const trimmed = inputText.trim();
     if (!trimmed || isSolving || isTranscribing) return;
+    if (isLiveConnected && sendLiveTextMessage(trimmed)) {
+      setInputText('');
+      return;
+    }
     setInputText('');
     void runMiniDoubtQuery({ question: trimmed });
   };
 
-  const handleVisualizeMessage = async (msg: LiveTranscriptMessage) => {
+  const handleVisualizeMessage = async (msg: LiveTranscriptMessage, isVoiceTurn = false) => {
     if (!liveTutorSettings.visualExplanations || !isOnline) return;
     setVisualLoadingId(msg.id);
     try {
-      let imageUrl: string | undefined = activeQuickDoubt?.relatedImageDataUrl;
+      const userAttachmentUrl = activeQuickDoubt?.relatedImageDataUrl;
+      let imageUrl: string | undefined = userAttachmentUrl;
       if (
         !imageUrl &&
         liveTutorSettings.screenAwareness &&
@@ -417,10 +733,17 @@ export function AskProMiniChat({
         imageUrl,
       });
 
-      updateMiniChatMessage(msg.id, {
+      const patch = {
         visualRectify: result,
-        ...(imageUrl && result.highlights.length > 0 ? { snapshotPreviewUrl: imageUrl } : {}),
-      });
+        ...(userAttachmentUrl && result.highlights.length > 0
+          ? { snapshotPreviewUrl: userAttachmentUrl }
+          : {}),
+      };
+      if (isVoiceTurn) {
+        updateLiveTranscriptMessage(msg.id, patch);
+      } else {
+        updateMiniChatMessage(msg.id, patch);
+      }
     } catch (err) {
       addToast({
         title: 'Visual explanation unavailable',
@@ -434,6 +757,7 @@ export function AskProMiniChat({
 
   const startVoiceRecording = async () => {
     setErrorMsg(null);
+    stopAudioPlayback();
     if (!isOnline) {
       setErrorMsg("You're offline. Voice dictation requires an internet connection.");
       return;
@@ -557,7 +881,7 @@ export function AskProMiniChat({
             role="dialog"
             aria-modal="true"
             aria-label="Ask Pro mini chat"
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 print:hidden"
+            className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-5 print:hidden"
           >
             {/* Dimmed backdrop: tapping outside cancels popup into floating dot */}
             <motion.div
@@ -570,139 +894,343 @@ export function AskProMiniChat({
               aria-hidden="true"
             />
 
-            {/* Compact Mini-Chat Window */}
+            {/* Spacious Ask Pro Chat Window */}
             <motion.div
-              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 18 }}
+              exit={{ opacity: 0, scale: 0.94, y: 14 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className="relative z-10 w-full max-w-[396px] h-[min(520px,74vh)] rounded-[22px] bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] shadow-[0_24px_60px_rgba(13,23,48,0.28)] flex flex-col overflow-hidden"
+              className="relative z-10 w-full max-w-[740px] h-[90dvh] sm:h-[min(800px,88vh)] rounded-[22px] bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] shadow-[0_24px_60px_rgba(13,23,48,0.28)] flex flex-col overflow-hidden"
             >
-              {/* Header */}
-              <div className="px-4 py-3 border-b border-[#E7EBF3] dark:border-[#24324D] flex items-center justify-between gap-2 shrink-0 bg-white dark:bg-[#131C31]">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-[10px] bg-[#EDF2FF] dark:bg-[#1A2D55] border border-[#DCE5FD] dark:border-[#2C467A] text-[#315FE8] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
-                    <Sparkles className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display text-sm font-bold text-[#172033] dark:text-white truncate">
-                      Ask Pro
-                    </h2>
-                    <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
-                      {activeQuickDoubt?.sectionTitle || activeQuickDoubt?.pageTitle || currentPageTitle}
-                    </p>
-                  </div>
+              {/* Clean Header */}
+              <div className="px-4 sm:px-5 py-3 border-b border-[#E7EBF3] dark:border-[#24324D] flex items-center justify-between gap-3 shrink-0 bg-white dark:bg-[#131C31]">
+                <div className="min-w-0">
+                  <h2 className="font-display text-base font-bold text-[#172033] dark:text-white truncate">
+                    Ask Pro
+                  </h2>
+                  <p className="text-xs text-[#64748B] dark:text-slate-400 truncate">
+                    {activeQuickDoubt?.sectionTitle || activeQuickDoubt?.pageTitle || currentPageTitle}
+                  </p>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    onClick={minimizeAskProMiniChat}
-                    aria-label="Minimize to floating dot"
-                    title="Minimize to dot"
-                    className="min-h-[36px] min-w-[36px] rounded-xl text-[#475569] dark:text-slate-300 hover:bg-[#F4F6FB] dark:hover:bg-[#1E2B48] inline-flex items-center justify-center transition-colors"
+                    onClick={() => handleStartNewPageChat(false)}
+                    aria-label="Start a new chat"
+                    title="New chat"
+                    className="min-h-[40px] min-w-[40px] rounded-xl text-[#475569] dark:text-slate-300 hover:bg-[#F4F6FB] dark:hover:bg-[#1E2B48] inline-flex items-center justify-center transition-colors"
+                  >
+                    <SquarePen className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopAudioPlayback();
+                      minimizeAskProMiniChat();
+                    }}
+                    aria-label="Minimize to floating orb"
+                    title="Minimize"
+                    className="min-h-[40px] min-w-[40px] rounded-xl text-[#475569] dark:text-slate-300 hover:bg-[#F4F6FB] dark:hover:bg-[#1E2B48] inline-flex items-center justify-center transition-colors"
                   >
                     <Minus className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
-                    onClick={dismissAskProMiniChat}
+                    onClick={() => {
+                      stopAudioPlayback();
+                      dismissAskProMiniChat();
+                    }}
                     aria-label="Close and clear mini chat"
                     title="Close"
-                    className="min-h-[36px] min-w-[36px] rounded-xl text-[#475569] dark:text-slate-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 inline-flex items-center justify-center transition-colors"
+                    className="min-h-[40px] min-w-[40px] rounded-xl text-[#475569] dark:text-slate-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 inline-flex items-center justify-center transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
-              {/* Scrollable Mini Thread */}
+              {/* Active Voice Pro Assistant Bar */}
+              {isLiveActiveOrConnecting && (
+                <div className="px-4 sm:px-5 py-2.5 border-b border-[#DCE5FD] dark:border-[#24324D] bg-[#F5F8FF] dark:bg-[#101A30] flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-[#EDF2FF] dark:bg-[#1A2D55] text-[#315FE8] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
+                      <AudioLines className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#172033] dark:text-white truncate">
+                        {getVoiceProStatusText(tutorActivityState, isMicActive, micPermissionDenied)}
+                      </p>
+                      {connectionState === 'error' && liveErrorMessage && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-300 truncate">
+                          {liveErrorMessage}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {connectionState === 'error' ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void startLive({
+                            customPageTitle:
+                              activeQuickDoubt?.sectionTitle ||
+                              activeQuickDoubt?.pageTitle ||
+                              currentPageTitle,
+                          })
+                        }
+                        aria-label="Reconnect Voice Pro"
+                        className="min-h-[36px] px-3 rounded-lg bg-[#315FE8] text-white text-xs font-bold inline-flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Retry</span>
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={!isLiveConnected || !isMicActive}
+                          onClick={toggleMicMute}
+                          aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
+                          title={isMicMuted ? 'Unmute mic' : 'Mute mic'}
+                          className={`min-h-[36px] min-w-[36px] rounded-lg border inline-flex items-center justify-center transition-colors disabled:opacity-45 ${
+                            isMicMuted || !isMicActive
+                              ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                              : 'border-[#D4E0FA] dark:border-[#2C3E66] bg-white dark:bg-[#131C31] text-[#315FE8] dark:text-[#60A5FA]'
+                          }`}
+                        >
+                          {isMicMuted || !isMicActive ? (
+                            <MicOff className="w-4 h-4" />
+                          ) : (
+                            <Mic className="w-4 h-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!isLiveConnected}
+                          onClick={toggleSpeakerMute}
+                          aria-label={isSpeakerMuted ? 'Unmute Voice Pro speaker' : 'Mute Voice Pro speaker'}
+                          title={isSpeakerMuted ? 'Unmute speaker' : 'Mute speaker'}
+                          className={`min-h-[36px] min-w-[36px] rounded-lg border inline-flex items-center justify-center transition-colors disabled:opacity-45 ${
+                            isSpeakerMuted
+                              ? 'border-[#D4E0FA] dark:border-[#2C3E66] bg-[#F4F6FB] dark:bg-[#0D1425] text-[#64748B]'
+                              : 'border-[#D4E0FA] dark:border-[#2C3E66] bg-white dark:bg-[#131C31] text-[#315FE8] dark:text-[#60A5FA]'
+                          }`}
+                        >
+                          {isSpeakerMuted ? (
+                            <VolumeX className="w-4 h-4" />
+                          ) : (
+                            <Volume2 className="w-4 h-4" />
+                          )}
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void endLive()}
+                      aria-label="End Voice Pro"
+                      title="End Voice Pro"
+                      className="min-h-[36px] min-w-[36px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center justify-center transition-colors"
+                    >
+                      <PhoneOff className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Scrollable Thread */}
               <div
                 ref={scrollContainerRef}
-                className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3 bg-white dark:bg-[#0D1425]"
+                className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5 bg-white dark:bg-[#0D1425]"
               >
-                {activeQuickDoubt && (
-                  <div className="rounded-2xl border border-[#DCE5FD] dark:border-[#273B66] bg-[#F5F8FF] dark:bg-[#131E38] p-3 space-y-2.5">
-                    <blockquote className="text-xs text-[#172033] dark:text-slate-100 leading-relaxed max-h-20 overflow-y-auto border-l-2 border-[#315FE8] pl-2.5">
-                      &ldquo;{activeQuickDoubt.selectedText}&rdquo;
-                    </blockquote>
-                    {activeQuickDoubt.relatedImageDataUrl && (
-                      <img
-                        src={activeQuickDoubt.relatedImageDataUrl}
-                        alt={activeQuickDoubt.relatedImageAlt || 'Selected visual'}
-                        className="h-12 w-16 rounded-lg object-cover border border-[#DCE3F0] dark:border-[#24324D]"
-                      />
-                    )}
-                    <div className="flex flex-wrap gap-1.5">
-                      {MINI_QUICK_ACTIONS.map((item) => (
-                        <button
-                          key={item.action}
-                          type="button"
-                          disabled={isSolving || isTranscribing}
-                          onClick={() =>
-                            void runMiniDoubtQuery({ question: item.label, action: item.action })
-                          }
-                          className="min-h-[30px] px-2.5 py-1 rounded-full border border-[#D4E0FA] dark:border-[#2B4173] bg-white dark:bg-[#0D1425] hover:border-[#315FE8] text-[11px] font-semibold text-[#192D5A] dark:text-blue-200 hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] transition-colors disabled:opacity-50"
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
+                {activeQuickDoubt && activeQuickDoubt.pageRoute !== currentRoute && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#DCE5FD] dark:border-[#273B66] bg-[#F5F8FF] dark:bg-[#131E38] px-3.5 py-2">
+                    <span className="text-xs font-medium text-[#475569] dark:text-slate-300 truncate">
+                      Now viewing <strong className="text-[#172033] dark:text-white">{currentPageTitle}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleStartNewPageChat(true)}
+                      className="shrink-0 text-xs font-bold text-[#315FE8] dark:text-[#60A5FA] hover:underline whitespace-nowrap"
+                    >
+                      New chat here
+                    </button>
                   </div>
                 )}
 
-                {miniChatMessages.length === 0 && (
-                  <div className="flex items-start gap-2.5">
-                    <div className="w-7 h-7 rounded-[9px] bg-[#EDF2FF] dark:bg-[#1A2D55] border border-[#DCE5FD] dark:border-[#2C467A] text-[#315FE8] dark:text-[#60A5FA] flex items-center justify-center shrink-0 mt-0.5">
-                      <Sparkles className="w-3.5 h-3.5" />
+                {activeQuickDoubt &&
+                  miniChatMessages.length === 0 &&
+                  activeVoiceTurns.length === 0 &&
+                  !isSolving && (
+                    <div className="rounded-2xl border border-[#DCE5FD] dark:border-[#273B66] bg-[#F5F8FF] dark:bg-[#131E38] p-3.5 space-y-3">
+                      <p className="text-xs sm:text-sm text-[#172033] dark:text-slate-100 leading-relaxed line-clamp-3">
+                        &ldquo;{activeQuickDoubt.selectedText}&rdquo;
+                      </p>
+                      {activeQuickDoubt.relatedImageDataUrl && (
+                        <img
+                          src={activeQuickDoubt.relatedImageDataUrl}
+                          alt={activeQuickDoubt.relatedImageAlt || 'Selected visual'}
+                          className="h-16 w-20 rounded-lg object-cover border border-[#DCE3F0] dark:border-[#24324D]"
+                        />
+                      )}
+                      <div className="flex flex-wrap gap-1.5">
+                        {MINI_QUICK_ACTIONS.map((item) => (
+                          <button
+                            key={item.action}
+                            type="button"
+                            disabled={isSolving || isTranscribing}
+                            onClick={() =>
+                              void runMiniDoubtQuery({ question: item.label, action: item.action })
+                            }
+                            className="min-h-[34px] px-3 py-1 rounded-lg border border-[#D4E0FA] dark:border-[#2B4173] bg-white dark:bg-[#0D1425] hover:border-[#315FE8] text-xs font-semibold text-[#192D5A] dark:text-blue-200 hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] transition-colors disabled:opacity-50"
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="rounded-[6px_18px_18px_18px] bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-3.5 py-2.5 text-[13px] text-[#38465F] dark:text-slate-200 leading-relaxed">
-                      Tap a quick option above or ask your own doubt about this selection. You can minimize anytime and bring this back from the floating dot.
+                  )}
+
+                {!activeQuickDoubt &&
+                  miniChatMessages.length === 0 &&
+                  activeVoiceTurns.length === 0 &&
+                  !isSolving && (
+                    <div className="rounded-2xl bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
+                      Ask any question about <strong className="font-semibold">{currentPageTitle}</strong>, or tap the voice button below to talk with <strong className="font-semibold">Voice Pro</strong>.
                     </div>
-                  </div>
-                )}
+                  )}
 
                 {miniChatMessages.map((msg) => {
                   const isUser = msg.role === 'user';
                   if (isUser) {
                     return (
                       <div key={msg.id} className="flex justify-end">
-                        <div className="max-w-[84%] rounded-[18px] rounded-br-[6px] bg-[#192D5A] dark:bg-[#234394] text-white px-3.5 py-2 text-[13px] leading-relaxed shadow-xs">
+                        <div className="max-w-[85%] rounded-[18px] rounded-br-[6px] bg-[#192D5A] dark:bg-[#234394] text-white px-4 py-2.5 text-sm leading-relaxed shadow-xs">
                           <MathContent variant="inline">{msg.text}</MathContent>
                         </div>
                       </div>
                     );
                   }
 
+                  const isAudioPlaying = playingAudioMsgId === msg.id;
+                  const isAudioLoading = generatingAudioMsgId === msg.id;
+
                   return (
-                    <div key={msg.id} className="flex items-start gap-2.5">
-                      <div className="w-7 h-7 rounded-[9px] bg-[#EDF2FF] dark:bg-[#1A2D55] border border-[#DCE5FD] dark:border-[#2C467A] text-[#315FE8] dark:text-[#60A5FA] flex items-center justify-center shrink-0 mt-0.5">
-                        <Sparkles className="w-3.5 h-3.5" />
+                    <div
+                      key={msg.id}
+                      className="w-full rounded-2xl bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 space-y-2.5"
+                    >
+                      <div className="text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
+                        <MathContent variant="prose">{msg.text}</MathContent>
                       </div>
-                      <div className="flex-1 min-w-0 rounded-[6px_18px_18px_18px] bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-3.5 py-2.5 space-y-2">
-                        <div className="text-[13px] text-[#38465F] dark:text-slate-200 leading-relaxed">
-                          <MathContent variant="prose">{msg.text}</MathContent>
-                        </div>
 
-                        {msg.visualRectify && (
-                          <VisualExplanationCard
-                            result={msg.visualRectify}
-                            snapshotPreviewUrl={msg.snapshotPreviewUrl}
-                          />
+                      {msg.visualRectify && (
+                        <VisualExplanationCard
+                          result={msg.visualRectify}
+                          snapshotPreviewUrl={msg.snapshotPreviewUrl}
+                        />
+                      )}
+
+                      <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-[#E4E9F3] dark:border-[#22304D]">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleMessageAudio(msg.id, msg.text)}
+                          className={`inline-flex items-center gap-1 text-xs font-semibold py-1 px-2 rounded-md transition-colors ${
+                            isAudioPlaying || isAudioLoading
+                              ? 'text-[#315FE8] dark:text-[#60A5FA] bg-[#EDF2FF] dark:bg-[#1A2D55]'
+                              : 'text-[#64748B] dark:text-slate-400 hover:text-[#315FE8] dark:hover:text-[#60A5FA]'
+                          }`}
+                        >
+                          {isAudioLoading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : isAudioPlaying ? (
+                            <Square className="w-3 h-3 fill-current" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {isAudioLoading ? 'Loading' : isAudioPlaying ? 'Stop' : 'Listen'}
+                          </span>
+                        </button>
+                        {liveTutorSettings.visualExplanations && !msg.visualRectify && isOnline && (
+                          <button
+                            type="button"
+                            disabled={visualLoadingId === msg.id}
+                            onClick={() => void handleVisualizeMessage(msg, false)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-1 px-2 rounded-md disabled:opacity-50"
+                          >
+                            {visualLoadingId === msg.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Layers className="w-3.5 h-3.5" />
+                            )}
+                            <span>Visualize</span>
+                          </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(msg.id, msg.text)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-2 rounded-md"
+                        >
+                          {copiedId === msg.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                              <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
 
-                        <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-[#E4E9F3] dark:border-[#22304D]">
+                {activeVoiceTurns.map((msg) => {
+                  const isUser = msg.role === 'user';
+                  if (isUser) {
+                    return (
+                      <div key={msg.id} className="flex justify-end">
+                        <div className="max-w-[85%] rounded-[18px] rounded-br-[6px] bg-[#192D5A] dark:bg-[#234394] text-white px-4 py-2.5 text-sm leading-relaxed shadow-xs">
+                          <MathContent variant="inline">{msg.text}</MathContent>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      key={msg.id}
+                      className="w-full rounded-2xl bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 space-y-2.5"
+                    >
+                      <div className="text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
+                        <MathContent variant="prose">{msg.text}</MathContent>
+                        {msg.isPartial && (
+                          <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#315FE8] animate-pulse align-middle rounded-xs" />
+                        )}
+                      </div>
+                      {msg.visualRectify && (
+                        <VisualExplanationCard
+                          result={msg.visualRectify}
+                          snapshotPreviewUrl={msg.snapshotPreviewUrl}
+                        />
+                      )}
+                      {!msg.isPartial && (
+                        <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-[#E4E9F3] dark:border-[#22304D]">
                           {liveTutorSettings.visualExplanations && !msg.visualRectify && isOnline && (
                             <button
                               type="button"
                               disabled={visualLoadingId === msg.id}
-                              onClick={() => void handleVisualizeMessage(msg)}
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-0.5 px-1.5 rounded-md disabled:opacity-50"
+                              onClick={() => void handleVisualizeMessage(msg, true)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-1 px-2 rounded-md disabled:opacity-50"
                             >
                               {visualLoadingId === msg.id ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
-                                <Layers className="w-3 h-3" />
+                                <Layers className="w-3.5 h-3.5" />
                               )}
                               <span>Visualize</span>
                             </button>
@@ -710,39 +1238,37 @@ export function AskProMiniChat({
                           <button
                             type="button"
                             onClick={() => void handleCopy(msg.id, msg.text)}
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-0.5 px-1.5 rounded-md"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-2 rounded-md"
                           >
                             {copiedId === msg.id ? (
                               <>
-                                <Check className="w-3 h-3 text-emerald-500" />
+                                <Check className="w-3.5 h-3.5 text-emerald-500" />
                                 <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
                               </>
                             ) : (
                               <>
-                                <Copy className="w-3 h-3" />
+                                <Copy className="w-3.5 h-3.5" />
                                 <span>Copy</span>
                               </>
                             )}
                           </button>
                         </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}
 
                 {isSolving && (
-                  <div className="flex items-center gap-2 text-xs font-medium text-[#64748B] dark:text-slate-400">
-                    <div className="w-7 h-7 rounded-[9px] bg-[#EDF2FF] dark:bg-[#1A2D55] text-[#315FE8] flex items-center justify-center shrink-0">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    </div>
-                    <span>Explaining selection...</span>
+                  <div className="flex items-center gap-2 text-xs font-medium text-[#64748B] dark:text-slate-400 px-1 py-1">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#315FE8]" />
+                    <span>Thinking...</span>
                   </div>
                 )}
 
                 {errorMsg && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2"
+                    className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2"
                   >
                     <span>{errorMsg}</span>
                     <button
@@ -757,10 +1283,10 @@ export function AskProMiniChat({
                 )}
               </div>
 
-              {/* Bottom Mini Composer */}
-              <div className="px-3 py-2.5 border-t border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] shrink-0">
+              {/* Bottom Composer */}
+              <div className="px-4 py-3 border-t border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] shrink-0">
                 {isRecording ? (
-                  <div className="flex items-center justify-between gap-2 rounded-full border border-rose-200 dark:border-rose-500/40 bg-rose-50/70 dark:bg-rose-500/10 px-3.5 py-1.5">
+                  <div className="flex items-center justify-between gap-2 rounded-full border border-rose-200 dark:border-rose-500/40 bg-rose-50/70 dark:bg-rose-500/10 px-4 py-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-rose-600 dark:text-rose-400">
                       <span className="w-2 h-2 rounded-full bg-rose-600 animate-pulse" />
                       <span>Listening... {recordingSeconds}s</span>
@@ -769,14 +1295,14 @@ export function AskProMiniChat({
                       <button
                         type="button"
                         onClick={cancelRecording}
-                        className="px-2.5 py-1 rounded-full text-xs font-semibold text-[#5C6980] dark:text-slate-300"
+                        className="px-3 py-1 rounded-full text-xs font-semibold text-[#5C6980] dark:text-slate-300"
                       >
                         Cancel
                       </button>
                       <button
                         type="button"
                         onClick={stopAndSendRecording}
-                        className="px-3 py-1 rounded-full bg-[#315FE8] text-white text-xs font-bold inline-flex items-center gap-1"
+                        className="px-3.5 py-1 rounded-full bg-[#315FE8] text-white text-xs font-bold inline-flex items-center gap-1"
                       >
                         <Square className="w-2.5 h-2.5 fill-current" />
                         <span>Send</span>
@@ -785,7 +1311,7 @@ export function AskProMiniChat({
                   </div>
                 ) : (
                   <div className="flex items-end gap-2">
-                    <div className="flex-1 flex items-end gap-1 rounded-full border border-[#DCE3F0] dark:border-[#263656] bg-[#FAFBFD] dark:bg-[#0E1628] pl-3.5 pr-1.5 py-1 focus-within:border-[#315FE8] focus-within:bg-white dark:focus-within:bg-[#101A2F] transition-colors">
+                    <div className="flex-1 flex items-end gap-1 rounded-full border border-[#DCE3F0] dark:border-[#263656] bg-[#FAFBFD] dark:bg-[#0E1628] pl-4 pr-1.5 py-1 focus-within:border-[#315FE8] focus-within:bg-white dark:focus-within:bg-[#101A2F] transition-colors">
                       <textarea
                         ref={textareaRef}
                         rows={1}
@@ -798,39 +1324,64 @@ export function AskProMiniChat({
                           }
                         }}
                         disabled={isTranscribing}
-                        placeholder={isTranscribing ? 'Transcribing voice...' : 'Ask about this...'}
+                        placeholder={
+                          isTranscribing
+                            ? 'Transcribing voice...'
+                            : isLiveConnected
+                              ? 'Type to send to Voice Pro...'
+                              : 'Ask about this...'
+                        }
                         aria-label="Ask about selected text"
-                        className="flex-1 min-w-0 min-h-[34px] max-h-[84px] py-1 text-[13px] text-[#172033] dark:text-slate-100 placeholder:text-[#8E99AD] dark:placeholder:text-slate-500 bg-transparent outline-none resize-none leading-6"
+                        className="flex-1 min-w-0 min-h-[38px] max-h-[104px] py-1.5 text-sm text-[#172033] dark:text-slate-100 placeholder:text-[#8E99AD] dark:placeholder:text-slate-500 bg-transparent outline-none resize-none leading-6"
                       />
-                      <button
-                        type="button"
-                        onClick={() => void startVoiceRecording()}
-                        disabled={isSolving || isTranscribing}
-                        aria-label="Dictate question"
-                        title="Dictate question"
-                        className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[#172033] dark:text-slate-200 hover:text-[#315FE8] hover:bg-[#EDF2FF] dark:hover:bg-[#1D2D50] disabled:opacity-45 shrink-0 transition-colors"
-                      >
-                        {isTranscribing ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-[#315FE8]" />
-                        ) : (
-                          <Mic className="w-4 h-4" />
-                        )}
-                      </button>
+                      {!isLiveConnected && !isLiveConnecting && (
+                        <button
+                          type="button"
+                          onClick={() => void startVoiceRecording()}
+                          disabled={isSolving || isTranscribing}
+                          aria-label="Dictate question"
+                          title="Dictate question"
+                          className="w-9 h-9 rounded-full inline-flex items-center justify-center text-[#172033] dark:text-slate-200 hover:text-[#315FE8] hover:bg-[#EDF2FF] dark:hover:bg-[#1D2D50] disabled:opacity-45 shrink-0 transition-colors"
+                        >
+                          {isTranscribing ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-[#315FE8]" />
+                          ) : (
+                            <Mic className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleSubmitText}
-                      disabled={!inputText.trim() || isSolving || isTranscribing}
-                      aria-label="Send doubt question"
-                      className="w-10 h-10 rounded-[12px] bg-[#315FE8] hover:bg-[#2448C7] text-white inline-flex items-center justify-center shrink-0 shadow-[0_4px_12px_rgba(49,95,232,0.3)] disabled:opacity-45 transition-colors"
-                    >
-                      {isSolving ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Send className="w-4 h-4" />
-                      )}
-                    </button>
+                    {isLiveActiveOrConnecting || inputText.trim() ? (
+                      <button
+                        type="button"
+                        onClick={handleSubmitText}
+                        disabled={!inputText.trim() || isSolving || isTranscribing}
+                        aria-label="Send doubt question"
+                        className="w-11 h-11 rounded-full bg-[#192D5A] dark:bg-[#315FE8] hover:bg-[#315FE8] dark:hover:bg-[#2448C7] text-white inline-flex items-center justify-center shrink-0 shadow-[0_4px_12px_rgba(49,95,232,0.28)] disabled:opacity-40 transition-colors"
+                      >
+                        {isSolving ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <ArrowUp className="w-4 h-4" />
+                        )}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleToggleVoicePro}
+                        disabled={isSolving || isTranscribing || !liveTutorSettings.liveVoice}
+                        aria-label={
+                          liveTutorSettings.liveVoice
+                            ? 'Start Voice Pro'
+                            : 'Voice Pro disabled in settings'
+                        }
+                        title="Start Voice Pro"
+                        className="w-11 h-11 rounded-full bg-[#315FE8] hover:bg-[#2448C7] text-white shadow-[0_4px_12px_rgba(49,95,232,0.3)] inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-40"
+                      >
+                        <AudioLines className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -839,10 +1390,54 @@ export function AskProMiniChat({
         )}
       </AnimatePresence>
 
-      {/* Minimized Floating Message Dot (draggable & dismissible) */}
+      {/* Minimized Floating Animated Gemini-Style Orb (draggable & dismissible) */}
       <AnimatePresence>
         {miniChatState === 'minimized' && (
           <div data-no-capture="true" data-no-selection="true" className="print:hidden">
+            <div
+              style={{
+                position: 'fixed',
+                left: 0,
+                top: 0,
+                transform: `translate3d(${Math.round(dotPos.x)}px, ${Math.round(dotPos.y)}px, 0)`,
+                zIndex: 48,
+              }}
+              className="group select-none rounded-full"
+            >
+              <motion.div
+                initial={{ opacity: 0, scale: 0.6 }}
+                animate={{ opacity: 1, scale: isDraggingDot ? 1.06 : 1 }}
+                exit={{ opacity: 0, scale: 0.5 }}
+                transition={{ duration: 0.16 }}
+                className="relative rounded-full"
+              >
+                <button
+                  type="button"
+                  onPointerDown={handleDotPointerDown}
+                  onPointerMove={handleDotPointerMove}
+                  onPointerUp={(e) => finishDotPointer(e, false)}
+                  onPointerCancel={(e) => finishDotPointer(e, true)}
+                  style={{ touchAction: 'none' }}
+                  aria-label="Reopen Ask Pro chat (drag to move, drag to bottom to dismiss)"
+                  title="Tap to reopen · Drag to move"
+                  className="w-11 h-11 rounded-full inline-flex items-center justify-center cursor-grab active:cursor-grabbing active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8] dark:focus-visible:ring-[#60A5FA]"
+                >
+                  <GeminiOrb
+                    size="lg"
+                    state={
+                      isLiveActiveOrConnecting
+                        ? mapTutorStateToOrb(tutorActivityState)
+                        : isSolving
+                          ? 'thinking'
+                          : 'idle'
+                    }
+                    audioLevel={isLiveActiveOrConnecting ? Math.max(micLevel, outputLevel) : 0}
+                    isDragging={isDraggingDot}
+                  />
+                </button>
+              </motion.div>
+            </div>
+
             {/* Drag-to-dismiss target zone */}
             {isDraggingDot && (
               <motion.div
@@ -860,56 +1455,6 @@ export function AskProMiniChat({
                 <span>{isOverDismissZone ? 'Release to dismiss' : 'Drag here to dismiss'}</span>
               </motion.div>
             )}
-
-            <div
-              style={{
-                position: 'fixed',
-                left: 0,
-                top: 0,
-                transform: `translate3d(${Math.round(dotPos.x)}px, ${Math.round(dotPos.y)}px, 0)`,
-                zIndex: 48,
-              }}
-              className="group select-none"
-            >
-              <motion.div
-                initial={{ opacity: 0, scale: 0.6 }}
-                animate={{ opacity: 1, scale: isDraggingDot ? 1.06 : 1 }}
-                exit={{ opacity: 0, scale: 0.5 }}
-                transition={{ duration: 0.16 }}
-                className="relative"
-              >
-                <button
-                  type="button"
-                  onPointerDown={handleDotPointerDown}
-                  onPointerMove={handleDotPointerMove}
-                  onPointerUp={(e) => finishDotPointer(e, false)}
-                  onPointerCancel={(e) => finishDotPointer(e, true)}
-                  style={{ touchAction: 'none' }}
-                  aria-label="Reopen Ask Pro mini chat (drag to move)"
-                  title="Tap to reopen · Drag to move"
-                  className="w-12 h-12 rounded-full bg-gradient-to-br from-[#315FE8] to-[#38BDF8] text-white border border-white/25 shadow-[0_10px_26px_rgba(37,99,235,0.42)] hover:shadow-[0_12px_30px_rgba(37,99,235,0.52)] active:scale-95 inline-flex items-center justify-center cursor-grab active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]"
-                >
-                  <MessageCircle className="w-5 h-5" />
-                </button>
-
-                {/* Quick tap-to-dismiss badge */}
-                {!isDraggingDot && (
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      dismissAskProMiniChat();
-                    }}
-                    aria-label="Dismiss Ask Pro message dot"
-                    title="Dismiss"
-                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#192D5A] dark:bg-slate-800 hover:bg-rose-600 text-white border border-white/90 shadow-sm inline-flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </motion.div>
-            </div>
           </div>
         )}
       </AnimatePresence>

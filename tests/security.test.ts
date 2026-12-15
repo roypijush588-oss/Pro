@@ -1186,3 +1186,76 @@ test('AI response language: handleGeminiRequest validates, forwards, and isolate
   assert.equal(autoPreserved.language, 'Same as source');
 });
 
+test('multi-image upload validation: supports up to 5 images and rejects oversized counts or invalid MIME entries', async () => {
+  const limiter = createRateLimiter({
+    env: {
+      NODE_ENV: 'production',
+      UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+      UPSTASH_REDIS_REST_TOKEN: 'test-token',
+    },
+    distributedBackend: createMemoryUpstashBackend(20),
+  });
+
+  const sampleImg = 'data:image/png;base64,AAAA';
+
+  // Rejects > 5 images
+  const tooManyReq = createMockReq({
+    body: {
+      text: '',
+      imageUrls: [sampleImg, sampleImg, sampleImg, sampleImg, sampleImg, sampleImg],
+    },
+  });
+  const tooManyMock = createMockRes();
+  await handleGeminiRequest(tooManyReq, tooManyMock.res, 'summary', { rateLimiter: limiter });
+  assert.equal(tooManyMock.res.statusCode, 400);
+
+  // Rejects non-array imageUrls
+  const nonArrayReq = createMockReq({
+    body: {
+      text: '',
+      imageUrls: sampleImg,
+    },
+  });
+  const nonArrayMock = createMockRes();
+  await handleGeminiRequest(nonArrayReq, nonArrayMock.res, 'questions', { rateLimiter: limiter });
+  assert.equal(nonArrayMock.res.statusCode, 400);
+
+  // Rejects disallowed SVG inside imageUrls array
+  const svgEntryReq = createMockReq({
+    body: {
+      text: '',
+      imageUrls: [sampleImg, 'data:image/svg+xml;base64,PHN2Zz4='],
+    },
+  });
+  const svgEntryMock = createMockRes();
+  await handleGeminiRequest(svgEntryReq, svgEntryMock.res, 'practice', { rateLimiter: limiter });
+  assert.equal(svgEntryMock.res.statusCode, 400);
+
+  // Accepts 3 valid images and forwards deduplicated imageUrls array to dispatcher
+  const validMultiReq = createMockReq({
+    body: {
+      text: 'Summarize these three pages together.',
+      imageUrls: [
+        'data:image/png;base64,AAAA',
+        'data:image/jpeg;base64,BBBB',
+        'data:image/webp;base64,CCCC',
+      ],
+    },
+  });
+  const validMultiMock = createMockRes();
+  await handleGeminiRequest(validMultiReq, validMultiMock.res, 'summary', {
+    rateLimiter: limiter,
+    dispatcher: async (endpoint, body) => {
+      assert.equal(endpoint, 'summary');
+      assert.ok(Array.isArray(body.imageUrls));
+      assert.equal((body.imageUrls as string[]).length, 3);
+      return 'Combined summary of 3 pages.';
+    },
+  });
+  assert.equal(validMultiMock.res.statusCode, 200);
+  assert.equal(
+    validMultiMock.getBodyJson<{ result: string }>().result,
+    'Combined summary of 3 pages.'
+  );
+});
+

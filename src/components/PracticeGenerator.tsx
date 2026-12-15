@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
 import { generateStructuredPractice, formatGeminiErrorMessage } from '../lib/gemini';
-import { prepareImageDataUrl } from '../lib/imageUtils';
+import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useStore } from '../store/useStore';
 import {
@@ -40,7 +40,7 @@ export function PracticeGenerator() {
   const [view, setView] = useState<'setup' | 'quiz'>('setup');
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
@@ -68,17 +68,24 @@ export function PracticeGenerator() {
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
 
     setErrorMessage(null);
     try {
-      const prepared = await prepareImageDataUrl(file);
-      setImageUrl(prepared);
+      const { urls, truncated } = await prepareMultipleImageDataUrls(
+        files,
+        imageUrls,
+        MAX_UPLOAD_IMAGES
+      );
+      setImageUrls(urls);
+      if (truncated) {
+        setErrorMessage(`Up to ${MAX_UPLOAD_IMAGES} images can be attached at a time.`);
+      }
     } catch (error: unknown) {
       setErrorMessage(
-        error instanceof Error ? error.message : 'Failed to load the selected image.'
+        error instanceof Error ? error.message : 'Failed to load the selected images.'
       );
     }
   };
@@ -92,7 +99,7 @@ export function PracticeGenerator() {
 
   const handleGenerate = async (overrideText?: string) => {
     const promptText = overrideText ?? text;
-    if (!promptText.trim() && !imageUrl) return;
+    if (!promptText.trim() && imageUrls.length === 0) return;
     if (!isOnline) {
       setErrorMessage('Generating custom practice requires an internet connection.');
       return;
@@ -101,7 +108,10 @@ export function PracticeGenerator() {
     setErrorMessage(null);
     setIsProcessing(true);
     try {
-      const result = await generateStructuredPractice(promptText, imageUrl || undefined);
+      const result = await generateStructuredPractice(
+        promptText,
+        imageUrls.length > 0 ? imageUrls : undefined
+      );
       if (result) {
         try {
           const parsed = JSON.parse(result) as StructuredData;
@@ -130,7 +140,11 @@ export function PracticeGenerator() {
             addNote({
               id: `practice-${Date.now()}`,
               title: derivedTitle,
-              originalText: promptText.trim() || 'Uploaded topic image',
+              originalText:
+                promptText.trim() ||
+                (imageUrls.length > 1
+                  ? `Uploaded topic images (${imageUrls.length})`
+                  : 'Uploaded topic image'),
               summary: markdown,
               practiceQuestions: allQuestions,
               date: new Date().toISOString(),
@@ -231,13 +245,15 @@ export function PracticeGenerator() {
               if (loadedNoteTitle) setLoadedNoteTitle(null);
             }}
             textPlaceholder="e.g. Quadratic Equations, Ohm's Law, or paste textbook notes..."
-            imageUrl={imageUrl}
+            imageUrls={imageUrls}
             onImageFile={handleImageUpload}
-            onClearImage={() => setImageUrl('')}
+            onRemoveImage={(idx) => setImageUrls((prev) => prev.filter((_, i) => i !== idx))}
+            onClearImage={() => setImageUrls([])}
+            maxImages={MAX_UPLOAD_IMAGES}
             imageContextPlaceholder="Optional focus..."
             onSubmit={() => void handleGenerate()}
             isProcessing={isProcessing}
-            canSubmit={Boolean(text.trim() || imageUrl)}
+            canSubmit={Boolean(text.trim() || imageUrls.length > 0)}
             isOnline={isOnline}
             offlineNotice="Offline — connect to generate custom practice."
             submitLabel="Generate practice quiz"

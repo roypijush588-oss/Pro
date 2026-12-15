@@ -5,8 +5,10 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Image as ImageIcon,
   Layers,
   Link as LinkIcon,
+  Plus,
   Upload,
   WifiOff,
   X,
@@ -19,7 +21,7 @@ import {
   studyChat,
   SummaryOptions,
 } from '../lib/gemini';
-import { prepareImageDataUrl } from '../lib/imageUtils';
+import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { Note, useStore } from '../store/useStore';
 import { MathContent } from './MathContent';
@@ -79,7 +81,8 @@ export function Summarizer({
 
   const [uploadKind, setUploadKind] = useState<UploadKind>('none');
   const [uploadName, setUploadName] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [imageNames, setImageNames] = useState<string[]>([]);
   const [pdfDataUrl, setPdfDataUrl] = useState('');
   const [fileTextContent, setFileTextContent] = useState('');
   const [fileContextNote, setFileContextNote] = useState('');
@@ -117,54 +120,100 @@ export function Summarizer({
   const clearUploadedFile = () => {
     setUploadKind('none');
     setUploadName('');
-    setImageUrl('');
+    setImageUrls([]);
+    setImageNames([]);
     setPdfDataUrl('');
     setFileTextContent('');
     setFileContextNote('');
   };
 
+  const removeSingleImage = (index: number) => {
+    const nextUrls = imageUrls.filter((_, i) => i !== index);
+    const nextNames = imageNames.filter((_, i) => i !== index);
+    if (nextUrls.length === 0) {
+      clearUploadedFile();
+      return;
+    }
+    setImageUrls(nextUrls);
+    setImageNames(nextNames);
+    setUploadName(nextNames.length === 1 ? nextNames[0] : `${nextNames.length} study images`);
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
 
     setErrorMessage(null);
-    const lowerName = file.name.toLowerCase();
 
     try {
-      if (file.type === 'application/pdf' || lowerName.endsWith('.pdf')) {
-        if (file.size > MAX_PDF_BYTES) {
-          throw new Error('PDF file must be 2.2 MB or smaller.');
-        }
-        const dataUrl = await readAsDataUrl(file);
-        clearUploadedFile();
-        setUploadKind('pdf');
-        setUploadName(file.name);
-        setPdfDataUrl(dataUrl);
-        return;
+      const isImageFile = (f: File) =>
+        f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|heif)$/i.test(f.name);
+      const imageFiles = files.filter(isImageFile);
+      const nonImageFiles = files.filter((f) => !isImageFile(f));
+
+      if (imageFiles.length > 0 && nonImageFiles.length > 0) {
+        throw new Error('Please upload either images or a single PDF/text file at a time.');
       }
 
-      if (
-        file.type.startsWith('text/') ||
-        lowerName.endsWith('.txt') ||
-        lowerName.endsWith('.md')
-      ) {
-        const raw = await file.text();
-        if (!raw.trim()) {
-          throw new Error('The selected text file appears to be empty.');
-        }
-        clearUploadedFile();
-        setUploadKind('textfile');
-        setUploadName(file.name);
-        setFileTextContent(raw.slice(0, 30000));
-        return;
+      if (nonImageFiles.length > 1) {
+        throw new Error('Please upload one PDF or text file at a time.');
       }
 
-      const prepared = await prepareImageDataUrl(file);
-      clearUploadedFile();
+      if (nonImageFiles.length === 1) {
+        const file = nonImageFiles[0];
+        const lowerName = file.name.toLowerCase();
+
+        if (file.type === 'application/pdf' || lowerName.endsWith('.pdf')) {
+          if (file.size > MAX_PDF_BYTES) {
+            throw new Error('PDF file must be 2.2 MB or smaller.');
+          }
+          const dataUrl = await readAsDataUrl(file);
+          clearUploadedFile();
+          setUploadKind('pdf');
+          setUploadName(file.name);
+          setPdfDataUrl(dataUrl);
+          return;
+        }
+
+        if (
+          file.type.startsWith('text/') ||
+          lowerName.endsWith('.txt') ||
+          lowerName.endsWith('.md')
+        ) {
+          const raw = await file.text();
+          if (!raw.trim()) {
+            throw new Error('The selected text file appears to be empty.');
+          }
+          clearUploadedFile();
+          setUploadKind('textfile');
+          setUploadName(file.name);
+          setFileTextContent(raw.slice(0, 30000));
+          return;
+        }
+
+        throw new Error('Unsupported file type. Please select images, PDF, TXT, or MD files.');
+      }
+
+      const existingUrls = uploadKind === 'image' ? imageUrls : [];
+      const existingNames = uploadKind === 'image' ? imageNames : [];
+      const { urls, addedNames, truncated } = await prepareMultipleImageDataUrls(
+        imageFiles,
+        existingUrls,
+        MAX_UPLOAD_IMAGES
+      );
+      if (uploadKind !== 'image') {
+        setPdfDataUrl('');
+        setFileTextContent('');
+      }
+      const nextNames = [...existingNames, ...addedNames];
       setUploadKind('image');
-      setUploadName(file.name);
-      setImageUrl(prepared);
+      setImageUrls(urls);
+      setImageNames(nextNames);
+      setUploadName(nextNames.length === 1 ? nextNames[0] : `${nextNames.length} study images`);
+      if (truncated) {
+        setErrorMessage(`Up to ${MAX_UPLOAD_IMAGES} images can be attached at a time.`);
+      }
     } catch (error: unknown) {
       setErrorMessage(
         error instanceof Error ? error.message : 'Failed to read the selected file.'
@@ -174,7 +223,9 @@ export function Summarizer({
 
   const hasActiveInput =
     sourceTab === 'upload'
-      ? uploadKind !== 'none'
+      ? uploadKind === 'image'
+        ? imageUrls.length > 0
+        : uploadKind !== 'none'
       : sourceTab === 'text'
         ? Boolean(text.trim())
         : Boolean(trimmedUrl) && !urlValidationError;
@@ -231,7 +282,9 @@ export function Summarizer({
         summaryText = await generateSummary(
           rawText,
           effectiveOptions,
-          sourceTab === 'upload' && uploadKind === 'image' ? imageUrl : undefined,
+          sourceTab === 'upload' && uploadKind === 'image' && imageUrls.length > 0
+            ? imageUrls
+            : undefined,
           sourceTab === 'url' ? trimmedUrl : undefined
         );
       }
@@ -390,9 +443,10 @@ export function Summarizer({
                 ref={fileInputRef}
                 type="file"
                 accept="image/*,.pdf,.txt,.md"
+                multiple
                 onChange={handleFileChange}
                 className="sr-only"
-                aria-label="Upload textbook page, PDF, or text file"
+                aria-label="Upload textbook pages, PDF, or text file"
               />
               {uploadKind === 'none' ? (
                 <button
@@ -404,25 +458,66 @@ export function Summarizer({
                     <Upload className="w-[19px] h-[19px]" />
                   </div>
                   <b className="text-[11px] font-bold text-[#172033] dark:text-slate-100">
-                    Drop a file here or browse
+                    Drop files here or browse
                   </b>
                   <span className="text-[9px] text-[#748097] dark:text-slate-400 mt-0.5">
-                    Upload a textbook page, PDF (up to 2.2 MB) or image
+                    Upload up to {MAX_UPLOAD_IMAGES} images, a PDF (up to 2.2 MB), or a text file
                   </span>
                 </button>
               ) : (
                 <div className="rounded-[14px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#F8FAFF] dark:bg-[#0E1628] p-3.5 space-y-3">
-                  {uploadKind === 'image' && imageUrl && (
-                    <img
-                      src={imageUrl}
-                      alt="Uploaded textbook preview"
-                      className="w-full max-h-[200px] object-contain rounded-[10px] bg-white dark:bg-[#131C31]"
-                    />
+                  {uploadKind === 'image' && imageUrls.length === 1 && (
+                    <div className="relative rounded-[10px] bg-white dark:bg-[#131C31] p-1.5">
+                      <img
+                        src={imageUrls[0]}
+                        alt="Uploaded textbook preview"
+                        className="w-full max-h-[200px] object-contain rounded-[8px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeSingleImage(0)}
+                        aria-label="Remove image 1"
+                        className="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-white/95 dark:bg-[#162038]/95 border border-[#E7EBF3] dark:border-[#24324D] text-[#C94D5B] dark:text-rose-300 flex items-center justify-center shadow-sm hover:bg-[#FFF0F2]"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  {uploadKind === 'image' && imageUrls.length > 1 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {imageUrls.map((src, idx) => (
+                        <div
+                          key={`summary-img-${idx}`}
+                          className="relative aspect-[4/3] rounded-[10px] border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#131C31] overflow-hidden"
+                        >
+                          <img
+                            src={src}
+                            alt={`Uploaded textbook page ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-[5px] bg-[#172033]/75 text-white text-[9px] font-bold">
+                            {idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeSingleImage(idx)}
+                            aria-label={`Remove image ${idx + 1}`}
+                            className="absolute top-1 right-1 w-6 h-6 rounded-full bg-white/95 dark:bg-[#162038]/95 border border-[#E7EBF3] dark:border-[#24324D] text-[#C94D5B] dark:text-rose-300 flex items-center justify-center shadow-sm hover:bg-[#FFF0F2]"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   )}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="w-8 h-8 rounded-[9px] bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-400 flex items-center justify-center shrink-0">
-                        <FileText className="w-4 h-4" />
+                        {uploadKind === 'image' ? (
+                          <ImageIcon className="w-4 h-4" />
+                        ) : (
+                          <FileText className="w-4 h-4" />
+                        )}
                       </span>
                       <div className="min-w-0">
                         <p className="text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
@@ -432,23 +527,36 @@ export function Summarizer({
                           {uploadKind === 'pdf'
                             ? 'PDF document attached'
                             : uploadKind === 'image'
-                              ? 'Image ready for analysis'
+                              ? `${imageUrls.length} of ${MAX_UPLOAD_IMAGES} ${imageUrls.length === 1 ? 'image' : 'images'} ready`
                               : `${fileTextContent.length.toLocaleString()} characters loaded`}
                         </p>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="px-2.5 py-1.5 rounded-[8px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[10px] font-bold text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB]"
-                      >
-                        Replace
-                      </button>
+                      {uploadKind === 'image' ? (
+                        imageUrls.length < MAX_UPLOAD_IMAGES && (
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[10px] font-bold text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB]"
+                          >
+                            <Plus className="w-3 h-3 text-[#315FE8] dark:text-blue-400" />
+                            Add more
+                          </button>
+                        )
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="px-2.5 py-1.5 rounded-[8px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[10px] font-bold text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB]"
+                        >
+                          Replace
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={clearUploadedFile}
-                        aria-label="Remove file"
+                        aria-label="Remove files"
                         className="p-1.5 rounded-[8px] border border-[#F3CCD0] dark:border-rose-500/35 bg-[#FFF0F2] dark:bg-rose-500/15 text-[#C94D5B] dark:text-rose-300"
                       >
                         <X className="w-3.5 h-3.5" />
