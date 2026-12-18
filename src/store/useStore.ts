@@ -62,11 +62,30 @@ export interface FlashcardSet {
   updatedAt?: string;
 }
 
+export type MockQuestionKind = 'mcq' | 'vsa' | 'sa' | 'la';
+export type MockExamMode = 'mcq' | 'mixed' | 'written' | 'custom';
+
+export interface WrittenQuestionEvaluation {
+  questionIndex: number;
+  awardedMarks: number;
+  maxMarks: number;
+  status: 'evaluated' | 'pending_review';
+  feedback: string;
+  missingKeyPoints: string[];
+  suggestedImprovement: string;
+}
+
 export interface MCQ {
+  id?: string;
+  kind?: MockQuestionKind;
   question: string;
   options: string[];
   correctAnswer: string;
+  modelAnswer?: string;
   explanation: string;
+  marks?: number;
+  topic?: string;
+  difficulty?: 'Easy' | 'Medium' | 'Hard';
 }
 
 export interface QuizSet {
@@ -75,6 +94,94 @@ export interface QuizSet {
   title: string;
   questions: MCQ[];
   updatedAt?: string;
+  examMode?: MockExamMode;
+  totalMarks?: number;
+  durationMinutes?: number;
+  sourceSummary?: string;
+  subjects?: string[];
+  requestedCount?: number;
+}
+
+export function normalizePersistedQuizQuestion(raw: unknown, idx: number): MCQ | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const q = raw as Record<string, unknown>;
+  const question = typeof q.question === 'string' ? q.question : '';
+  if (!question.trim()) return null;
+  const options = Array.isArray(q.options)
+    ? q.options.filter((o): o is string => typeof o === 'string')
+    : [];
+  const rawKind = q.kind;
+  const kind: MockQuestionKind =
+    rawKind === 'mcq' || rawKind === 'vsa' || rawKind === 'sa' || rawKind === 'la'
+      ? rawKind
+      : options.length > 0
+        ? 'mcq'
+        : 'sa';
+  const correctAnswer = typeof q.correctAnswer === 'string' ? q.correctAnswer : '';
+  const modelAnswer =
+    typeof q.modelAnswer === 'string' && q.modelAnswer.trim()
+      ? q.modelAnswer
+      : kind !== 'mcq'
+        ? correctAnswer
+        : undefined;
+  const explanation = typeof q.explanation === 'string' ? q.explanation : '';
+  const rawMarks = typeof q.marks === 'number' && Number.isFinite(q.marks) && q.marks > 0 ? q.marks : undefined;
+  const difficulty =
+    q.difficulty === 'Easy' || q.difficulty === 'Medium' || q.difficulty === 'Hard'
+      ? q.difficulty
+      : undefined;
+  return {
+    ...(typeof q.id === 'string' && q.id ? { id: q.id } : { id: `q-${idx + 1}` }),
+    kind,
+    question,
+    options,
+    correctAnswer,
+    ...(modelAnswer ? { modelAnswer } : {}),
+    explanation,
+    ...(rawMarks !== undefined ? { marks: rawMarks } : {}),
+    ...(typeof q.topic === 'string' && q.topic ? { topic: q.topic } : {}),
+    ...(difficulty ? { difficulty } : {}),
+  };
+}
+
+export function sanitizePersistedQuizSets(rawList: unknown): QuizSet[] {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .filter((q): q is QuizSet => Boolean(q && typeof q === 'object'))
+    .map((q, index) => {
+      const questions = Array.isArray(q.questions)
+        ? q.questions
+            .map((item, qIdx) => normalizePersistedQuizQuestion(item, qIdx))
+            .filter((item): item is MCQ => item !== null)
+        : [];
+      const examMode: MockExamMode | undefined =
+        q.examMode === 'mcq' || q.examMode === 'mixed' || q.examMode === 'written' || q.examMode === 'custom'
+          ? q.examMode
+          : undefined;
+      return {
+        id: typeof q.id === 'string' && q.id ? q.id : `quiz-${index}`,
+        noteId: typeof q.noteId === 'string' ? q.noteId : '',
+        title: typeof q.title === 'string' ? q.title : 'Practice Quiz',
+        updatedAt: typeof q.updatedAt === 'string' ? q.updatedAt : undefined,
+        questions,
+        ...(examMode ? { examMode } : {}),
+        ...(typeof q.totalMarks === 'number' && Number.isFinite(q.totalMarks)
+          ? { totalMarks: q.totalMarks }
+          : {}),
+        ...(typeof q.durationMinutes === 'number' && Number.isFinite(q.durationMinutes)
+          ? { durationMinutes: q.durationMinutes }
+          : {}),
+        ...(typeof q.sourceSummary === 'string' && q.sourceSummary
+          ? { sourceSummary: q.sourceSummary }
+          : {}),
+        ...(Array.isArray(q.subjects)
+          ? { subjects: q.subjects.filter((s): s is string => typeof s === 'string' && s.length > 0) }
+          : {}),
+        ...(typeof q.requestedCount === 'number' && Number.isFinite(q.requestedCount)
+          ? { requestedCount: q.requestedCount }
+          : {}),
+      };
+    });
 }
 
 export interface StudyActivity {
@@ -948,17 +1055,7 @@ export const useStore = create<AppState>()(
                   : [],
               }))
           : [];
-        const safeQuizSets: QuizSet[] = Array.isArray(persisted.quizSets)
-          ? persisted.quizSets
-              .filter((q): q is QuizSet => Boolean(q && typeof q === 'object'))
-              .map((q, index) => ({
-                id: typeof q.id === 'string' && q.id ? q.id : `quiz-${index}`,
-                noteId: typeof q.noteId === 'string' ? q.noteId : '',
-                title: typeof q.title === 'string' ? q.title : 'Practice Quiz',
-                updatedAt: typeof q.updatedAt === 'string' ? q.updatedAt : undefined,
-                questions: Array.isArray(q.questions) ? q.questions : [],
-              }))
-          : [];
+        const safeQuizSets: QuizSet[] = sanitizePersistedQuizSets(persisted.quizSets);
         const safeStudyChatMessages = sanitizeMessages(persisted.studyChatMessages);
         const rawRoadmap = persisted.studyRoadmap;
         const safeStudyRoadmap: StudyRoadmap | null =

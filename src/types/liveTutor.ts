@@ -32,6 +32,11 @@ export interface LiveTutorSettings {
   screenConsentGranted: boolean;
 }
 
+export interface QuickDoubtAttachmentMeta {
+  id: string;
+  alt?: string;
+}
+
 export interface QuickDoubtAttachment {
   id: string;
   dataUrl: string;
@@ -108,6 +113,12 @@ export type VisualRectifyKind =
   | 'concept_diagram'
   | 'comparison';
 
+export type VisualRectifyMode =
+  | 'highlight'
+  | 'math_rectify'
+  | 'diagram'
+  | 'compare';
+
 export interface VisualRectifyResult {
   title: string;
   summary: string;
@@ -127,7 +138,17 @@ export type VisualRectifyProgressStage =
 export interface VisualErrorPayload {
   message: string;
   prompt?: string;
-  mode?: string;
+  mode?: VisualRectifyMode | string;
+  messageId?: string;
+  imageUrls?: string[];
+  attachmentIds?: string[];
+  attachmentsMeta?: QuickDoubtAttachmentMeta[];
+  selectedText?: string;
+  pageTitle?: string;
+  sectionTitle?: string;
+  nearbyContext?: string;
+  usedScreenSnapshot?: boolean;
+  stage?: 'retry_required';
 }
 
 export interface LiveTranscriptMessage {
@@ -139,6 +160,9 @@ export interface LiveTranscriptMessage {
   visualRectify?: VisualRectifyResult;
   visualError?: VisualErrorPayload;
   snapshotPreviewUrl?: string;
+  snapshotPreviewUrls?: string[];
+  attachmentIds?: string[];
+  attachmentsMeta?: QuickDoubtAttachmentMeta[];
   quickDoubt?: QuickDoubtContext;
   followUps?: string[];
   isPartial?: boolean;

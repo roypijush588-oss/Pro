@@ -31,6 +31,7 @@ import {
   transcribeAudio,
   translateText,
   validateBase64ImageData,
+  evaluateWrittenAnswers,
   type SpeechVoiceName,
   type StudyChatAttachmentInput,
   type StudyChatTurnInput,
@@ -38,8 +39,12 @@ import {
   type StudyRoadmapStep,
   type SummaryOptions,
 } from './gemini.ts';
+import type { WrittenEvaluationItemInput } from './ai/validateOutput.ts';
 import type { StudyMode } from '../types.ts';
-import type { QuickDoubtActionKind } from '../src/types/liveTutor.ts';
+import type {
+  QuickDoubtActionKind,
+  QuickDoubtAttachmentMeta,
+} from '../src/types/liveTutor.ts';
 import type { ApiRequest, ApiResponse } from './httpUtils.ts';
 import {
   DEFAULT_MAX_BODY_BYTES,
@@ -63,6 +68,7 @@ export const MAX_QUESTION_INPUT_LENGTH = 4_000;
 export const MAX_LANGUAGE_LENGTH = 50;
 export const MAX_SPEECH_INPUT_LENGTH = 5_000;
 export const MAX_IMAGES_COUNT = 5;
+export const MAX_AGGREGATE_IMAGE_CHARS = 2 * 1024 * 1024; // 2 MB base64 budget per multi-image doubt request
 export const MAX_PREVIOUS_TOPICS = 20;
 export const MAX_PREVIOUS_TOPIC_LENGTH = 200;
 
@@ -108,6 +114,7 @@ export const ALLOWED_GEMINI_ENDPOINTS = new Set([
   'live-doubt',
   'visual-rectify',
   'memory-extract',
+  'evaluate-written',
 ]);
 
 const TEXT_ONLY_ENDPOINTS = new Set([
@@ -121,6 +128,7 @@ const TEXT_ONLY_ENDPOINTS = new Set([
   'speech',
   'translate',
   'memory-extract',
+  'evaluate-written',
 ]);
 
 const ALLOWED_SUMMARY_LENGTHS = new Set(['25%', '50%', '75%']);
@@ -291,6 +299,43 @@ function validateOptionalImageDataUrls(
   }
 
   return results;
+}
+
+function enforceAggregateImageBudget(imageUrls: string[]): void {
+  const totalChars = imageUrls.reduce((sum, url) => sum + url.length, 0);
+  if (totalChars > MAX_AGGREGATE_IMAGE_CHARS) {
+    throw new HttpError(
+      413,
+      'Combined attached images exceed the maximum allowed size. Remove or compress an image and retry.'
+    );
+  }
+}
+
+function validateOptionalAttachmentsMeta(
+  value: unknown
+): QuickDoubtAttachmentMeta[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) {
+    throw new HttpError(400, 'attachmentsMeta must be an array.');
+  }
+  if (value.length > MAX_IMAGES_COUNT) {
+    throw new HttpError(
+      400,
+      `A maximum of ${MAX_IMAGES_COUNT} attachment descriptors is allowed.`
+    );
+  }
+  const result: QuickDoubtAttachmentMeta[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const raw = value[i];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new HttpError(400, `attachmentsMeta[${i}] must be an object.`);
+    }
+    const rec = raw as Record<string, unknown>;
+    const id = requireBoundedString(rec.id, `attachmentsMeta[${i}].id`, 80, true).trim();
+    const alt = requireBoundedString(rec.alt, `attachmentsMeta[${i}].alt`, 220).trim();
+    result.push({ id, ...(alt ? { alt } : {}) });
+  }
+  return result.length > 0 ? result : undefined;
 }
 
 function validateLanguage(value: unknown, fallback = 'English'): string {
@@ -898,9 +943,11 @@ export async function dispatchGeminiEndpoint(
       const sectionTitle = requireBoundedString(body.sectionTitle, 'Section title', 180);
       const nearbyContext = requireBoundedString(body.nearbyContext, 'Nearby context', 3_000);
       const memoriesText = requireBoundedString(body.memoriesText, 'Memories context', 2_400);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      enforceAggregateImageBudget(imageUrls);
+      const attachmentsMeta = validateOptionalAttachmentsMeta(body.attachmentsMeta);
 
-      if (!rawSelectedText && !question && !imageUrl) {
+      if (!rawSelectedText && !question && imageUrls.length === 0) {
         throw new HttpError(400, 'Selected text, question, or image is required.');
       }
 
@@ -925,7 +972,9 @@ export async function dispatchGeminiEndpoint(
         pageRoute: pageRoute || undefined,
         sectionTitle: sectionTitle || undefined,
         nearbyContext: nearbyContext || undefined,
-        imageUrl,
+        imageUrl: imageUrls[0],
+        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        attachmentsMeta,
         memoriesText: memoriesText || undefined,
         includeVisual: Boolean(body.includeVisual),
         language,
@@ -943,7 +992,9 @@ export async function dispatchGeminiEndpoint(
       const pageTitle = requireBoundedString(body.pageTitle, 'Page title', 160);
       const sectionTitle = requireBoundedString(body.sectionTitle, 'Section title', 180);
       const nearbyContext = requireBoundedString(body.nearbyContext, 'Nearby context', 3_000);
-      const imageUrl = validateOptionalImageDataUrl(body.imageUrl);
+      const imageUrls = validateOptionalImageDataUrls(body.imageUrl, body.imageUrls);
+      enforceAggregateImageBudget(imageUrls);
+      const attachmentsMeta = validateOptionalAttachmentsMeta(body.attachmentsMeta);
 
       let mode: 'highlight' | 'math_rectify' | 'diagram' | 'compare' | undefined;
       if (body.mode !== undefined && body.mode !== null && body.mode !== '') {
@@ -959,7 +1010,9 @@ export async function dispatchGeminiEndpoint(
         pageTitle: pageTitle || undefined,
         sectionTitle: sectionTitle || undefined,
         nearbyContext: nearbyContext || undefined,
-        imageUrl,
+        imageUrl: imageUrls[0],
+        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        attachmentsMeta,
         language,
         mode,
       });
@@ -974,6 +1027,55 @@ export async function dispatchGeminiEndpoint(
       );
       const subjectHint = requireBoundedString(body.subjectHint, 'Subject hint', 80);
       return extractLearningMemories(conversationSummary, subjectHint || undefined);
+    }
+
+    case 'evaluate-written': {
+      if (!Array.isArray(body.items) || body.items.length === 0) {
+        throw new HttpError(400, 'At least one written question item is required for evaluation.');
+      }
+      if (body.items.length > 25) {
+        throw new HttpError(400, 'A maximum of 25 written answers can be evaluated per batch.');
+      }
+      const examTitle = requireBoundedString(body.examTitle, 'Exam title', 200);
+      const sourceContext = requireBoundedString(body.sourceContext, 'Source context', 10_000);
+      const sanitizedItems: WrittenEvaluationItemInput[] = body.items.map((rawItem, idx) => {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+          throw new HttpError(400, `Evaluation item ${idx + 1} must be an object.`);
+        }
+        const rec = rawItem as Record<string, unknown>;
+        const questionIndex = Number(rec.questionIndex);
+        if (!Number.isInteger(questionIndex) || questionIndex < 0 || questionIndex > 500) {
+          throw new HttpError(400, `Invalid questionIndex on evaluation item ${idx + 1}.`);
+        }
+        const kind = rec.kind;
+        if (kind !== 'vsa' && kind !== 'sa' && kind !== 'la') {
+          throw new HttpError(400, `Invalid question kind on evaluation item ${idx + 1}.`);
+        }
+        const question = requireBoundedString(rec.question, 'Question text', MAX_QUESTION_INPUT_LENGTH, true);
+        const modelAnswer = requireBoundedString(rec.modelAnswer, 'Model answer', 6_000);
+        const explanation = requireBoundedString(rec.explanation, 'Explanation', MAX_QUESTION_INPUT_LENGTH);
+        const userAnswer = requireBoundedString(rec.userAnswer, 'Student answer', 10_000);
+        const maxMarks = Number(rec.maxMarks);
+        if (!Number.isFinite(maxMarks) || maxMarks < 0.5 || maxMarks > 20) {
+          throw new HttpError(400, `Invalid maxMarks on evaluation item ${idx + 1}.`);
+        }
+        return {
+          questionIndex,
+          kind,
+          question,
+          modelAnswer,
+          ...(explanation ? { explanation } : {}),
+          userAnswer,
+          maxMarks,
+        };
+      });
+
+      return evaluateWrittenAnswers({
+        items: sanitizedItems,
+        examTitle: examTitle || undefined,
+        sourceContext: sourceContext || undefined,
+        language,
+      });
     }
 
     default:

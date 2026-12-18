@@ -59,6 +59,7 @@ import {
   type LiveVoiceName,
 } from '../contexts/LiveTutorContext';
 import { captureProAppViewport } from '../services/screenContextService';
+import { extractAttachmentMeta, normalizeQuickDoubtAttachments } from '../lib/liveTutorHelpers';
 import { useStore, type StudyChatMessage } from '../store/useStore';
 import type { LiveTranscriptMessage } from '../types/liveTutor';
 import { RoadmapProgress } from './RoadmapProgress';
@@ -1149,9 +1150,11 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     if (!liveTutorSettings.visualExplanations || !isOnline) return;
     setVisualLoadingId(msg.id);
     try {
-      let imageUrl: string | undefined = activeQuickDoubt?.relatedImageDataUrl;
+      const userAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
+      let imageUrls = userAttachments.map((a) => a.dataUrl);
+      let attachmentsMeta = extractAttachmentMeta(userAttachments);
       if (
-        !imageUrl &&
+        imageUrls.length === 0 &&
         liveTutorSettings.screenAwareness &&
         liveTutorSettings.screenConsentGranted
       ) {
@@ -1161,7 +1164,10 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
             pageRoute: 'study',
             pageTitle: 'AI Study',
           }).catch(() => null));
-        if (snap) imageUrl = snap.imageDataUrl;
+        if (snap) {
+          imageUrls = [snap.imageDataUrl];
+          attachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
+        }
       }
 
       const result = await generateVisualRectifyApi({
@@ -1170,7 +1176,9 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
         pageTitle: activeQuickDoubt?.pageTitle || 'AI Study',
         sectionTitle: activeQuickDoubt?.sectionTitle || chapterTopic || subject,
         nearbyContext: activeQuickDoubt?.nearbyContext,
-        imageUrl,
+        imageUrl: imageUrls[0],
+        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        attachmentsMeta: attachmentsMeta.length > 0 ? attachmentsMeta : undefined,
       });
 
       setMessages((prev) =>
@@ -1179,7 +1187,9 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
             ? {
                 ...m,
                 visualRectify: result,
-                ...(imageUrl && result.highlights.length > 0 ? { snapshotPreviewUrl: imageUrl } : {}),
+                ...(imageUrls[0] && result.highlights.length > 0
+                  ? { snapshotPreviewUrl: imageUrls[0] }
+                  : {}),
               }
             : m
         )
@@ -1199,9 +1209,11 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     if (!liveTutorSettings.visualExplanations || !isOnline) return;
     setVisualLoadingId(msg.id);
     try {
-      let imageUrl: string | undefined = activeQuickDoubt?.relatedImageDataUrl;
+      const userAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
+      let imageUrls = userAttachments.map((a) => a.dataUrl);
+      let attachmentsMeta = extractAttachmentMeta(userAttachments);
       if (
-        !imageUrl &&
+        imageUrls.length === 0 &&
         liveTutorSettings.screenAwareness &&
         liveTutorSettings.screenConsentGranted
       ) {
@@ -1211,7 +1223,10 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
             pageRoute: 'study',
             pageTitle: 'AI Study',
           }).catch(() => null));
-        if (snap) imageUrl = snap.imageDataUrl;
+        if (snap) {
+          imageUrls = [snap.imageDataUrl];
+          attachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
+        }
       }
 
       const result = await generateVisualRectifyApi({
@@ -1220,12 +1235,17 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
         pageTitle: activeQuickDoubt?.pageTitle || 'AI Study',
         sectionTitle: activeQuickDoubt?.sectionTitle || chapterTopic || subject,
         nearbyContext: activeQuickDoubt?.nearbyContext,
-        imageUrl,
+        imageUrl: imageUrls[0],
+        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        attachmentsMeta: attachmentsMeta.length > 0 ? attachmentsMeta : undefined,
       });
 
       updateLiveTranscriptMessage(msg.id, {
         visualRectify: result,
-        ...(imageUrl && result.highlights.length > 0 ? { snapshotPreviewUrl: imageUrl } : {}),
+        visualError: undefined,
+        ...(imageUrls[0] && result.highlights.length > 0
+          ? { snapshotPreviewUrl: imageUrls[0] }
+          : {}),
       });
     } catch (err) {
       addToast({

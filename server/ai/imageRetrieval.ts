@@ -17,13 +17,34 @@ interface ImageCacheEntry {
 }
 
 const IMAGE_CACHE_TTL_MS = 30 * 60_000;
+const BENGALI_TRANSLATION_CACHE_TTL_MS = 6 * 60 * 60_000;
 const MAX_IMAGE_CACHE_ENTRIES = 100;
+const MAX_BENGALI_TRANSLATION_CACHE_ENTRIES = 200;
 const DEFAULT_IMAGE_TIMEOUT_MS = 4_200;
+const TRANSLATOR_TIMEOUT_MS = 2_800;
 const HEAD_VERIFY_TIMEOUT_MS = 1_800;
 const WIKIMEDIA_USER_AGENT =
   "ProStudyTutor/1.0 (https://aistudio.google.com; educational-diagram-retrieval)";
 
+export type BengaliQueryTranslator = (
+  bengaliQuery: string,
+  timeoutMs: number
+) => Promise<string | null>;
+
+interface TranslationCacheEntry {
+  englishQuery: string | null;
+  expiresAt: number;
+}
+
 const imageSearchCache = new Map<string, ImageCacheEntry>();
+const bengaliTranslationCache = new Map<string, TranslationCacheEntry>();
+let defaultBengaliQueryTranslator: BengaliQueryTranslator | null = null;
+
+export function setDefaultBengaliQueryTranslator(
+  translator: BengaliQueryTranslator | null
+): void {
+  defaultBengaliQueryTranslator = translator;
+}
 
 const BLOCKED_TITLE_RE =
   /\b(commons-logo|wiki|ambox|padlock|question_book|disambig|disambiguation|flag_of_|coat_of_arms|signature|stub|icon|button|arrow|edit-icon|crystal_clear|nuvola_|gnome-|gtk-|oxygen480|placeholder|no_image|default_image|blank_map)\b/i;
@@ -148,6 +169,113 @@ export function translateBengaliStemQuery(rawQuery: string): string | null {
 
 export function clearImageCacheForTesting(): void {
   imageSearchCache.clear();
+  bengaliTranslationCache.clear();
+}
+
+function sanitizeTranslatedEnglishQuery(
+  rawTranslated: string | null | undefined,
+  originalQuery: string
+): string | null {
+  if (typeof rawTranslated !== "string") return null;
+  const cleaned = sanitizeImageQuery(
+    rawTranslated
+      .split(/\r?\n/)[0]
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/^(?:keywords?|query|search|english)\s*:\s*/i, "")
+      .replace(/["'`]/g, "")
+      .trim()
+  );
+  // Require meaningful Latin characters so untranslated chatter is rejected.
+  if (cleaned.length < 3 || !/[a-zA-Z]{2,}/.test(cleaned)) return null;
+  if (/^(?:sorry|cannot|unable|n\/a|none|null|unknown)\b/i.test(cleaned)) return null;
+
+  const words = cleaned.split(/\s+/).slice(0, 10);
+  const asciiTerms = originalQuery
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/[^a-zA-Z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  const lowerCombined = words.join(" ").toLowerCase();
+  for (const term of asciiTerms) {
+    if (!lowerCombined.includes(term.toLowerCase()) && words.length < 12) {
+      words.push(term);
+    }
+  }
+  return sanitizeImageQuery(words.join(" "));
+}
+
+async function resolveBengaliEnglishQuery(
+  rawQuery: string,
+  timeoutMs: number,
+  customTranslator?: BengaliQueryTranslator
+): Promise<string | null> {
+  if (!/[\u0980-\u09FF]/.test(rawQuery)) return null;
+
+  const normalizedKey = sanitizeImageQuery(rawQuery).toLowerCase();
+  const cached = bengaliTranslationCache.get(normalizedKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.englishQuery;
+  }
+
+  const dictCandidate = translateBengaliStemQuery(rawQuery);
+  const translator = customTranslator ?? defaultBengaliQueryTranslator;
+
+  // Use fast zero-token dictionary match directly when the query is concise and covered.
+  const bengaliWordCount = (rawQuery.match(/[\u0980-\u09FF]+/g) ?? []).length;
+  if (dictCandidate && bengaliWordCount <= 4) {
+    if (bengaliTranslationCache.size >= MAX_BENGALI_TRANSLATION_CACHE_ENTRIES) {
+      const oldest = bengaliTranslationCache.keys().next().value;
+      if (oldest) bengaliTranslationCache.delete(oldest);
+    }
+    bengaliTranslationCache.set(normalizedKey, {
+      englishQuery: dictCandidate,
+      expiresAt: Date.now() + BENGALI_TRANSLATION_CACHE_TTL_MS,
+    });
+    return dictCandidate;
+  }
+
+  if (translator) {
+    const budget = Math.max(400, Math.min(TRANSLATOR_TIMEOUT_MS, timeoutMs));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const translated = await Promise.race<string | null>([
+        translator(rawQuery, budget),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), budget);
+        }),
+      ]);
+      const sanitized = sanitizeTranslatedEnglishQuery(translated, rawQuery);
+      if (sanitized) {
+        if (bengaliTranslationCache.size >= MAX_BENGALI_TRANSLATION_CACHE_ENTRIES) {
+          const oldest = bengaliTranslationCache.keys().next().value;
+          if (oldest) bengaliTranslationCache.delete(oldest);
+        }
+        bengaliTranslationCache.set(normalizedKey, {
+          englishQuery: sanitized,
+          expiresAt: Date.now() + BENGALI_TRANSLATION_CACHE_TTL_MS,
+        });
+        return sanitized;
+      }
+    } catch {
+      // Fall back to dictionary match or original Bengali query
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  if (dictCandidate) {
+    if (bengaliTranslationCache.size >= MAX_BENGALI_TRANSLATION_CACHE_ENTRIES) {
+      const oldest = bengaliTranslationCache.keys().next().value;
+      if (oldest) bengaliTranslationCache.delete(oldest);
+    }
+    bengaliTranslationCache.set(normalizedKey, {
+      englishQuery: dictCandidate,
+      expiresAt: Date.now() + BENGALI_TRANSLATION_CACHE_TTL_MS,
+    });
+    return dictCandidate;
+  }
+
+  return null;
 }
 
 export function sanitizeImageQuery(raw: string): string {
@@ -673,6 +801,7 @@ export async function retrieveEducationalImages(
     timeoutMs?: number;
     fetcher?: typeof fetch;
     verifyReachable?: boolean;
+    queryTranslator?: BengaliQueryTranslator;
   }
 ): Promise<RetrievedImage[]> {
   const query = sanitizeImageQuery(rawQuery);
@@ -684,6 +813,7 @@ export async function retrieveEducationalImages(
   const shouldVerifyReachable = options?.verifyReachable ?? options?.fetcher === undefined;
   const captionFallback = (options?.caption ?? "").trim().slice(0, 220);
   const coreTerms = extractCoreQueryTerms(query);
+  const hasBengali = /[\u0980-\u09FF]/.test(query);
 
   const cacheKey = `${query.toLowerCase()}|${limit}`;
   const cached = imageSearchCache.get(cacheKey);
@@ -694,33 +824,52 @@ export async function retrieveEducationalImages(
     }));
   }
 
-  let searchQuery = query;
-  let searchCoreTerms = coreTerms;
+  const runSearchPair = async (
+    searchQuery: string,
+    searchTerms: string[]
+  ): Promise<Array<RetrievedImage & { _score: number }>> => {
+    const [commonsSettled, wikiSettled] = await Promise.allSettled([
+      searchCommonsImages(searchQuery, searchTerms, captionFallback, timeoutMs, fetcher),
+      searchWikipediaLeadImages(searchQuery, searchTerms, captionFallback, timeoutMs, fetcher),
+    ]);
+    return [
+      ...(commonsSettled.status === "fulfilled" ? commonsSettled.value : []),
+      ...(wikiSettled.status === "fulfilled" ? wikiSettled.value : []),
+    ];
+  };
 
-  let [commonsSettled, wikiSettled] = await Promise.allSettled([
-    searchCommonsImages(searchQuery, searchCoreTerms, captionFallback, timeoutMs, fetcher),
-    searchWikipediaLeadImages(searchQuery, searchCoreTerms, captionFallback, timeoutMs, fetcher),
-  ]);
+  let combined: Array<RetrievedImage & { _score: number }> = [];
+  let translatedQuery: string | null = null;
 
-  let combined: Array<RetrievedImage & { _score: number }> = [
-    ...(commonsSettled.status === "fulfilled" ? commonsSettled.value : []),
-    ...(wikiSettled.status === "fulfilled" ? wikiSettled.value : []),
-  ];
-
-  if (combined.length === 0) {
-    const fallbackEnglish = translateBengaliStemQuery(rawQuery);
-    if (fallbackEnglish && fallbackEnglish.toLowerCase() !== query.toLowerCase()) {
-      searchQuery = fallbackEnglish;
-      searchCoreTerms = extractCoreQueryTerms(fallbackEnglish);
-      [commonsSettled, wikiSettled] = await Promise.allSettled([
-        searchCommonsImages(searchQuery, searchCoreTerms, captionFallback, timeoutMs, fetcher),
-        searchWikipediaLeadImages(searchQuery, searchCoreTerms, captionFallback, timeoutMs, fetcher),
-      ]);
-      combined = [
-        ...(commonsSettled.status === "fulfilled" ? commonsSettled.value : []),
-        ...(wikiSettled.status === "fulfilled" ? wikiSettled.value : []),
-      ];
+  if (hasBengali) {
+    // Convert Bengali-only educational questions to English keywords first for stronger Wikimedia recall.
+    translatedQuery = await resolveBengaliEnglishQuery(
+      query,
+      timeoutMs,
+      options?.queryTranslator
+    );
+    if (translatedQuery && translatedQuery.toLowerCase() !== query.toLowerCase()) {
+      combined = await runSearchPair(translatedQuery, extractCoreQueryTerms(translatedQuery));
     }
+
+    // Fallback to original Bengali query if English translation was unavailable or returned no matches.
+    if (combined.length === 0) {
+      combined = await runSearchPair(query, coreTerms);
+    }
+
+    // Secondary fallback: try deterministic dictionary terms if AI translation missed results.
+    if (combined.length === 0) {
+      const dictFallback = translateBengaliStemQuery(rawQuery);
+      if (
+        dictFallback &&
+        dictFallback.toLowerCase() !== query.toLowerCase() &&
+        dictFallback.toLowerCase() !== (translatedQuery ?? "").toLowerCase()
+      ) {
+        combined = await runSearchPair(dictFallback, extractCoreQueryTerms(dictFallback));
+      }
+    }
+  } else {
+    combined = await runSearchPair(query, coreTerms);
   }
 
   if (combined.length === 0) {

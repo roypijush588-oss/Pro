@@ -2,12 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { compressImageDataUrlForLive } from '../lib/imageUtils';
 import { LivePcmPlayer, startMicPcmCapture, type MicCaptureController } from '../lib/liveAudio';
 import { LiveSessionClient, type ServerLiveEvent } from '../lib/liveSessionClient';
-import { deriveTutorActivityState } from '../lib/liveTutorHelpers';
+import {
+  deriveTutorActivityState,
+  extractAttachmentMeta,
+  normalizeQuickDoubtAttachments,
+} from '../lib/liveTutorHelpers';
 import { retrieveRelevantMemories } from '../services/memoryService';
 import { useStore } from '../store/useStore';
 import type {
   LiveConnectionState,
   LiveTranscriptMessage,
+  QuickDoubtAttachment,
   QuickDoubtContext,
   ScreenSnapshotPayload,
   TutorLiveActivityState,
@@ -20,6 +25,7 @@ export interface LiveStartConfig {
   voiceName?: string;
   quickDoubt?: QuickDoubtContext | null;
   compressedRelatedImageDataUrl?: string;
+  compressedAttachments?: QuickDoubtAttachment[];
   voiceSessionScope?: 'ask_pro' | 'study' | 'note';
   miniChatSessionId?: string;
   screenMeta?: Pick<
@@ -62,6 +68,8 @@ export function useGeminiLive() {
   const [activeModel, setActiveModel] = useState<string | null>(null);
   const [resumptionAvailable, setResumptionAvailable] = useState(false);
   const [goAwayNotice, setGoAwayNotice] = useState<string | null>(null);
+  const [syncedTutorAttachmentIds, setSyncedTutorAttachmentIds] = useState<string[]>([]);
+  const [visualStatusLabel, setVisualStatusLabel] = useState<'ready' | 'retry_required' | null>(null);
 
   const micRef = useRef<MicCaptureController | null>(null);
   const micStartPromiseRef = useRef<Promise<void> | null>(null);
@@ -90,6 +98,8 @@ export function useGeminiLive() {
   const activeOutputMsgIdRef = useRef<string | null>(null);
   const activeOutputTextRef = useRef('');
   const activeOutputHasVisualRef = useRef(false);
+  const lastSentAttachmentDigestsRef = useRef<Map<string, string>>(new Map());
+  const visualReconnectInFlightRef = useRef(false);
 
   const triggerUnderstandingContext = useCallback((durationMs = 1300) => {
     if (understandingTimerRef.current !== null) {
@@ -154,12 +164,61 @@ export function useGeminiLive() {
   const getActiveMessageScopeFields = useCallback(() => {
     const scope = lastConfigRef.current.voiceSessionScope;
     const miniChatSessionId =
-      lastConfigRef.current.miniChatSessionId || lastConfigRef.current.quickDoubt?.id || undefined;
+      lastConfigRef.current.miniChatSessionId ||
+      (scope === 'ask_pro' ? lastConfigRef.current.quickDoubt?.id : undefined) ||
+      undefined;
     return {
       ...(scope ? { voiceSessionScope: scope } : {}),
       ...(miniChatSessionId ? { miniChatSessionId } : {}),
     };
   }, []);
+
+  const syncAttachmentsToLiveSocket = useCallback(
+    (client: LiveSessionClient | null, attachments: QuickDoubtAttachment[], forceAll = false) => {
+      if (!client || !client.isSocketCurrentAndReady()) return;
+
+      if (forceAll) {
+        lastSentAttachmentDigestsRef.current.clear();
+      }
+
+      if (attachments.length === 0) {
+        if (forceAll || lastSentAttachmentDigestsRef.current.size > 0) {
+          client.sendJson({ type: 'attachment_clear' }, true);
+          lastSentAttachmentDigestsRef.current.clear();
+        }
+        return;
+      }
+
+      const nextIds = new Set(attachments.map((a) => a.id));
+      for (const prevId of Array.from(lastSentAttachmentDigestsRef.current.keys())) {
+        if (!nextIds.has(prevId)) {
+          client.sendJson({ type: 'attachment_remove', id: prevId }, true);
+          lastSentAttachmentDigestsRef.current.delete(prevId);
+        }
+      }
+
+      // Send one validated attachment per WS frame to respect the 512 KB message cap.
+      for (const att of attachments) {
+        const sig = `${att.dataUrl.length}:${att.dataUrl.slice(0, 32)}:${att.dataUrl.slice(-32)}:${att.alt ?? ''}`;
+        if (lastSentAttachmentDigestsRef.current.get(att.id) === sig) {
+          continue;
+        }
+        const sent = client.sendJson(
+          {
+            type: 'attachment_upsert',
+            id: att.id,
+            ...(att.alt ? { alt: att.alt } : {}),
+            dataUrl: att.dataUrl,
+          },
+          true
+        );
+        if (sent) {
+          lastSentAttachmentDigestsRef.current.set(att.id, sig);
+        }
+      }
+    },
+    []
+  );
 
   const stopMicCaptureOnly = useCallback(async () => {
     if (micStartAbortRef.current) {
@@ -387,9 +446,23 @@ export function useGeminiLive() {
       touchMemoriesUsed(relevantMemories.map((m) => m.id));
     }
 
-    const effectiveImageDataUrl =
-      config.compressedRelatedImageDataUrl ?? config.quickDoubt?.relatedImageDataUrl;
+    const attachments =
+      config.compressedAttachments && config.compressedAttachments.length > 0
+        ? config.compressedAttachments
+        : config.compressedRelatedImageDataUrl
+          ? [
+              {
+                id: config.quickDoubt?.attachments?.[0]?.id || 'primary',
+                dataUrl: config.compressedRelatedImageDataUrl,
+                alt: config.quickDoubt?.attachments?.[0]?.alt || config.quickDoubt?.relatedImageAlt,
+              },
+            ]
+          : normalizeQuickDoubtAttachments(config.quickDoubt);
 
+    const attachmentsMeta = extractAttachmentMeta(attachments);
+
+    // Send only metadata in "start" so multi-image base64 payloads never exceed the 512 KB WS frame cap.
+    // Actual images are transferred sequentially right after "ready" via "attachment_upsert".
     return {
       voiceName: config.voiceName || 'Zephyr',
       language: currentLang !== 'Auto' ? currentLang : undefined,
@@ -403,12 +476,12 @@ export function useGeminiLive() {
             sectionTitle: config.quickDoubt.sectionTitle,
             nearbyContext: config.quickDoubt.nearbyContext,
             subjectHint: config.quickDoubt.subjectHint,
-            ...(effectiveImageDataUrl ? { relatedImageDataUrl: effectiveImageDataUrl } : {}),
+            ...(attachmentsMeta.length > 0 ? { attachmentsMeta } : {}),
             ...(config.quickDoubt.relatedImageAlt
               ? { relatedImageAlt: config.quickDoubt.relatedImageAlt }
               : {}),
           }
-        : undefined,
+        : null,
       screenMeta: config.screenMeta ?? undefined,
       memories: relevantMemories.map((m) => ({
         type: m.type,
@@ -459,8 +532,34 @@ export function useGeminiLive() {
           finalizeStreamingTranscripts();
           break;
 
+        case 'attachments_synced':
+          if (Array.isArray(payload.ids)) {
+            setSyncedTutorAttachmentIds(
+              payload.ids.filter((id): id is string => typeof id === 'string')
+            );
+          }
+          break;
+
+        case 'visual_settings_synced':
+          if (
+            payload.reconnectRecommended &&
+            !visualReconnectInFlightRef.current &&
+            clientRef.current?.isSocketCurrentAndReady()
+          ) {
+            // Reconnect cleanly without stale resumption handle so Gemini Live re-declares tools accurately.
+            visualReconnectInFlightRef.current = true;
+            clientRef.current.clearResumptionHandle();
+            void clientRef.current
+              .start({ isReconnect: true })
+              .finally(() => {
+                visualReconnectInFlightRef.current = false;
+              });
+          }
+          break;
+
         case 'visual_rectify_progress':
           setVisualError(null);
+          setVisualStatusLabel(null);
           setVisualProgressStage(
             payload.stage === 'generating_diagram' ? 'generating_diagram' : 'preparing_visual'
           );
@@ -469,18 +568,48 @@ export function useGeminiLive() {
         case 'visual_rectify':
           setVisualProgressStage(null);
           setVisualError(null);
+          setVisualStatusLabel('ready');
           if (payload.data && typeof payload.data === 'object') {
             const rectify = payload.data as VisualRectifyResult;
+            const attachmentIds = Array.isArray(payload.attachmentIds)
+              ? payload.attachmentIds.filter((id): id is string => typeof id === 'string')
+              : undefined;
+            const attachmentsMeta = Array.isArray(payload.attachmentsMeta)
+              ? payload.attachmentsMeta
+              : undefined;
+            const heldAttachments =
+              lastConfigRef.current.compressedAttachments ??
+              normalizeQuickDoubtAttachments(lastConfigRef.current.quickDoubt);
+            const matchedPreviewUrls = attachmentIds
+              ? heldAttachments
+                  .filter((a) => attachmentIds.includes(a.id))
+                  .map((a) => a.dataUrl)
+              : [];
+            const previewUrls =
+              matchedPreviewUrls.length > 0
+                ? matchedPreviewUrls
+                : payload.snapshotPreviewUrl
+                  ? [payload.snapshotPreviewUrl]
+                  : undefined;
+
             triggerVisualReadyPulse();
+
+            const visualFields = {
+              visualRectify: rectify,
+              visualError: undefined,
+              ...(attachmentIds ? { attachmentIds } : {}),
+              ...(attachmentsMeta ? { attachmentsMeta } : {}),
+              ...(payload.snapshotPreviewUrl
+                ? { snapshotPreviewUrl: payload.snapshotPreviewUrl }
+                : previewUrls?.[0] && rectify.highlights.length > 0
+                  ? { snapshotPreviewUrl: previewUrls[0] }
+                  : {}),
+              ...(previewUrls && previewUrls.length > 0 ? { snapshotPreviewUrls: previewUrls } : {}),
+            };
 
             if (activeOutputMsgIdRef.current && !activeOutputHasVisualRef.current) {
               activeOutputHasVisualRef.current = true;
-              updateLiveTranscriptMessage(activeOutputMsgIdRef.current, {
-                visualRectify: rectify,
-                ...(payload.snapshotPreviewUrl
-                  ? { snapshotPreviewUrl: payload.snapshotPreviewUrl }
-                  : {}),
-              });
+              updateLiveTranscriptMessage(activeOutputMsgIdRef.current, visualFields);
             } else {
               const id = `live-out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
               const scopeFields = getActiveMessageScopeFields();
@@ -494,9 +623,8 @@ export function useGeminiLive() {
                   text: '',
                   timestamp: Date.now(),
                   source: 'voice',
-                  visualRectify: rectify,
-                  snapshotPreviewUrl: payload.snapshotPreviewUrl,
                   isPartial: true,
+                  ...visualFields,
                   ...scopeFields,
                 });
               } else {
@@ -506,8 +634,7 @@ export function useGeminiLive() {
                   text: rectify.summary || rectify.title,
                   timestamp: Date.now(),
                   source: 'voice',
-                  visualRectify: rectify,
-                  snapshotPreviewUrl: payload.snapshotPreviewUrl,
+                  ...visualFields,
                   ...scopeFields,
                 });
               }
@@ -517,6 +644,19 @@ export function useGeminiLive() {
 
         case 'visual_rectify_error': {
           setVisualProgressStage(null);
+          setVisualStatusLabel('retry_required');
+          const heldAttachments =
+            lastConfigRef.current.compressedAttachments ??
+            normalizeQuickDoubtAttachments(lastConfigRef.current.quickDoubt);
+          const attachmentIds = Array.isArray(payload.attachmentIds)
+            ? payload.attachmentIds.filter((id): id is string => typeof id === 'string')
+            : undefined;
+          const preservedImageUrls = attachmentIds
+            ? heldAttachments
+                .filter((a) => attachmentIds.includes(a.id))
+                .map((a) => a.dataUrl)
+            : undefined;
+
           const errPayload: VisualErrorPayload = {
             message:
               typeof payload.message === 'string' && payload.message.trim()
@@ -524,21 +664,46 @@ export function useGeminiLive() {
                 : 'Could not prepare the visual explanation.',
             ...(typeof payload.prompt === 'string' && payload.prompt ? { prompt: payload.prompt } : {}),
             ...(typeof payload.mode === 'string' && payload.mode ? { mode: payload.mode } : {}),
+            ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
+            ...(Array.isArray(payload.attachmentsMeta) && payload.attachmentsMeta.length > 0
+              ? { attachmentsMeta: payload.attachmentsMeta }
+              : {}),
+            ...(preservedImageUrls && preservedImageUrls.length > 0
+              ? { imageUrls: preservedImageUrls }
+              : {}),
+            ...(typeof payload.selectedText === 'string' && payload.selectedText
+              ? { selectedText: payload.selectedText }
+              : {}),
+            ...(typeof payload.pageTitle === 'string' && payload.pageTitle
+              ? { pageTitle: payload.pageTitle }
+              : {}),
+            ...(typeof payload.sectionTitle === 'string' && payload.sectionTitle
+              ? { sectionTitle: payload.sectionTitle }
+              : {}),
+            ...(typeof payload.nearbyContext === 'string' && payload.nearbyContext
+              ? { nearbyContext: payload.nearbyContext }
+              : {}),
+            ...(typeof payload.usedScreenSnapshot === 'boolean'
+              ? { usedScreenSnapshot: payload.usedScreenSnapshot }
+              : {}),
+            stage: 'retry_required',
           };
           setVisualError(errPayload);
           const scopeFields = getActiveMessageScopeFields();
           if (activeOutputMsgIdRef.current && !activeOutputHasVisualRef.current) {
-            updateLiveTranscriptMessage(activeOutputMsgIdRef.current, {
-              visualError: errPayload,
+            const msgId = activeOutputMsgIdRef.current;
+            updateLiveTranscriptMessage(msgId, {
+              visualError: { ...errPayload, messageId: msgId },
             });
           } else {
+            const msgId = `live-viserr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
             addLiveTranscriptMessage({
-              id: `live-viserr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              id: msgId,
               role: 'model',
               text: '',
               timestamp: Date.now(),
               source: 'voice',
-              visualError: errPayload,
+              visualError: { ...errPayload, messageId: msgId },
               ...scopeFields,
             });
           }
@@ -586,6 +751,17 @@ export function useGeminiLive() {
           } else {
             playerRef.current?.syncEpoch(0);
           }
+          if (Array.isArray(payload.attachmentIds)) {
+            setSyncedTutorAttachmentIds(
+              payload.attachmentIds.filter((id): id is string => typeof id === 'string')
+            );
+          }
+          const initialAttachments =
+            lastConfigRef.current.compressedAttachments ??
+            normalizeQuickDoubtAttachments(lastConfigRef.current.quickDoubt);
+          if (initialAttachments.length > 0) {
+            syncAttachmentsToLiveSocket(client, initialAttachments, true);
+          }
           startMicAfterReady(client, sessionSeq, lastConfigRef.current.enableMic !== false);
         },
         onServerMessage: (payload) => {
@@ -598,6 +774,10 @@ export function useGeminiLive() {
         onSocketDisconnected: ({ willAutoReconnect }) => {
           void stopAudioHardware({ preservePlayerContext: willAutoReconnect });
           finalizeStreamingTranscripts();
+          if (!willAutoReconnect) {
+            lastSentAttachmentDigestsRef.current.clear();
+            setSyncedTutorAttachmentIds([]);
+          }
         },
       });
       clientRef.current = client;
@@ -610,6 +790,7 @@ export function useGeminiLive() {
     handleServerMessage,
     startMicAfterReady,
     stopAudioHardware,
+    syncAttachmentsToLiveSocket,
   ]);
 
   const endSession = useCallback(async () => {
@@ -617,8 +798,12 @@ export function useGeminiLive() {
     lastConfigRef.current = {
       ...lastConfigRef.current,
       compressedRelatedImageDataUrl: undefined,
+      compressedAttachments: undefined,
     };
+    lastSentAttachmentDigestsRef.current.clear();
+    setSyncedTutorAttachmentIds([]);
     setVisualProgressStage(null);
+    setVisualStatusLabel(null);
     setVisualError(null);
     setIsUnderstandingContext(false);
     await stopAudioHardware({ preservePlayerContext: false });
@@ -640,19 +825,30 @@ export function useGeminiLive() {
       const player = ensurePlayerReadySync();
       player.stopAll(false);
 
-      let compressedImage = config.compressedRelatedImageDataUrl;
-      if (!compressedImage && config.quickDoubt?.relatedImageDataUrl) {
-        compressedImage = await compressImageDataUrlForLive(
-          config.quickDoubt.relatedImageDataUrl
+      const rawAttachments = normalizeQuickDoubtAttachments(config.quickDoubt);
+      let compressedAttachments = config.compressedAttachments;
+      if (!compressedAttachments && rawAttachments.length > 0) {
+        compressedAttachments = await Promise.all(
+          rawAttachments.map(async (att) => ({
+            id: att.id,
+            alt: att.alt,
+            dataUrl: await compressImageDataUrlForLive(att.dataUrl),
+          }))
         );
       }
 
+      const compressedImage =
+        config.compressedRelatedImageDataUrl ?? compressedAttachments?.[0]?.dataUrl;
+
+      lastSentAttachmentDigestsRef.current.clear();
       lastConfigRef.current = {
         ...config,
         compressedRelatedImageDataUrl: compressedImage,
+        compressedAttachments,
       };
       setMicPermissionDenied(false);
       setVisualProgressStage(null);
+      setVisualStatusLabel(null);
       setVisualError(null);
 
       if (config.quickDoubt) {
@@ -745,34 +941,57 @@ export function useGeminiLive() {
       visualExplanationsEnabled?: boolean;
       quickDoubt?: QuickDoubtContext | null;
       compressedRelatedImageDataUrl?: string;
+      compressedAttachments?: QuickDoubtAttachment[];
       voiceSessionScope?: 'ask_pro' | 'study' | 'note';
       miniChatSessionId?: string;
       screenMeta?: Pick<
         ScreenSnapshotPayload,
         'pageRoute' | 'pageTitle' | 'visibleHeading' | 'visibleTextSummary'
-      >;
+      > | null;
     }) => {
-      const effectiveImageDataUrl =
-        update.compressedRelatedImageDataUrl ?? update.quickDoubt?.relatedImageDataUrl;
+      const hasQuickDoubtKey = Object.prototype.hasOwnProperty.call(update, 'quickDoubt');
+      const resolvedAttachments: QuickDoubtAttachment[] | undefined =
+        update.quickDoubt === null
+          ? []
+          : update.compressedAttachments !== undefined
+            ? update.compressedAttachments
+            : update.compressedRelatedImageDataUrl
+              ? [
+                  {
+                    id: update.quickDoubt?.attachments?.[0]?.id || 'primary',
+                    dataUrl: update.compressedRelatedImageDataUrl,
+                    alt:
+                      update.quickDoubt?.attachments?.[0]?.alt ||
+                      update.quickDoubt?.relatedImageAlt,
+                  },
+                ]
+              : update.quickDoubt
+                ? normalizeQuickDoubtAttachments(update.quickDoubt)
+                : undefined;
 
-      // Keep latest context synced in lastConfigRef so planned rotations preserve mid-session navigation/Quick Doubt
+      // Keep latest context synced in lastConfigRef so planned rotations preserve mid-session navigation/Quick Doubt.
+      // Do NOT clobber an unrelated study/note voice session's miniChatSessionId with a QuickDoubt id.
+      const nextScope = update.voiceSessionScope ?? lastConfigRef.current.voiceSessionScope;
       lastConfigRef.current = {
         ...lastConfigRef.current,
-        ...(update.quickDoubt !== undefined ? { quickDoubt: update.quickDoubt } : {}),
-        ...(update.compressedRelatedImageDataUrl !== undefined
-          ? { compressedRelatedImageDataUrl: update.compressedRelatedImageDataUrl }
-          : update.quickDoubt === null
-            ? { compressedRelatedImageDataUrl: undefined }
-            : {}),
+        ...(hasQuickDoubtKey ? { quickDoubt: update.quickDoubt } : {}),
+        ...(resolvedAttachments !== undefined
+          ? {
+              compressedAttachments: resolvedAttachments,
+              compressedRelatedImageDataUrl: resolvedAttachments[0]?.dataUrl,
+            }
+          : {}),
         ...(update.voiceSessionScope !== undefined
           ? { voiceSessionScope: update.voiceSessionScope }
           : {}),
         ...(update.miniChatSessionId !== undefined
           ? { miniChatSessionId: update.miniChatSessionId }
-          : update.quickDoubt?.id
+          : nextScope === 'ask_pro' && update.quickDoubt?.id
             ? { miniChatSessionId: update.quickDoubt.id }
             : {}),
-        ...(update.screenMeta !== undefined ? { screenMeta: update.screenMeta } : {}),
+        ...(Object.prototype.hasOwnProperty.call(update, 'screenMeta')
+          ? { screenMeta: update.screenMeta }
+          : {}),
       };
 
       const client = clientRef.current;
@@ -791,26 +1010,43 @@ export function useGeminiLive() {
           })
         : [];
 
+      const attachmentsMeta = resolvedAttachments
+        ? extractAttachmentMeta(resolvedAttachments)
+        : undefined;
+
+      // Send context metadata FIRST (preserving explicit null to clear server-side state),
+      // then transfer/remove individual images sequentially under the 512 KB frame limit.
       client.sendJson(
         {
           type: 'context_update',
           screenAwarenessEnabled: update.screenAwarenessEnabled,
           visualExplanationsEnabled: update.visualExplanationsEnabled,
-          quickDoubt: update.quickDoubt
+          ...(hasQuickDoubtKey
             ? {
-                selectedText: update.quickDoubt.selectedText,
-                pageTitle: update.quickDoubt.pageTitle,
-                pageRoute: update.quickDoubt.pageRoute,
-                sectionTitle: update.quickDoubt.sectionTitle,
-                nearbyContext: update.quickDoubt.nearbyContext,
-                subjectHint: update.quickDoubt.subjectHint,
-                ...(effectiveImageDataUrl ? { relatedImageDataUrl: effectiveImageDataUrl } : {}),
-                ...(update.quickDoubt.relatedImageAlt
-                  ? { relatedImageAlt: update.quickDoubt.relatedImageAlt }
-                  : {}),
+                quickDoubt:
+                  update.quickDoubt === null
+                    ? null
+                    : update.quickDoubt
+                      ? {
+                          selectedText: update.quickDoubt.selectedText,
+                          pageTitle: update.quickDoubt.pageTitle,
+                          pageRoute: update.quickDoubt.pageRoute,
+                          sectionTitle: update.quickDoubt.sectionTitle,
+                          nearbyContext: update.quickDoubt.nearbyContext,
+                          subjectHint: update.quickDoubt.subjectHint,
+                          ...(attachmentsMeta && attachmentsMeta.length > 0
+                            ? { attachmentsMeta }
+                            : {}),
+                          ...(update.quickDoubt.relatedImageAlt
+                            ? { relatedImageAlt: update.quickDoubt.relatedImageAlt }
+                            : {}),
+                        }
+                      : undefined,
               }
-            : undefined,
-          screenMeta: update.screenMeta,
+            : {}),
+          ...(Object.prototype.hasOwnProperty.call(update, 'screenMeta')
+            ? { screenMeta: update.screenMeta }
+            : {}),
           memories: relevantMemories.map((m) => ({
             type: m.type,
             subject: m.subject,
@@ -820,8 +1056,12 @@ export function useGeminiLive() {
         },
         true
       );
+
+      if (resolvedAttachments !== undefined) {
+        syncAttachmentsToLiveSocket(client, resolvedAttachments, false);
+      }
     },
-    [triggerUnderstandingContext]
+    [syncAttachmentsToLiveSocket, triggerUnderstandingContext]
   );
 
   useEffect(() => {
@@ -873,10 +1113,15 @@ export function useGeminiLive() {
     isTutorSpeaking,
     isThinking,
     visualProgressStage,
+    visualStatusLabel,
     isVisualReadyPulse,
     isUnderstandingContext,
     visualError,
-    clearVisualError: useCallback(() => setVisualError(null), []),
+    syncedTutorAttachmentIds,
+    clearVisualError: useCallback(() => {
+      setVisualError(null);
+      setVisualStatusLabel(null);
+    }, []),
     triggerUnderstandingContext,
     triggerVisualReadyPulse,
     micLevel,

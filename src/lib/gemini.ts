@@ -447,6 +447,8 @@ export async function solveLiveDoubt(payload: {
   sectionTitle?: string;
   nearbyContext?: string;
   imageUrl?: string;
+  imageUrls?: string[];
+  attachmentsMeta?: Array<{ id: string; alt?: string }>;
   memoriesText?: string;
   includeVisual?: boolean;
 }): Promise<{ reply: string; visualRectify?: VisualRectifyResult; followUps?: string[] }> {
@@ -463,6 +465,8 @@ export async function generateVisualRectify(payload: {
   sectionTitle?: string;
   nearbyContext?: string;
   imageUrl?: string;
+  imageUrls?: string[];
+  attachmentsMeta?: Array<{ id: string; alt?: string }>;
   mode?: 'highlight' | 'math_rectify' | 'diagram' | 'compare';
 }): Promise<VisualRectifyResult> {
   return postGemini<VisualRectifyResult>('visual-rectify', payload);
@@ -482,4 +486,33 @@ export async function extractLearningMemories(payload: {
   return postGemini('memory-extract', payload);
 }
 
+export interface WrittenEvaluationRequestItem {
+  questionIndex: number;
+  kind: 'vsa' | 'sa' | 'la';
+  question: string;
+  modelAnswer: string;
+  explanation?: string;
+  userAnswer: string;
+  maxMarks: number;
+}
 
+export interface WrittenEvaluationResponseItem {
+  questionIndex: number;
+  awardedMarks: number;
+  maxMarks: number;
+  feedback: string;
+  missingKeyPoints: string[];
+  suggestedImprovement: string;
+}
+
+export interface WrittenEvaluationResponse {
+  evaluations: WrittenEvaluationResponseItem[];
+}
+
+export async function evaluateWrittenAnswers(payload: {
+  items: WrittenEvaluationRequestItem[];
+  examTitle?: string;
+  sourceContext?: string;
+}): Promise<WrittenEvaluationResponse> {
+  return postGemini<WrittenEvaluationResponse>('evaluate-written', payload);
+}

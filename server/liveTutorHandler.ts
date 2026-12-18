@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import {
@@ -12,6 +13,7 @@ import {
   generateVisualRectify,
   getLiveAI,
   getLiveModelName,
+  parseDataUrl,
   validateBase64ImageData,
 } from "./gemini.ts";
 import { PRO_GLOBAL_INSTRUCTION, PROMPT_INJECTION_DEFENSE_NOTE } from "./ai/systemInstruction.ts";
@@ -22,15 +24,21 @@ export const LIVE_TUTOR_WS_PATH = "/api/live-tutor";
 export const MAX_WS_MESSAGE_BYTES = 512 * 1024; // 512 KB per WS frame
 export const HOBBY_PLAN_MAX_DURATION_SECONDS = 300;
 export const DEFAULT_VERCEL_MAX_DURATION_SECONDS = 300;
+export const MAX_LIVE_ATTACHMENTS = 5;
+export const MAX_LIVE_ATTACHMENTS_TOTAL_CHARS = 1_800_000;
 const MAX_AUDIO_BASE64_LEN = 128 * 1024;
 const MAX_VIDEO_BASE64_LEN = 420 * 1024;
 const MAX_QUICK_DOUBT_IMAGE_URL_LEN = 360 * 1024;
 const MAX_TEXT_LEN = 4_000;
 const MIN_VIDEO_INTERVAL_MS = 900;
+const MIN_ATTACHMENT_PUSH_INTERVAL_MS = 250;
 const VISUAL_TOOL_DEDUPE_MS = 6_000;
+const MAX_VISUAL_TOOL_CACHE_ENTRIES = 64;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
 
-import { parseDataUrl } from "./gemini.ts";
+export function computeImageDigest(mimeType: string, base64Data: string): string {
+  return createHash("sha256").update(`${mimeType}\0`).update(base64Data).digest("hex");
+}
 
 const ALLOWED_VOICES = new Set(["Zephyr", "Kore", "Puck", "Charon", "Fenrir"]);
 const attachedHttpServers = new WeakMap<HttpServer, WebSocketServer>();
@@ -64,6 +72,11 @@ export interface LiveMemoryContextInput {
   fact?: string;
 }
 
+export interface LiveAttachmentMetaPayload {
+  id: string;
+  alt?: string;
+}
+
 export interface LiveQuickDoubtPayload {
   selectedText?: string;
   pageTitle?: string;
@@ -72,6 +85,7 @@ export interface LiveQuickDoubtPayload {
   nearbyContext?: string;
   relatedImageDataUrl?: string;
   relatedImageAlt?: string;
+  attachmentsMeta?: LiveAttachmentMetaPayload[];
   subjectHint?: string;
 }
 
@@ -90,8 +104,8 @@ export type LiveClientInboundMessage =
       resumptionHandle?: string;
       screenAwarenessEnabled?: boolean;
       visualExplanationsEnabled?: boolean;
-      quickDoubt?: LiveQuickDoubtPayload;
-      screenMeta?: LiveScreenMetaPayload;
+      quickDoubt?: LiveQuickDoubtPayload | null;
+      screenMeta?: LiveScreenMetaPayload | null;
       memories?: LiveMemoryContextInput[];
     }
   | {
@@ -108,6 +122,20 @@ export type LiveClientInboundMessage =
       screenMeta?: LiveScreenMetaPayload;
     }
   | {
+      type: "attachment_upsert";
+      id: string;
+      alt?: string;
+      dataUrl: string;
+      replaceAll?: boolean;
+    }
+  | {
+      type: "attachment_remove";
+      id: string;
+    }
+  | {
+      type: "attachment_clear";
+    }
+  | {
       type: "text";
       text: string;
     }
@@ -115,8 +143,8 @@ export type LiveClientInboundMessage =
       type: "context_update";
       screenAwarenessEnabled?: boolean;
       visualExplanationsEnabled?: boolean;
-      quickDoubt?: LiveQuickDoubtPayload;
-      screenMeta?: LiveScreenMetaPayload;
+      quickDoubt?: LiveQuickDoubtPayload | null;
+      screenMeta?: LiveScreenMetaPayload | null;
       memories?: LiveMemoryContextInput[];
     }
   | {
@@ -172,11 +200,28 @@ function sanitizeRelatedImageDataUrl(raw: unknown): {
   }
 }
 
+function sanitizeAttachmentsMeta(raw: unknown): LiveAttachmentMetaPayload[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: LiveAttachmentMetaPayload[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, MAX_LIVE_ATTACHMENTS)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const id = cleanBoundedText(rec.id, 80);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const alt = cleanBoundedText(rec.alt, 220);
+    out.push({ id, ...(alt ? { alt } : {}) });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function sanitizeQuickDoubt(raw: unknown): LiveQuickDoubtPayload | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const rec = raw as Record<string, unknown>;
   const selectedText = cleanBoundedText(rec.selectedText, 1_400);
   const relatedImageAlt = cleanBoundedText(rec.relatedImageAlt, 180);
+  const attachmentsMeta = sanitizeAttachmentsMeta(rec.attachmentsMeta);
   let relatedImageDataUrl: string | undefined;
   if (typeof rec.relatedImageDataUrl === "string" && rec.relatedImageDataUrl.trim()) {
     const validatedImage = sanitizeRelatedImageDataUrl(rec.relatedImageDataUrl);
@@ -186,7 +231,7 @@ function sanitizeQuickDoubt(raw: unknown): LiveQuickDoubtPayload | undefined {
     relatedImageDataUrl = validatedImage.dataUrl;
   }
 
-  if (!selectedText && !relatedImageDataUrl) return undefined;
+  if (!selectedText && !relatedImageDataUrl && !attachmentsMeta?.length) return undefined;
   return {
     selectedText: selectedText || relatedImageAlt || "Selected diagram / image",
     pageTitle: cleanBoundedText(rec.pageTitle, 120),
@@ -195,6 +240,7 @@ function sanitizeQuickDoubt(raw: unknown): LiveQuickDoubtPayload | undefined {
     nearbyContext: cleanBoundedText(rec.nearbyContext, 1_600),
     ...(relatedImageDataUrl ? { relatedImageDataUrl } : {}),
     ...(relatedImageAlt ? { relatedImageAlt } : {}),
+    ...(attachmentsMeta ? { attachmentsMeta } : {}),
     subjectHint: cleanBoundedText(rec.subjectHint, 80),
   };
 }
@@ -214,9 +260,10 @@ export function buildLiveTutorSystemInstruction(params: {
   language?: string;
   screenAwarenessEnabled?: boolean;
   visualExplanationsEnabled?: boolean;
-  quickDoubt?: LiveQuickDoubtPayload;
-  screenMeta?: LiveScreenMetaPayload;
+  quickDoubt?: LiveQuickDoubtPayload | null;
+  screenMeta?: LiveScreenMetaPayload | null;
   memories?: LiveMemoryContextInput[];
+  attachmentsMeta?: LiveAttachmentMetaPayload[];
 }): string {
   const parts: string[] = [
     PRO_GLOBAL_INSTRUCTION,
@@ -250,17 +297,32 @@ When the student asks for a visual correction, diagram, highlighted formula/part
     );
   }
 
-  if (params.quickDoubt?.selectedText || params.quickDoubt?.relatedImageDataUrl) {
+  const effectiveAttachmentsMeta =
+    params.attachmentsMeta && params.attachmentsMeta.length > 0
+      ? params.attachmentsMeta
+      : params.quickDoubt?.attachmentsMeta && params.quickDoubt.attachmentsMeta.length > 0
+        ? params.quickDoubt.attachmentsMeta
+        : params.quickDoubt?.relatedImageDataUrl
+          ? [{ id: "primary", alt: params.quickDoubt.relatedImageAlt || "student-selected image or diagram" }]
+          : [];
+
+  if (
+    params.quickDoubt?.selectedText ||
+    params.quickDoubt?.relatedImageDataUrl ||
+    effectiveAttachmentsMeta.length > 0
+  ) {
+    const attachmentSummary =
+      effectiveAttachmentsMeta.length > 0
+        ? `\n- Attached / Selected Images (${effectiveAttachmentsMeta.length}, sent visually in order):\n${effectiveAttachmentsMeta
+            .map((a, idx) => `  * Image ${idx + 1} (id: ${a.id})${a.alt ? ` — ${a.alt}` : ""}`)
+            .join("\n")}\n  Reference ALL relevant attached images accurately when explaining or requesting visual rectification.`
+        : "";
     parts.push(
       `ACTIVE QUICK DOUBT SELECTION FROM Pro:
-- Page: ${params.quickDoubt.pageTitle || "Pro Study Workspace"} (${params.quickDoubt.pageRoute || "/"})
-- Section: ${params.quickDoubt.sectionTitle || "Study Content"}
-- Selected Text: "${params.quickDoubt.selectedText || "Attached diagram / image"}"${
-        params.quickDoubt.relatedImageDataUrl
-          ? `\n- Attached / Selected Image: YES (${params.quickDoubt.relatedImageAlt || "student-selected image or diagram"} — sent visually to your input). Use this selected image as the primary source when explaining or requesting visual rectification.`
-          : ""
-      }${
-        params.quickDoubt.nearbyContext
+- Page: ${params.quickDoubt?.pageTitle || "Pro Study Workspace"} (${params.quickDoubt?.pageRoute || "/"})
+- Section: ${params.quickDoubt?.sectionTitle || "Study Content"}
+- Selected Text: "${params.quickDoubt?.selectedText || "Attached diagram / image"}"${attachmentSummary}${
+        params.quickDoubt?.nearbyContext
           ? `\n- Nearby Context: ${params.quickDoubt.nearbyContext}`
           : ""
       }
@@ -375,6 +437,39 @@ export function validateLiveClientMessage(
       }
     }
 
+    case "attachment_upsert": {
+      const id = cleanBoundedText(obj.id, 80);
+      if (!id) {
+        return { ok: false, error: "Attachment id is required." };
+      }
+      const alt = cleanBoundedText(obj.alt, 220) || undefined;
+      const validatedImage = sanitizeRelatedImageDataUrl(obj.dataUrl);
+      if (!validatedImage) {
+        return { ok: false, error: "Invalid or oversized attachment image payload." };
+      }
+      return {
+        ok: true,
+        data: {
+          type: "attachment_upsert",
+          id,
+          ...(alt ? { alt } : {}),
+          dataUrl: validatedImage.dataUrl,
+          replaceAll: Boolean(obj.replaceAll),
+        },
+      };
+    }
+
+    case "attachment_remove": {
+      const id = cleanBoundedText(obj.id, 80);
+      if (!id) {
+        return { ok: false, error: "Attachment id is required." };
+      }
+      return { ok: true, data: { type: "attachment_remove", id } };
+    }
+
+    case "attachment_clear":
+      return { ok: true, data: { type: "attachment_clear" } };
+
     case "text": {
       const text = cleanBoundedText(obj.text, MAX_TEXT_LEN);
       if (!text) {
@@ -384,15 +479,30 @@ export function validateLiveClientMessage(
     }
 
     case "context_update": {
-      let quickDoubt: LiveQuickDoubtPayload | undefined;
-      try {
-        quickDoubt = sanitizeQuickDoubt(obj.quickDoubt);
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : "Invalid selected image context.",
-        };
+      const hasQuickDoubtKey = Object.prototype.hasOwnProperty.call(obj, "quickDoubt");
+      const hasScreenMetaKey = Object.prototype.hasOwnProperty.call(obj, "screenMeta");
+
+      let quickDoubt: LiveQuickDoubtPayload | null | undefined;
+      if (hasQuickDoubtKey && obj.quickDoubt === null) {
+        quickDoubt = null;
+      } else if (hasQuickDoubtKey && obj.quickDoubt !== undefined) {
+        try {
+          quickDoubt = sanitizeQuickDoubt(obj.quickDoubt);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : "Invalid selected image context.",
+          };
+        }
       }
+
+      const screenMeta: LiveScreenMetaPayload | null | undefined =
+        hasScreenMetaKey && obj.screenMeta === null
+          ? null
+          : hasScreenMetaKey && obj.screenMeta !== undefined
+            ? sanitizeScreenMeta(obj.screenMeta)
+            : undefined;
+
       return {
         ok: true,
         data: {
@@ -405,8 +515,8 @@ export function validateLiveClientMessage(
             typeof obj.visualExplanationsEnabled === "boolean"
               ? obj.visualExplanationsEnabled
               : undefined,
-          quickDoubt,
-          screenMeta: sanitizeScreenMeta(obj.screenMeta),
+          ...(hasQuickDoubtKey ? { quickDoubt } : {}),
+          ...(hasScreenMetaKey ? { screenMeta } : {}),
           memories: obj.memories !== undefined ? sanitizeMemoriesInput(obj.memories) : undefined,
         },
       };
@@ -483,9 +593,10 @@ export function buildLiveConnectConfig(params: {
   sessionResumptionHandle?: string;
   screenAwarenessEnabled?: boolean;
   visualExplanationsEnabled?: boolean;
-  quickDoubt?: LiveQuickDoubtPayload;
-  screenMeta?: LiveScreenMetaPayload;
+  quickDoubt?: LiveQuickDoubtPayload | null;
+  screenMeta?: LiveScreenMetaPayload | null;
   memories?: LiveMemoryContextInput[];
+  attachmentsMeta?: LiveAttachmentMetaPayload[];
 }): LiveConnectConfig {
   const systemInstruction = buildLiveTutorSystemInstruction({
     language: params.language,
@@ -494,6 +605,7 @@ export function buildLiveConnectConfig(params: {
     quickDoubt: params.quickDoubt,
     screenMeta: params.screenMeta,
     memories: params.memories,
+    attachmentsMeta: params.attachmentsMeta,
   });
 
   const tools = params.visualExplanationsEnabled
@@ -547,12 +659,19 @@ export interface LiveSessionDebugSnapshot {
   hasLiveSession: boolean;
   hasEphemeralSnapshot: boolean;
   hasSelectedImage: boolean;
+  attachmentCount: number;
+  attachmentIds: string[];
+  hasQuickDoubt: boolean;
+  hasScreenMeta: boolean;
   screenAwarenessEnabled: boolean;
+  visualExplanationsEnabled: boolean;
+  declaredVisualToolEnabled: boolean;
   isClosing: boolean;
 }
 
 export interface AttachLiveTutorWebSocketInternalOptions extends AttachLiveTutorWebSocketOptions {
   liveAiFactory?: () => { live: ReturnType<typeof getLiveAI>["live"] };
+  visualRectifyGenerator?: typeof generateVisualRectify;
   onSessionStateChange?: (snapshot: LiveSessionDebugSnapshot) => void;
 }
 
@@ -640,57 +759,251 @@ export function attachLiveTutorWebSocket(
     let responseEpoch = 0;
     let screenAwarenessEnabled = false;
     let visualExplanationsEnabled = true;
+    let declaredVisualToolEnabled = true;
     let lastVideoAt = 0;
     let latestEphemeralSnapshot: string | undefined;
-    let activeSelectedImage:
-      | { dataUrl: string; data: string; mimeType: string; sentDigest: string }
-      | undefined;
+    interface StoredLiveAttachment {
+      id: string;
+      alt?: string;
+      dataUrl: string;
+      data: string;
+      mimeType: string;
+      digest: string;
+      sentDigest: string;
+    }
+    let activeAttachments: StoredLiveAttachment[] = [];
+    let attachmentPushTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastAttachmentPushAt = 0;
     let latestQuickDoubt: LiveQuickDoubtPayload | undefined;
     let latestScreenMeta: LiveScreenMetaPayload | undefined;
     let latestMemories: LiveMemoryContextInput[] = [];
     let latestLanguage: string | undefined;
+
+    type VisualRectifySuccessOutcome = {
+      ok: true;
+      result: Awaited<ReturnType<typeof generateVisualRectify>>;
+      snapshotPreviewUrl?: string;
+      attachmentIds: string[];
+      attachmentsMeta: LiveAttachmentMetaPayload[];
+      usedScreenSnapshot: boolean;
+    };
+    type VisualRectifyErrorOutcome = {
+      ok: false;
+      errorMessage: string;
+      attachmentIds: string[];
+      attachmentsMeta: LiveAttachmentMetaPayload[];
+      usedScreenSnapshot: boolean;
+    };
+    type VisualToolOutcome = VisualRectifySuccessOutcome | VisualRectifyErrorOutcome;
+
     const recentVisualToolResults = new Map<
       string,
-      { at: number; result: Awaited<ReturnType<typeof generateVisualRectify>>; previewUrl?: string }
+      { at: number; outcome: VisualRectifySuccessOutcome }
     >();
-    const inFlightVisualToolCalls = new Set<string>();
+    const inFlightVisualToolCalls = new Map<string, Promise<VisualToolOutcome>>();
+    const runVisualRectify = options.visualRectifyGenerator ?? generateVisualRectify;
 
-    function syncSelectedImageFromQuickDoubt(quickDoubt?: LiveQuickDoubtPayload): void {
-      if (!quickDoubt?.relatedImageDataUrl) {
-        activeSelectedImage = undefined;
-        return;
+    function getAttachmentsMeta(): LiveAttachmentMetaPayload[] {
+      return activeAttachments.map((att) => ({
+        id: att.id,
+        ...(att.alt ? { alt: att.alt } : {}),
+      }));
+    }
+
+    function sendAttachmentsSynced(): void {
+      safeSendWs(ws, {
+        type: "attachments_synced",
+        ids: activeAttachments.map((a) => a.id),
+        count: activeAttachments.length,
+      });
+    }
+
+    function clearAttachmentPushTimer(): void {
+      if (attachmentPushTimer) {
+        clearTimeout(attachmentPushTimer);
+        attachmentPushTimer = null;
       }
-      const parsed = sanitizeRelatedImageDataUrl(quickDoubt.relatedImageDataUrl);
+    }
+
+    function sendContextInstructionUpdate(): void {
+      if (!liveSession || !isGeminiReady || isClosing) return;
+      try {
+        liveSession.sendContextUpdate({
+          systemInstruction: buildLiveTutorSystemInstruction({
+            language: latestLanguage,
+            screenAwarenessEnabled,
+            visualExplanationsEnabled,
+            quickDoubt: latestQuickDoubt,
+            screenMeta: latestScreenMeta,
+            memories: latestMemories,
+            attachmentsMeta: getAttachmentsMeta(),
+          }),
+        });
+      } catch {
+        // ignore transient context update failure
+      }
+    }
+
+    function upsertActiveAttachment(input: {
+      id: string;
+      alt?: string;
+      dataUrl: string;
+      replaceAll?: boolean;
+    }): { ok: true } | { ok: false; error: string } {
+      const parsed = sanitizeRelatedImageDataUrl(input.dataUrl);
       if (!parsed) {
-        activeSelectedImage = undefined;
-        return;
+        return { ok: false, error: "Invalid or oversized attachment image payload." };
       }
-      const digest = `${parsed.mimeType}:${parsed.data.length}:${parsed.data.slice(0, 64)}`;
-      if (activeSelectedImage?.sentDigest === digest) {
-        return;
+      const digest = computeImageDigest(parsed.mimeType, parsed.data);
+      const nextList = input.replaceAll ? [] : [...activeAttachments];
+      const existingIdx = nextList.findIndex((a) => a.id === input.id);
+      const totalCharsWithoutExisting = nextList.reduce(
+        (sum, a, idx) => (idx === existingIdx ? sum : sum + a.dataUrl.length),
+        0
+      );
+
+      if (existingIdx === -1 && nextList.length >= MAX_LIVE_ATTACHMENTS) {
+        return {
+          ok: false,
+          error: `A maximum of ${MAX_LIVE_ATTACHMENTS} attached images is allowed.`,
+        };
       }
-      activeSelectedImage = {
+      if (totalCharsWithoutExisting + parsed.dataUrl.length > MAX_LIVE_ATTACHMENTS_TOTAL_CHARS) {
+        return {
+          ok: false,
+          error: "Combined attached images exceed the live session budget. Remove an image first.",
+        };
+      }
+
+      const prevSentDigest =
+        existingIdx !== -1 && nextList[existingIdx].digest === digest
+          ? nextList[existingIdx].sentDigest
+          : "";
+      const record: StoredLiveAttachment = {
+        id: input.id,
+        ...(input.alt ? { alt: input.alt } : {}),
         dataUrl: parsed.dataUrl,
         data: parsed.data,
         mimeType: parsed.mimeType,
-        sentDigest: "",
+        digest,
+        sentDigest: prevSentDigest,
       };
+      if (existingIdx !== -1) {
+        nextList[existingIdx] = record;
+      } else {
+        nextList.push(record);
+      }
+      activeAttachments = nextList;
+      return { ok: true };
     }
 
-    function pushSelectedImageIfReady(session: Session | null): void {
-      if (!session || !isGeminiReady || isClosing || !activeSelectedImage) return;
-      const digest = `${activeSelectedImage.mimeType}:${activeSelectedImage.data.length}:${activeSelectedImage.data.slice(0, 64)}`;
-      if (activeSelectedImage.sentDigest === digest) return;
+    function syncSelectedImageFromQuickDoubt(quickDoubt?: LiveQuickDoubtPayload | null): void {
+      if (!quickDoubt) {
+        activeAttachments = [];
+        clearAttachmentPushTimer();
+        return;
+      }
+      if (quickDoubt.relatedImageDataUrl) {
+        const metaFirst = quickDoubt.attachmentsMeta?.[0];
+        const primaryId = metaFirst?.id || "primary";
+        const primaryAlt = metaFirst?.alt || quickDoubt.relatedImageAlt;
+        // Upsert primary without wiping any secondary attachments already transferred.
+        const parsed = sanitizeRelatedImageDataUrl(quickDoubt.relatedImageDataUrl);
+        if (!parsed) return;
+        const digest = computeImageDigest(parsed.mimeType, parsed.data);
+        const existingIdx = activeAttachments.findIndex(
+          (a) => a.id === primaryId || a.digest === digest
+        );
+        if (existingIdx === -1) {
+          upsertActiveAttachment({
+            id: primaryId,
+            alt: primaryAlt,
+            dataUrl: parsed.dataUrl,
+            replaceAll: activeAttachments.length === 0,
+          });
+        } else if (primaryAlt && !activeAttachments[existingIdx].alt) {
+          activeAttachments[existingIdx] = {
+            ...activeAttachments[existingIdx],
+            alt: primaryAlt,
+          };
+        }
+      } else if (!quickDoubt.attachmentsMeta?.length) {
+        // Quick doubt explicitly has no images.
+        activeAttachments = [];
+        clearAttachmentPushTimer();
+      } else {
+        // Keep only attachments still referenced by attachmentsMeta when metadata list is provided.
+        const allowedIds = new Set(quickDoubt.attachmentsMeta.map((a) => a.id));
+        activeAttachments = activeAttachments.filter((a) => allowedIds.has(a.id));
+      }
+    }
+
+    function pushNextPendingAttachment(): void {
+      clearAttachmentPushTimer();
+      if (!liveSession || !isGeminiReady || isClosing) return;
+      const nextUnsent = activeAttachments.find((att) => att.sentDigest !== att.digest);
+      if (!nextUnsent) return;
+
+      const elapsed = Date.now() - lastAttachmentPushAt;
+      if (lastAttachmentPushAt > 0 && elapsed < MIN_ATTACHMENT_PUSH_INTERVAL_MS) {
+        attachmentPushTimer = setTimeout(() => {
+          pushNextPendingAttachment();
+        }, MIN_ATTACHMENT_PUSH_INTERVAL_MS - elapsed);
+        return;
+      }
+
       try {
-        session.sendRealtimeInput({
+        liveSession.sendRealtimeInput({
           video: {
-            data: activeSelectedImage.data,
-            mimeType: activeSelectedImage.mimeType,
+            data: nextUnsent.data,
+            mimeType: nextUnsent.mimeType,
           },
         });
-        activeSelectedImage.sentDigest = digest;
+        nextUnsent.sentDigest = nextUnsent.digest;
+        lastAttachmentPushAt = Date.now();
       } catch {
         // ignore transient send failure
+        return;
+      }
+
+      if (activeAttachments.some((att) => att.sentDigest !== att.digest)) {
+        attachmentPushTimer = setTimeout(() => {
+          pushNextPendingAttachment();
+        }, MIN_ATTACHMENT_PUSH_INTERVAL_MS);
+      }
+    }
+
+    function pruneVisualToolCache(now: number): void {
+      for (const [key, entry] of recentVisualToolResults.entries()) {
+        if (now - entry.at >= VISUAL_TOOL_DEDUPE_MS) {
+          recentVisualToolResults.delete(key);
+        }
+      }
+      while (recentVisualToolResults.size > MAX_VISUAL_TOOL_CACHE_ENTRIES) {
+        const oldestKey = recentVisualToolResults.keys().next().value;
+        if (!oldestKey) break;
+        recentVisualToolResults.delete(oldestKey);
+      }
+    }
+
+    function sendToolResponseSafe(
+      callId: string | undefined,
+      callName: string,
+      response: Record<string, unknown>
+    ): void {
+      if (!liveSession || !callId || isClosing) return;
+      try {
+        liveSession.sendToolResponse({
+          functionResponses: [
+            {
+              id: callId,
+              name: callName,
+              response,
+            },
+          ],
+        });
+      } catch {
+        // ignore send errors on closing session
       }
     }
 
@@ -698,8 +1011,14 @@ export function attachLiveTutorWebSocket(
       options.onSessionStateChange?.({
         hasLiveSession: liveSession !== null,
         hasEphemeralSnapshot: latestEphemeralSnapshot !== undefined,
-        hasSelectedImage: activeSelectedImage !== undefined,
+        hasSelectedImage: activeAttachments.length > 0,
+        attachmentCount: activeAttachments.length,
+        attachmentIds: activeAttachments.map((a) => a.id),
+        hasQuickDoubt: latestQuickDoubt !== undefined,
+        hasScreenMeta: latestScreenMeta !== undefined,
         screenAwarenessEnabled,
+        visualExplanationsEnabled,
+        declaredVisualToolEnabled,
         isClosing,
       });
     }
@@ -738,11 +1057,12 @@ export function attachLiveTutorWebSocket(
       connectGeneration += 1;
       clearTimeout(rotationTimer);
       clearInterval(heartbeatTimer);
+      clearAttachmentPushTimer();
       activeCleanups.delete(cleanupSession);
 
-      // Wipe ephemeral screen snapshot, selected image, & context state immediately from memory
+      // Wipe ephemeral screen snapshot, attached images, & context state immediately from memory
       latestEphemeralSnapshot = undefined;
-      activeSelectedImage = undefined;
+      activeAttachments = [];
       latestQuickDoubt = undefined;
       latestScreenMeta = undefined;
       latestMemories = [];
@@ -767,8 +1087,8 @@ export function attachLiveTutorWebSocket(
     async function handleToolCalls(
       calls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>
     ): Promise<void> {
-      for (const call of calls) {
-        if (!call.name || call.name !== "request_visual_rectify") continue;
+      const tasks = calls.map(async (call) => {
+        if (!call.name || call.name !== "request_visual_rectify") return;
         const promptArg = cleanBoundedText(call.args?.prompt, 600) || "Visual explanation";
         const modeRaw = cleanBoundedText(call.args?.mode, 32);
         const mode =
@@ -779,43 +1099,94 @@ export function attachLiveTutorWebSocket(
             ? modeRaw
             : undefined;
 
-        const effectiveImageUrl =
-          activeSelectedImage?.dataUrl ||
-          (screenAwarenessEnabled ? latestEphemeralSnapshot : undefined);
-        const dedupeKey = `${mode || "auto"}:${promptArg.toLowerCase()}:${effectiveImageUrl ? effectiveImageUrl.length : 0}`;
+        // Hard server-side enforcement: never execute visual generation when disabled mid-session.
+        if (!visualExplanationsEnabled) {
+          sendToolResponseSafe(call.id, call.name, {
+            output: {
+              shownOnScreen: false,
+              disabled: true,
+              message:
+                "Visual explanations are currently disabled by the student. Continue explaining verbally without generating a visual card.",
+            },
+          });
+          return;
+        }
+
+        const hasAttachments = activeAttachments.length > 0;
+        const usedScreenSnapshot = !hasAttachments && Boolean(screenAwarenessEnabled && latestEphemeralSnapshot);
+        const effectiveImageUrls = hasAttachments
+          ? activeAttachments.map((a) => a.dataUrl)
+          : usedScreenSnapshot && latestEphemeralSnapshot
+            ? [latestEphemeralSnapshot]
+            : [];
+        const effectiveAttachmentsMeta = hasAttachments ? getAttachmentsMeta() : [];
+        const effectiveAttachmentIds = hasAttachments ? activeAttachments.map((a) => a.id) : [];
+        const imageDigests = hasAttachments
+          ? activeAttachments.map((a) => a.digest)
+          : usedScreenSnapshot && latestEphemeralSnapshot
+            ? [computeImageDigest("image/jpeg", latestEphemeralSnapshot.split(",")[1] || "")]
+            : [];
+
+        const selectedText = latestQuickDoubt?.selectedText;
+        const pageTitle = latestQuickDoubt?.pageTitle || latestScreenMeta?.pageTitle;
+        const sectionTitle = latestQuickDoubt?.sectionTitle || latestScreenMeta?.visibleHeading;
+        const nearbyContext =
+          latestQuickDoubt?.nearbyContext || latestScreenMeta?.visibleTextSummary;
+
+        const dedupeKey = createHash("sha256")
+          .update(
+            JSON.stringify({
+              mode: mode || "auto",
+              prompt: promptArg.toLowerCase(),
+              selectedText: selectedText || "",
+              pageTitle: pageTitle || "",
+              sectionTitle: sectionTitle || "",
+              nearbyContext: nearbyContext || "",
+              language: latestLanguage || "",
+              usedScreenSnapshot,
+              imageDigests,
+            })
+          )
+          .digest("hex");
+
         const now = Date.now();
+        pruneVisualToolCache(now);
+
         const cachedEntry = recentVisualToolResults.get(dedupeKey);
-
         if (cachedEntry && now - cachedEntry.at < VISUAL_TOOL_DEDUPE_MS) {
-          if (liveSession && call.id && !isClosing) {
-            try {
-              liveSession.sendToolResponse({
-                functionResponses: [
-                  {
-                    id: call.id,
-                    name: call.name,
-                    response: {
-                      output: {
-                        shownOnScreen: true,
-                        deduplicated: true,
-                        title: cachedEntry.result.title,
-                        summary: cachedEntry.result.summary,
-                      },
-                    },
-                  },
-                ],
-              });
-            } catch {
-              // ignore
-            }
-          }
-          continue;
+          recentVisualToolResults.delete(dedupeKey);
+          recentVisualToolResults.set(dedupeKey, cachedEntry);
+          sendToolResponseSafe(call.id, call.name, {
+            output: {
+              shownOnScreen: true,
+              deduplicated: true,
+              title: cachedEntry.outcome.result.title,
+              summary: cachedEntry.outcome.result.summary,
+            },
+          });
+          return;
         }
 
-        if (inFlightVisualToolCalls.has(dedupeKey)) {
-          continue;
+        const existingFlight = inFlightVisualToolCalls.get(dedupeKey);
+        if (existingFlight) {
+          // Await the shared execution and always return a distinct tool response for this call.id.
+          const outcome = await existingFlight;
+          if (outcome.ok) {
+            sendToolResponseSafe(call.id, call.name, {
+              output: {
+                shownOnScreen: true,
+                deduplicated: true,
+                title: outcome.result.title,
+                summary: outcome.result.summary,
+              },
+            });
+          } else {
+            sendToolResponseSafe(call.id, call.name, {
+              error: "Visual card could not be generated right now; continue explaining verbally.",
+            });
+          }
+          return;
         }
-        inFlightVisualToolCalls.add(dedupeKey);
 
         if (!isClosing) {
           safeSendWs(ws, {
@@ -826,99 +1197,113 @@ export function attachLiveTutorWebSocket(
           });
         }
 
-        try {
-          const result = await generateVisualRectify({
-            prompt: promptArg,
-            selectedText: latestQuickDoubt?.selectedText,
-            pageTitle: latestQuickDoubt?.pageTitle || latestScreenMeta?.pageTitle,
-            sectionTitle: latestQuickDoubt?.sectionTitle || latestScreenMeta?.visibleHeading,
-            nearbyContext:
-              latestQuickDoubt?.nearbyContext || latestScreenMeta?.visibleTextSummary,
-            imageUrl: effectiveImageUrl,
-            language: latestLanguage,
-            mode,
-          });
-
-          const snapshotPreviewUrl =
-            effectiveImageUrl && result.highlights.length > 0
-              ? effectiveImageUrl
-              : undefined;
-
-          recentVisualToolResults.set(dedupeKey, {
-            at: Date.now(),
-            result,
-            previewUrl: snapshotPreviewUrl,
-          });
-
-          if (!isClosing) {
-            safeSendWs(ws, {
-              type: "visual_rectify",
-              data: result,
-              snapshotPreviewUrl,
-            });
-          }
-
-          if (liveSession && call.id && !isClosing) {
-            try {
-              liveSession.sendToolResponse({
-                functionResponses: [
-                  {
-                    id: call.id,
-                    name: call.name,
-                    response: {
-                      output: {
-                        shownOnScreen: true,
-                        title: result.title,
-                        summary: result.summary,
-                      },
-                    },
-                  },
-                ],
-              });
-            } catch {
-              // ignore send errors on closing session
-            }
-          }
-        } catch (err) {
-          const errorMessage =
-            err instanceof Error && err.message
-              ? err.message
-              : "Could not prepare the visual explanation right now.";
-          if (!isClosing) {
-            safeSendWs(ws, {
-              type: "visual_rectify_error",
-              message: errorMessage,
+        const workPromise: Promise<VisualToolOutcome> = (async () => {
+          try {
+            const result = await runVisualRectify({
               prompt: promptArg,
+              selectedText,
+              pageTitle,
+              sectionTitle,
+              nearbyContext,
+              imageUrl: effectiveImageUrls[0],
+              imageUrls: effectiveImageUrls.length > 0 ? effectiveImageUrls : undefined,
+              attachmentsMeta:
+                effectiveAttachmentsMeta.length > 0 ? effectiveAttachmentsMeta : undefined,
+              language: latestLanguage,
               mode,
             });
-          }
-          if (liveSession && call.id && !isClosing) {
-            try {
-              liveSession.sendToolResponse({
-                functionResponses: [
-                  {
-                    id: call.id,
-                    name: call.name,
-                    response: {
-                      error: "Visual card could not be generated right now; continue explaining verbally.",
-                    },
-                  },
-                ],
+
+            const snapshotPreviewUrl =
+              effectiveImageUrls[0] && result.highlights.length > 0
+                ? effectiveImageUrls[0]
+                : undefined;
+
+            const outcome: VisualRectifySuccessOutcome = {
+              ok: true,
+              result,
+              snapshotPreviewUrl,
+              attachmentIds: effectiveAttachmentIds,
+              attachmentsMeta: effectiveAttachmentsMeta,
+              usedScreenSnapshot,
+            };
+
+            pruneVisualToolCache(Date.now());
+            recentVisualToolResults.set(dedupeKey, {
+              at: Date.now(),
+              outcome,
+            });
+            pruneVisualToolCache(Date.now());
+
+            if (!isClosing) {
+              safeSendWs(ws, {
+                type: "visual_rectify",
+                data: result,
+                snapshotPreviewUrl,
+                attachmentIds: effectiveAttachmentIds,
+                attachmentsMeta: effectiveAttachmentsMeta,
+                usedScreenSnapshot,
               });
-            } catch {
-              // ignore
             }
+            return outcome;
+          } catch (err) {
+            const errorMessage =
+              err instanceof Error && err.message
+                ? err.message
+                : "Could not prepare the visual explanation right now.";
+            const outcome: VisualRectifyErrorOutcome = {
+              ok: false,
+              errorMessage,
+              attachmentIds: effectiveAttachmentIds,
+              attachmentsMeta: effectiveAttachmentsMeta,
+              usedScreenSnapshot,
+            };
+            if (!isClosing) {
+              safeSendWs(ws, {
+                type: "visual_rectify_error",
+                message: errorMessage,
+                prompt: promptArg,
+                mode,
+                attachmentIds: effectiveAttachmentIds,
+                attachmentsMeta: effectiveAttachmentsMeta,
+                selectedText,
+                pageTitle,
+                sectionTitle,
+                nearbyContext,
+                usedScreenSnapshot,
+                stage: "retry_required",
+              });
+            }
+            return outcome;
+          } finally {
+            inFlightVisualToolCalls.delete(dedupeKey);
           }
-        } finally {
-          inFlightVisualToolCalls.delete(dedupeKey);
+        })();
+
+        inFlightVisualToolCalls.set(dedupeKey, workPromise);
+        const outcome = await workPromise;
+        if (outcome.ok) {
+          sendToolResponseSafe(call.id, call.name, {
+            output: {
+              shownOnScreen: true,
+              title: outcome.result.title,
+              summary: outcome.result.summary,
+            },
+          });
+        } else {
+          sendToolResponseSafe(call.id, call.name, {
+            error: "Visual card could not be generated right now; continue explaining verbally.",
+          });
         }
-      }
+      });
+
+      await Promise.all(tasks);
     }
 
     async function connectGeminiLive(startMsg: Extract<LiveClientInboundMessage, { type: "start" }>) {
       const myGeneration = ++connectGeneration;
       isGeminiReady = false;
       responseEpoch += 1;
+      clearAttachmentPushTimer();
       let upstreamErrorClassification: { message: string; nonRetryable: boolean } | null = null;
       if (liveSession) {
         try {
@@ -931,9 +1316,15 @@ export function attachLiveTutorWebSocket(
 
       screenAwarenessEnabled = Boolean(startMsg.screenAwarenessEnabled);
       visualExplanationsEnabled = startMsg.visualExplanationsEnabled !== false;
-      latestQuickDoubt = startMsg.quickDoubt;
-      syncSelectedImageFromQuickDoubt(latestQuickDoubt);
-      latestScreenMeta = startMsg.screenMeta;
+      declaredVisualToolEnabled = visualExplanationsEnabled;
+      if (startMsg.quickDoubt === null) {
+        latestQuickDoubt = undefined;
+        activeAttachments = [];
+      } else {
+        latestQuickDoubt = startMsg.quickDoubt;
+        syncSelectedImageFromQuickDoubt(latestQuickDoubt);
+      }
+      latestScreenMeta = startMsg.screenMeta === null ? undefined : startMsg.screenMeta;
       latestMemories = startMsg.memories ?? [];
       latestLanguage = startMsg.language;
       activeResumptionHandle = startMsg.resumptionHandle;
@@ -949,6 +1340,7 @@ export function attachLiveTutorWebSocket(
         quickDoubt: latestQuickDoubt,
         screenMeta: latestScreenMeta,
         memories: latestMemories,
+        attachmentsMeta: getAttachmentsMeta(),
       });
 
       const session = await ai.live.connect({
@@ -965,11 +1357,14 @@ export function attachLiveTutorWebSocket(
 
             if (message.setupComplete) {
               isGeminiReady = true;
-              pushSelectedImageIfReady(liveSession);
+              pushNextPendingAttachment();
               safeSendWs(ws, {
                 type: "ready",
                 resumed: Boolean(activeResumptionHandle),
                 epoch: responseEpoch,
+                visualExplanationsEnabled,
+                declaredVisualToolEnabled,
+                attachmentIds: activeAttachments.map((a) => a.id),
               });
             }
 
@@ -1186,6 +1581,46 @@ export function attachLiveTutorWebSocket(
           break;
         }
 
+        case "attachment_upsert": {
+          const result = upsertActiveAttachment({
+            id: msg.id,
+            alt: msg.alt,
+            dataUrl: msg.dataUrl,
+            replaceAll: msg.replaceAll,
+          });
+          if (result.ok === false) {
+            safeSendWs(ws, { type: "error", message: result.error, recoverable: true });
+            return;
+          }
+          notifyState();
+          sendAttachmentsSynced();
+          pushNextPendingAttachment();
+          sendContextInstructionUpdate();
+          break;
+        }
+
+        case "attachment_remove": {
+          const before = activeAttachments.length;
+          activeAttachments = activeAttachments.filter((a) => a.id !== msg.id);
+          if (activeAttachments.length !== before) {
+            notifyState();
+            sendAttachmentsSynced();
+            sendContextInstructionUpdate();
+          }
+          break;
+        }
+
+        case "attachment_clear": {
+          clearAttachmentPushTimer();
+          if (activeAttachments.length > 0) {
+            activeAttachments = [];
+            notifyState();
+            sendAttachmentsSynced();
+            sendContextInstructionUpdate();
+          }
+          break;
+        }
+
         case "text": {
           if (liveSession && isGeminiReady) {
             try {
@@ -1198,6 +1633,7 @@ export function attachLiveTutorWebSocket(
         }
 
         case "context_update": {
+          let visualToggleChanged = false;
           if (typeof msg.screenAwarenessEnabled === "boolean") {
             screenAwarenessEnabled = msg.screenAwarenessEnabled;
             if (!screenAwarenessEnabled) {
@@ -1205,35 +1641,43 @@ export function attachLiveTutorWebSocket(
             }
           }
           if (typeof msg.visualExplanationsEnabled === "boolean") {
+            visualToggleChanged = visualExplanationsEnabled !== msg.visualExplanationsEnabled;
             visualExplanationsEnabled = msg.visualExplanationsEnabled;
           }
-          if (msg.quickDoubt) {
-            latestQuickDoubt = msg.quickDoubt;
-            syncSelectedImageFromQuickDoubt(latestQuickDoubt);
+          if (Object.prototype.hasOwnProperty.call(msg, "quickDoubt")) {
+            if (msg.quickDoubt === null) {
+              latestQuickDoubt = undefined;
+              activeAttachments = [];
+              clearAttachmentPushTimer();
+              sendAttachmentsSynced();
+            } else if (msg.quickDoubt) {
+              latestQuickDoubt = msg.quickDoubt;
+              syncSelectedImageFromQuickDoubt(latestQuickDoubt);
+              sendAttachmentsSynced();
+            }
           }
-          if (msg.screenMeta) {
-            latestScreenMeta = msg.screenMeta;
+          if (Object.prototype.hasOwnProperty.call(msg, "screenMeta")) {
+            if (msg.screenMeta === null) {
+              latestScreenMeta = undefined;
+            } else if (msg.screenMeta) {
+              latestScreenMeta = msg.screenMeta;
+            }
           }
           if (msg.memories !== undefined) {
             latestMemories = msg.memories;
           }
           notifyState();
+          if (visualToggleChanged) {
+            safeSendWs(ws, {
+              type: "visual_settings_synced",
+              visualExplanationsEnabled,
+              toolsDeclared: declaredVisualToolEnabled,
+              reconnectRecommended: declaredVisualToolEnabled !== visualExplanationsEnabled,
+            });
+          }
           if (liveSession && isGeminiReady) {
-            pushSelectedImageIfReady(liveSession);
-            try {
-              liveSession.sendContextUpdate({
-                systemInstruction: buildLiveTutorSystemInstruction({
-                  language: latestLanguage,
-                  screenAwarenessEnabled,
-                  visualExplanationsEnabled,
-                  quickDoubt: latestQuickDoubt,
-                  screenMeta: latestScreenMeta,
-                  memories: latestMemories,
-                }),
-              });
-            } catch {
-              // ignore
-            }
+            pushNextPendingAttachment();
+            sendContextInstructionUpdate();
           }
           break;
         }

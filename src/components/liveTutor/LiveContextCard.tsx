@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { QuickDoubtActionKind, QuickDoubtContext } from '../../types/liveTutor';
+import { normalizeQuickDoubtAttachments } from '../../lib/liveTutorHelpers';
 
 interface LiveContextCardProps {
   context: QuickDoubtContext;
@@ -85,18 +86,37 @@ export function LiveContextCard({
         &ldquo;{context.selectedText}&rdquo;
       </blockquote>
 
-      {context.relatedImageDataUrl && (
-        <div className="flex items-center gap-2.5">
-          <img
-            src={context.relatedImageDataUrl}
-            alt={context.relatedImageAlt || 'Related visual'}
-            className="h-12 w-16 rounded-lg object-cover border border-[#DCE3F0] dark:border-[#24324D]"
-          />
-          <span className="text-[11px] text-[#64748B] dark:text-slate-400">
-            Related visible image attached to context
-          </span>
-        </div>
-      )}
+      {(() => {
+        const attachments = normalizeQuickDoubtAttachments(context);
+        if (attachments.length === 0) return null;
+        return (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+              {attachments.map((att, idx) => (
+                <div
+                  key={att.id}
+                  className="relative shrink-0 h-12 w-16 rounded-lg overflow-hidden border border-[#DCE3F0] dark:border-[#24324D]"
+                  title={att.alt || `Image ${idx + 1}`}
+                >
+                  <img
+                    src={att.dataUrl}
+                    alt={att.alt || `Related visual ${idx + 1}`}
+                    className="h-full w-full object-cover"
+                  />
+                  <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-slate-900/75 text-[9px] font-bold text-white leading-tight">
+                    {idx + 1}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <span className="block text-[11px] text-[#64748B] dark:text-slate-400">
+              {attachments.length === 1
+                ? '1 image attached to tutor context'
+                : `${attachments.length} images attached to tutor context`}
+            </span>
+          </div>
+        );
+      })()}
 
       <div className="flex flex-wrap gap-1.5">
         {SUGGESTION_ACTIONS.map((item) => (

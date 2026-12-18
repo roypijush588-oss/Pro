@@ -30,7 +30,12 @@ import {
   transcribeAudio,
 } from '../../lib/gemini';
 import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../../lib/imageUtils';
-import { buildUnifiedAskProTimeline } from '../../lib/liveTutorHelpers';
+import {
+  buildUnifiedAskProTimeline,
+  extractAttachmentMeta,
+  formatVisualProgressLabel,
+  normalizeQuickDoubtAttachments,
+} from '../../lib/liveTutorHelpers';
 import {
   base64WavToObjectUrl,
   prepareTextForSpeech,
@@ -44,7 +49,9 @@ import { useStore } from '../../store/useStore';
 import type {
   LiveTranscriptMessage,
   QuickDoubtActionKind,
+  QuickDoubtAttachment,
   QuickDoubtContext,
+  VisualRectifyMode,
 } from '../../types/liveTutor';
 import { MathContent } from '../MathContent';
 import { GeminiOrb, type GeminiOrbVisualState } from './GeminiOrb';
@@ -198,12 +205,13 @@ export function AskProMiniChat({
     isMicMuted,
     isSpeakerMuted,
     visualProgressStage,
+    visualStatusLabel,
+    syncedTutorAttachmentIds,
     clearVisualError,
     micLevel,
     outputLevel,
     micPermissionDenied,
     errorMessage: liveErrorMessage,
-    screenAwareness,
     startLive,
     endLive,
     toggleMicMute,
@@ -312,26 +320,11 @@ export function AskProMiniChat({
     [activeQuickDoubt?.id, liveTranscript, miniChatMessages]
   );
 
-  // Derive attached image list from QuickDoubt context
-  const attachedImages = useMemo(() => {
-    if (activeQuickDoubt?.attachments && activeQuickDoubt.attachments.length > 0) {
-      return activeQuickDoubt.attachments;
-    }
-    if (activeQuickDoubt?.relatedImageDataUrl) {
-      return [
-        {
-          id: 'primary',
-          dataUrl: activeQuickDoubt.relatedImageDataUrl,
-          alt: activeQuickDoubt.relatedImageAlt || 'Selected visual',
-        },
-      ];
-    }
-    return [];
-  }, [
-    activeQuickDoubt?.attachments,
-    activeQuickDoubt?.relatedImageAlt,
-    activeQuickDoubt?.relatedImageDataUrl,
-  ]);
+  // Derive normalized attached image list from QuickDoubt context (preserving IDs and descriptions)
+  const attachedImages = useMemo(
+    () => normalizeQuickDoubtAttachments(activeQuickDoubt, MAX_UPLOAD_IMAGES),
+    [activeQuickDoubt]
+  );
 
   // Reset error & adjust scroll when opening mini-chat
   useEffect(() => {
@@ -481,6 +474,7 @@ export function AskProMiniChat({
           text: trimmed,
           timestamp: Date.now(),
           source: params.action ? 'quick_doubt' : 'text',
+          ...(targetContextId ? { miniChatSessionId: targetContextId } : {}),
         };
         addMiniChatMessage(userMsg);
       }
@@ -499,10 +493,11 @@ export function AskProMiniChat({
           touchMemoriesUsed(relevant.map((m) => m.id));
         }
 
-        const userAttachmentUrl = activeQuickDoubt?.relatedImageDataUrl;
-        let contextImageUrl = userAttachmentUrl;
+        const userAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt, MAX_UPLOAD_IMAGES);
+        let contextImageUrls = userAttachments.map((a) => a.dataUrl);
+        let contextAttachmentsMeta = extractAttachmentMeta(userAttachments);
         if (
-          !contextImageUrl &&
+          contextImageUrls.length === 0 &&
           liveTutorSettings.screenAwareness &&
           liveTutorSettings.screenConsentGranted
         ) {
@@ -511,7 +506,8 @@ export function AskProMiniChat({
             pageTitle: activeQuickDoubt?.pageTitle || currentPageTitle,
           }).catch(() => null);
           if (snap) {
-            contextImageUrl = snap.imageDataUrl;
+            contextImageUrls = [snap.imageDataUrl];
+            contextAttachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
           }
         }
 
@@ -523,7 +519,9 @@ export function AskProMiniChat({
           pageRoute: activeQuickDoubt?.pageRoute || currentRoute,
           sectionTitle: activeQuickDoubt?.sectionTitle,
           nearbyContext: activeQuickDoubt?.nearbyContext,
-          imageUrl: contextImageUrl,
+          imageUrl: contextImageUrls[0],
+          imageUrls: contextImageUrls.length > 0 ? contextImageUrls : undefined,
+          attachmentsMeta: contextAttachmentsMeta.length > 0 ? contextAttachmentsMeta : undefined,
           memoriesText: formatMemoriesForPrompt(relevant) || undefined,
           includeVisual: liveTutorSettings.visualExplanations,
         });
@@ -538,12 +536,20 @@ export function AskProMiniChat({
           text: res.reply,
           timestamp: Date.now(),
           source: params.action ? 'quick_doubt' : 'text',
+          ...(targetContextId ? { miniChatSessionId: targetContextId } : {}),
           ...(res.visualRectify ? { visualRectify: res.visualRectify } : {}),
           ...(Array.isArray(res.followUps) && res.followUps.length > 0
             ? { followUps: res.followUps }
             : {}),
-          ...(userAttachmentUrl && res.visualRectify?.highlights.length
-            ? { snapshotPreviewUrl: userAttachmentUrl }
+          ...(userAttachments.length > 0
+            ? {
+                attachmentIds: userAttachments.map((a) => a.id),
+                attachmentsMeta: extractAttachmentMeta(userAttachments),
+                snapshotPreviewUrls: userAttachments.map((a) => a.dataUrl),
+              }
+            : {}),
+          ...(userAttachments[0]?.dataUrl && res.visualRectify?.highlights.length
+            ? { snapshotPreviewUrl: userAttachments[0].dataUrl }
             : {}),
         });
         recordStudyActivity(1);
@@ -612,17 +618,29 @@ export function AskProMiniChat({
     if (files.length === 0) return;
     setErrorMsg(null);
     try {
+      const existingByUrl = new Map<string, QuickDoubtAttachment>();
+      for (const att of attachedImages) {
+        existingByUrl.set(att.dataUrl, att);
+      }
       const existingUrls = attachedImages.map((a) => a.dataUrl);
       const { urls, addedNames, truncated } = await prepareMultipleImageDataUrls(
         files,
         existingUrls,
         MAX_UPLOAD_IMAGES
       );
-      const nextAttachments = urls.map((dataUrl, idx) => ({
-        id: `att-${Date.now()}-${idx}`,
-        dataUrl,
-        alt: addedNames[idx] || `Attached visual ${idx + 1}`,
-      }));
+      let addedCursor = 0;
+      const nextAttachments: QuickDoubtAttachment[] = urls.map((dataUrl, idx) => {
+        const preserved = existingByUrl.get(dataUrl);
+        if (preserved) {
+          return preserved;
+        }
+        const addedName = addedNames[addedCursor++];
+        return {
+          id: `att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          dataUrl,
+          alt: addedName || `Attached visual ${idx + 1}`,
+        };
+      });
 
       const summary = extractVisibleScreenTextSummary();
       const baseContext: QuickDoubtContext = activeQuickDoubt ?? {
@@ -638,8 +656,8 @@ export function AskProMiniChat({
 
       setActiveQuickDoubt({
         ...baseContext,
-        relatedImageDataUrl: urls[0],
-        relatedImageAlt: addedNames[0] || baseContext.relatedImageAlt || 'Attached diagram',
+        relatedImageDataUrl: nextAttachments[0]?.dataUrl,
+        relatedImageAlt: nextAttachments[0]?.alt || baseContext.relatedImageAlt || 'Attached diagram',
         attachments: nextAttachments,
       });
 
@@ -842,37 +860,85 @@ export function AskProMiniChat({
     clearVisualError();
     setVisualLoadingId(msg.id);
     const isVoiceTurn = liveTranscript.some((m) => m.id === msg.id);
+    const retryPayload = msg.visualError;
+    const rawMode = retryPayload?.mode;
+    const mode: VisualRectifyMode | undefined =
+      rawMode === 'highlight' ||
+      rawMode === 'math_rectify' ||
+      rawMode === 'diagram' ||
+      rawMode === 'compare'
+        ? rawMode
+        : undefined;
+
+    const promptToUse =
+      retryPayload?.prompt ||
+      `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`;
+    const selectedTextToUse = retryPayload?.selectedText ?? activeQuickDoubt?.selectedText;
+    const pageTitleToUse = retryPayload?.pageTitle || activeQuickDoubt?.pageTitle || currentPageTitle;
+    const sectionTitleToUse = retryPayload?.sectionTitle ?? activeQuickDoubt?.sectionTitle;
+    const nearbyContextToUse = retryPayload?.nearbyContext ?? activeQuickDoubt?.nearbyContext;
+
     try {
-      const userAttachmentUrl = activeQuickDoubt?.relatedImageDataUrl;
-      let imageUrl: string | undefined = userAttachmentUrl;
+      // Preserve exact original image context when retrying; otherwise use all currently attached images.
+      let targetImageUrls: string[] = [];
+      let targetAttachmentsMeta = retryPayload?.attachmentsMeta ?? [];
+      let targetAttachmentIds = retryPayload?.attachmentIds ?? [];
+
+      if (retryPayload?.imageUrls && retryPayload.imageUrls.length > 0) {
+        targetImageUrls = retryPayload.imageUrls;
+      } else if (retryPayload?.attachmentIds && retryPayload.attachmentIds.length > 0) {
+        const matched = attachedImages.filter((a) => retryPayload.attachmentIds!.includes(a.id));
+        if (matched.length > 0) {
+          targetImageUrls = matched.map((a) => a.dataUrl);
+          targetAttachmentsMeta = extractAttachmentMeta(matched);
+          targetAttachmentIds = matched.map((a) => a.id);
+        }
+      } else if (msg.snapshotPreviewUrls && msg.snapshotPreviewUrls.length > 0) {
+        targetImageUrls = msg.snapshotPreviewUrls;
+        targetAttachmentsMeta = msg.attachmentsMeta ?? [];
+        targetAttachmentIds = msg.attachmentIds ?? [];
+      } else if (attachedImages.length > 0) {
+        targetImageUrls = attachedImages.map((a) => a.dataUrl);
+        targetAttachmentsMeta = extractAttachmentMeta(attachedImages);
+        targetAttachmentIds = attachedImages.map((a) => a.id);
+      }
+
       if (
-        !imageUrl &&
+        targetImageUrls.length === 0 &&
+        (retryPayload?.usedScreenSnapshot || !retryPayload) &&
         liveTutorSettings.screenAwareness &&
         liveTutorSettings.screenConsentGranted
       ) {
         const snap = await captureProAppViewport({
           pageRoute: activeQuickDoubt?.pageRoute || currentRoute,
-          pageTitle: activeQuickDoubt?.pageTitle || currentPageTitle,
+          pageTitle: pageTitleToUse,
         }).catch(() => null);
-        if (snap) imageUrl = snap.imageDataUrl;
+        if (snap) {
+          targetImageUrls = [snap.imageDataUrl];
+          targetAttachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
+        }
       }
 
       const result = await generateVisualRectifyApi({
-        prompt:
-          msg.visualError?.prompt ||
-          `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
-        selectedText: activeQuickDoubt?.selectedText,
-        pageTitle: activeQuickDoubt?.pageTitle || currentPageTitle,
-        sectionTitle: activeQuickDoubt?.sectionTitle,
-        nearbyContext: activeQuickDoubt?.nearbyContext,
-        imageUrl,
+        prompt: promptToUse,
+        selectedText: selectedTextToUse,
+        pageTitle: pageTitleToUse,
+        sectionTitle: sectionTitleToUse,
+        nearbyContext: nearbyContextToUse,
+        imageUrl: targetImageUrls[0],
+        imageUrls: targetImageUrls.length > 0 ? targetImageUrls : undefined,
+        attachmentsMeta: targetAttachmentsMeta.length > 0 ? targetAttachmentsMeta : undefined,
+        mode,
       });
 
-      const patch = {
+      const patch: Partial<LiveTranscriptMessage> = {
         visualRectify: result,
         visualError: undefined,
-        ...(userAttachmentUrl && result.highlights.length > 0
-          ? { snapshotPreviewUrl: userAttachmentUrl }
+        ...(targetAttachmentIds.length > 0 ? { attachmentIds: targetAttachmentIds } : {}),
+        ...(targetAttachmentsMeta.length > 0 ? { attachmentsMeta: targetAttachmentsMeta } : {}),
+        ...(targetImageUrls.length > 0 ? { snapshotPreviewUrls: targetImageUrls } : {}),
+        ...(targetImageUrls[0] && result.highlights.length > 0
+          ? { snapshotPreviewUrl: targetImageUrls[0] }
           : {}),
       };
       if (isVoiceTurn) {
@@ -881,9 +947,29 @@ export function AskProMiniChat({
         updateMiniChatMessage(msg.id, patch);
       }
     } catch (err) {
+      const message = formatGeminiErrorMessage(err, 'Could not generate visual card right now.');
+      const nextErrPayload = {
+        message,
+        prompt: promptToUse,
+        ...(mode ? { mode } : {}),
+        messageId: msg.id,
+        ...(retryPayload?.attachmentIds ? { attachmentIds: retryPayload.attachmentIds } : attachedImages.length > 0 ? { attachmentIds: attachedImages.map((a) => a.id) } : {}),
+        ...(retryPayload?.attachmentsMeta ? { attachmentsMeta: retryPayload.attachmentsMeta } : attachedImages.length > 0 ? { attachmentsMeta: extractAttachmentMeta(attachedImages) } : {}),
+        ...(retryPayload?.imageUrls ? { imageUrls: retryPayload.imageUrls } : attachedImages.length > 0 ? { imageUrls: attachedImages.map((a) => a.dataUrl) } : {}),
+        ...(selectedTextToUse ? { selectedText: selectedTextToUse } : {}),
+        ...(pageTitleToUse ? { pageTitle: pageTitleToUse } : {}),
+        ...(sectionTitleToUse ? { sectionTitle: sectionTitleToUse } : {}),
+        ...(nearbyContextToUse ? { nearbyContext: nearbyContextToUse } : {}),
+        stage: 'retry_required' as const,
+      };
+      if (isVoiceTurn) {
+        updateLiveTranscriptMessage(msg.id, { visualError: nextErrPayload });
+      } else {
+        updateMiniChatMessage(msg.id, { visualError: nextErrPayload });
+      }
       addToast({
-        title: 'Visual explanation unavailable',
-        description: formatGeminiErrorMessage(err, 'Could not generate visual card right now.'),
+        title: 'Retry required',
+        description: message,
         tone: 'warning',
       });
     } finally {
@@ -1054,22 +1140,22 @@ export function AskProMiniChat({
                     type="button"
                     onClick={() => void toggleScreenAwareness()}
                     aria-label={
-                      screenAwareness
+                      liveTutorSettings.screenAwareness
                         ? 'Screen Awareness is on (Pro viewport only)'
                         : 'Enable Screen Awareness for Voice Pro'
                     }
                     title={
-                      screenAwareness
+                      liveTutorSettings.screenAwareness
                         ? 'Screen Awareness on (Pro tab only)'
                         : 'Screen Awareness off'
                     }
                     className={`min-h-[40px] min-w-[40px] rounded-xl inline-flex items-center justify-center transition-colors ${
-                      screenAwareness
+                      liveTutorSettings.screenAwareness
                         ? 'bg-[#EDF2FF] text-[#315FE8] dark:bg-[#1A2D55] dark:text-[#60A5FA]'
                         : 'text-[#475569] dark:text-slate-300 hover:bg-[#F4F6FB] dark:hover:bg-[#1E2B48]'
                     }`}
                   >
-                    {screenAwareness ? (
+                    {liveTutorSettings.screenAwareness ? (
                       <Eye className="w-4 h-4" />
                     ) : (
                       <EyeOff className="w-4 h-4" />
@@ -1290,7 +1376,12 @@ export function AskProMiniChat({
                         <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30 px-3 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
                           <div className="flex items-center gap-2 min-w-0">
                             <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                            <span className="truncate">{msg.visualError.message}</span>
+                            <span className="truncate">
+                              <strong className="font-semibold mr-1">
+                                {formatVisualProgressLabel('retry_required')}:
+                              </strong>
+                              {msg.visualError.message}
+                            </span>
                           </div>
                           <button
                             type="button"
@@ -1298,7 +1389,7 @@ export function AskProMiniChat({
                             onClick={() => void handleVisualizeMessage(msg)}
                             className="shrink-0 px-2.5 py-1 rounded-lg bg-white dark:bg-[#131C31] border border-amber-300 dark:border-amber-700 font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 disabled:opacity-50"
                           >
-                            Retry
+                            {visualLoadingId === msg.id ? 'Retrying...' : 'Retry'}
                           </button>
                         </div>
                       )}
@@ -1383,10 +1474,14 @@ export function AskProMiniChat({
                   <div className="rounded-2xl border border-[#DCE5FD] dark:border-[#273B66] bg-[#F5F8FF] dark:bg-[#131E38] px-4 py-3 flex items-center gap-3 animate-pro-visual-enter">
                     <Loader2 className="w-4 h-4 animate-spin text-[#315FE8] shrink-0" />
                     <span className="text-xs font-semibold text-[#192D5A] dark:text-blue-200">
-                      {visualProgressStage === 'generating_diagram'
-                        ? 'Generating diagram...'
-                        : 'Preparing your visual explanation...'}
+                      {formatVisualProgressLabel(visualProgressStage)}...
                     </span>
+                  </div>
+                )}
+
+                {!visualProgressStage && visualStatusLabel === 'ready' && (
+                  <div className="px-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    {formatVisualProgressLabel('ready')}
                   </div>
                 )}
 
@@ -1427,27 +1522,42 @@ export function AskProMiniChat({
                 />
 
                 {attachedImages.length > 0 && (
-                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                    {attachedImages.map((att) => (
-                      <div
-                        key={att.id}
-                        className="relative shrink-0 h-14 w-16 rounded-xl overflow-hidden border border-[#DCE3F0] dark:border-[#2C3E66] bg-[#FAFBFD] dark:bg-[#0E1628]"
-                      >
-                        <img
-                          src={att.dataUrl}
-                          alt={att.alt}
-                          className="w-full h-full object-cover"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveAttachment(att.id)}
-                          aria-label={`Remove ${att.alt}`}
-                          className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-slate-900/75 text-white inline-flex items-center justify-center hover:bg-rose-600 transition-colors"
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#64748B] dark:text-slate-400">
+                      <span>
+                        {attachedImages.length} of {MAX_UPLOAD_IMAGES} image
+                        {attachedImages.length === 1 ? '' : 's'} available to tutor
+                        {isLiveConnected && syncedTutorAttachmentIds.length > 0
+                          ? ` · ${syncedTutorAttachmentIds.length} synced with Voice Pro`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                      {attachedImages.map((att, idx) => (
+                        <div
+                          key={att.id}
+                          className="relative shrink-0 h-14 w-16 rounded-xl overflow-hidden border border-[#DCE3F0] dark:border-[#2C3E66] bg-[#FAFBFD] dark:bg-[#0E1628]"
+                          title={att.alt || `Image ${idx + 1}`}
                         >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
+                          <img
+                            src={att.dataUrl}
+                            alt={att.alt || `Attached image ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-slate-900/75 text-[9px] font-bold text-white leading-tight">
+                            {idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAttachment(att.id)}
+                            aria-label={`Remove ${att.alt || `Image ${idx + 1}`}`}
+                            className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-slate-900/75 text-white inline-flex items-center justify-center hover:bg-rose-600 transition-colors"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 

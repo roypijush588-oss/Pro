@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { extractLearningMemories } from '../lib/gemini';
 import { compressImageDataUrlForLive } from '../lib/imageUtils';
+import { normalizeQuickDoubtAttachments } from '../lib/liveTutorHelpers';
 import { useGeminiLive } from '../hooks/useGeminiLive';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useScreenAwareness } from '../hooks/useScreenAwareness';
@@ -119,13 +120,15 @@ export function LiveTutorProvider({
     const timer = window.setTimeout(() => {
       void (async () => {
         const summary = extractVisibleScreenTextSummary();
-        const rawImage = activeQuickDoubt?.relatedImageDataUrl ?? '';
+        const normalizedAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
+        const attachmentSig = normalizedAttachments
+          .map((a) => `${a.id}:${a.alt ?? ''}:${a.dataUrl.length}:${a.dataUrl.slice(0, 16)}:${a.dataUrl.slice(-16)}`)
+          .join(',');
         const sig = [
           activeTab,
           activePageTitle,
-          activeQuickDoubt?.id ?? '',
-          String(rawImage.length),
-          rawImage.slice(-24),
+          activeQuickDoubt === null ? 'NONE' : activeQuickDoubt?.id ?? '',
+          attachmentSig,
           liveTutorSettings.screenAwareness ? '1' : '0',
           liveTutorSettings.visualExplanations ? '1' : '0',
           summary.visibleHeading,
@@ -133,17 +136,24 @@ export function LiveTutorProvider({
         if (sig === prevContextSigRef.current) return;
         prevContextSigRef.current = sig;
 
-        const compressedImage = rawImage
-          ? await compressImageDataUrlForLive(rawImage)
-          : undefined;
+        const compressedAttachments =
+          normalizedAttachments.length > 0
+            ? await Promise.all(
+                normalizedAttachments.map(async (att) => ({
+                  id: att.id,
+                  ...(att.alt ? { alt: att.alt } : {}),
+                  dataUrl: await compressImageDataUrlForLive(att.dataUrl),
+                }))
+              )
+            : [];
         if (cancelled) return;
 
         sendContextUpdate({
           screenAwarenessEnabled: liveTutorSettings.screenAwareness,
           visualExplanationsEnabled: liveTutorSettings.visualExplanations,
           quickDoubt: activeQuickDoubt,
-          compressedRelatedImageDataUrl: compressedImage,
-          miniChatSessionId: activeQuickDoubt?.id,
+          compressedRelatedImageDataUrl: compressedAttachments[0]?.dataUrl,
+          compressedAttachments,
           screenMeta: {
             pageRoute: activeTab,
             pageTitle: activePageTitle,
@@ -289,14 +299,23 @@ export function LiveTutorProvider({
       const targetQuickDoubt =
         options?.quickDoubt !== undefined ? options.quickDoubt : activeQuickDoubt;
       const summary = extractVisibleScreenTextSummary();
-      const compressedRelatedImageDataUrl = targetQuickDoubt?.relatedImageDataUrl
-        ? await compressImageDataUrlForLive(targetQuickDoubt.relatedImageDataUrl)
-        : undefined;
+      const rawAttachments = normalizeQuickDoubtAttachments(targetQuickDoubt);
+      const compressedAttachments =
+        rawAttachments.length > 0
+          ? await Promise.all(
+              rawAttachments.map(async (att) => ({
+                id: att.id,
+                ...(att.alt ? { alt: att.alt } : {}),
+                dataUrl: await compressImageDataUrlForLive(att.dataUrl),
+              }))
+            )
+          : [];
 
       await startSession({
         voiceName: selectedVoice,
         quickDoubt: targetQuickDoubt,
-        compressedRelatedImageDataUrl,
+        compressedRelatedImageDataUrl: compressedAttachments[0]?.dataUrl,
+        compressedAttachments,
         voiceSessionScope: options?.scope ?? (activeTab === 'study' ? 'study' : 'ask_pro'),
         miniChatSessionId: options?.miniChatSessionId ?? targetQuickDoubt?.id,
         screenMeta: {

@@ -1232,4 +1232,137 @@ export function validateMemoryExtractionOutput(
   };
 }
 
+export interface WrittenEvaluationItemInput {
+  questionIndex: number;
+  kind: "vsa" | "sa" | "la";
+  question: string;
+  modelAnswer: string;
+  explanation?: string;
+  userAnswer: string;
+  maxMarks: number;
+}
 
+export interface ValidatedWrittenEvaluationItem {
+  questionIndex: number;
+  awardedMarks: number;
+  maxMarks: number;
+  feedback: string;
+  missingKeyPoints: string[];
+  suggestedImprovement: string;
+}
+
+export interface ValidatedWrittenEvaluationResult {
+  evaluations: ValidatedWrittenEvaluationItem[];
+}
+
+export function roundToHalfMark(value: number, maxMarks: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.max(0, Math.min(maxMarks, value));
+  return Math.round(clamped * 2) / 2;
+}
+
+export function validateWrittenEvaluationOutput(
+  raw: string,
+  expectedItems: WrittenEvaluationItemInput[]
+): ValidationResult<ValidatedWrittenEvaluationResult> {
+  const parsed = parseJsonSafely<Record<string, unknown>>(raw);
+  if (!parsed.ok) {
+    return { valid: false, data: null, errors: [parsed.error ?? "Invalid JSON response."] };
+  }
+
+  const obj = parsed.data;
+  const rawList =
+    obj && typeof obj === "object" && !Array.isArray(obj) && Array.isArray(obj.evaluations)
+      ? obj.evaluations
+      : Array.isArray(obj)
+        ? obj
+        : null;
+
+  if (!rawList) {
+    return {
+      valid: false,
+      data: null,
+      errors: ["Response must be an object containing an 'evaluations' array."],
+    };
+  }
+
+  const expectedByIndex = new Map<number, WrittenEvaluationItemInput>();
+  for (const item of expectedItems) {
+    expectedByIndex.set(item.questionIndex, item);
+  }
+
+  const evaluatedByIndex = new Map<number, ValidatedWrittenEvaluationItem>();
+  const errors: string[] = [];
+
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const qIdx = Number(rec.questionIndex);
+    if (!Number.isInteger(qIdx)) continue;
+
+    const expected = expectedByIndex.get(qIdx);
+    if (!expected) continue;
+
+    const rawMarks = Number(rec.awardedMarks);
+    if (!Number.isFinite(rawMarks)) {
+      errors.push(`Question ${qIdx + 1} awardedMarks must be numeric.`);
+      continue;
+    }
+
+    const awardedMarks = roundToHalfMark(rawMarks, expected.maxMarks);
+    const feedback = stripUnsafeMarkup(String(rec.feedback ?? "")).trim().slice(0, 600);
+    if (!feedback) {
+      errors.push(`Question ${qIdx + 1} evaluation is missing feedback.`);
+      continue;
+    }
+
+    const rawMissing = Array.isArray(rec.missingKeyPoints)
+      ? rec.missingKeyPoints
+          .map((pt) => stripUnsafeMarkup(String(pt ?? "")).trim().slice(0, 220))
+          .filter(Boolean)
+          .slice(0, 5)
+      : [];
+
+    const suggestedImprovement = stripUnsafeMarkup(
+      String(rec.suggestedImprovement ?? "")
+    )
+      .trim()
+      .slice(0, 400);
+
+    evaluatedByIndex.set(qIdx, {
+      questionIndex: qIdx,
+      awardedMarks,
+      maxMarks: expected.maxMarks,
+      feedback,
+      missingKeyPoints: rawMissing,
+      suggestedImprovement:
+        suggestedImprovement || "Compare your response with the model answer to capture all marking points.",
+    });
+  }
+
+  const missingIndices = expectedItems
+    .filter((item) => !evaluatedByIndex.has(item.questionIndex))
+    .map((item) => item.questionIndex + 1);
+
+  if (missingIndices.length > 0) {
+    errors.push(`Missing evaluation entries for question(s): ${missingIndices.join(", ")}.`);
+  }
+
+  if (evaluatedByIndex.size === 0) {
+    return {
+      valid: false,
+      data: null,
+      errors: errors.length > 0 ? errors : ["No valid question evaluations were produced."],
+    };
+  }
+
+  const ordered = expectedItems
+    .map((item) => evaluatedByIndex.get(item.questionIndex))
+    .filter((item): item is ValidatedWrittenEvaluationItem => Boolean(item));
+
+  return {
+    valid: errors.length === 0,
+    data: { evaluations: ordered },
+    errors,
+  };
+}

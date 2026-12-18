@@ -1,14 +1,21 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Download,
   ListChecks,
+  Loader2,
   Plus,
   RotateCcw,
 } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
 import { generateStructuredPractice, formatGeminiErrorMessage } from '../lib/gemini';
 import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
+import {
+  PRACTICE_QUESTION_COUNTS,
+  runSequentialPracticeGeneration,
+  type BatchGenerationProgress,
+} from '../lib/questionBatching';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useStore } from '../store/useStore';
 import {
@@ -21,16 +28,7 @@ import {
 import { PageHeader } from './ui/Typography';
 import { SourceWorkspace, SourceInputType } from './ui/SourceWorkspace';
 import { PracticeQuizSession } from './PracticeQuizSession';
-
-interface Category {
-  id: string;
-  title: string;
-  questions: PracticeQuestionItem[];
-}
-
-interface StructuredData {
-  categories: Category[];
-}
+import { cn } from '../lib/utils';
 
 export function PracticeGenerator() {
   const notes = useStore((state) => state.notes);
@@ -41,8 +39,11 @@ export function PracticeGenerator() {
   const [inputType, setInputType] = useState<SourceInputType>('text');
   const [text, setText] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [questionCount, setQuestionCount] = useState<number>(20);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [generationProgress, setGenerationProgress] = useState<BatchGenerationProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [partialNotice, setPartialNotice] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
 
   const [questions, setQuestions] = useState<PracticeQuestionItem[]>([]);
@@ -51,6 +52,7 @@ export function PracticeGenerator() {
   const [resetSignal, setResetSignal] = useState(0);
 
   const contentRef = useRef<HTMLDivElement>(null);
+  const generatingRef = useRef(false);
   const recentNotes = useMemo(() => notes.slice(0, 4), [notes]);
 
   const downloadPDF = () => {
@@ -90,14 +92,21 @@ export function PracticeGenerator() {
     }
   };
 
-  const startQuiz = (nextQuestions: PracticeQuestionItem[], title?: string) => {
+  const startQuiz = (
+    nextQuestions: PracticeQuestionItem[],
+    title?: string,
+    warning?: string | null
+  ) => {
     setQuestions(nextQuestions);
     setQuizTitle(title);
+    setPartialNotice(warning ?? null);
     setResetSignal((prev) => prev + 1);
     setView('quiz');
   };
 
   const handleGenerate = async (overrideText?: string) => {
+    if (generatingRef.current || isProcessing) return;
+
     const promptText = overrideText ?? text;
     if (!promptText.trim() && imageUrls.length === 0) return;
     if (!isOnline) {
@@ -105,63 +114,60 @@ export function PracticeGenerator() {
       return;
     }
 
+    generatingRef.current = true;
     setErrorMessage(null);
+    setPartialNotice(null);
     setIsProcessing(true);
+    setGenerationProgress({
+      completedBatches: 0,
+      totalBatches: Math.max(1, Math.ceil(questionCount / 20)),
+      generatedCount: 0,
+      requestedCount: questionCount,
+      currentBatchTarget: Math.min(20, questionCount),
+    });
+
     try {
-      const result = await generateStructuredPractice(
-        promptText,
-        imageUrls.length > 0 ? imageUrls : undefined
-      );
-      if (result) {
-        try {
-          const parsed = JSON.parse(result) as StructuredData;
-          const allQuestions: PracticeQuestionItem[] = parsed.categories
-            .flatMap((c) => c.questions)
-            .map((q, idx) => ({
-              id: q.id || `practice-q-${idx + 1}`,
-              text: q.text,
-              ...(q.options && q.options.length > 0 ? { options: q.options } : {}),
-              answer: q.answer,
-              explanation: q.explanation || '',
-              ...(q.difficulty ? { difficulty: q.difficulty } : {}),
-              ...(q.topic ? { topic: q.topic } : {}),
-            }));
+      const batchResult = await runSequentialPracticeGeneration({
+        sourceText: promptText,
+        requestedCount: questionCount,
+        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        fallbackTopic: loadedNoteTitle || 'WBBSE Class 10 Practice',
+        fetcher: (batchPrompt, batchImages) =>
+          generateStructuredPractice(batchPrompt, batchImages),
+        onProgress: (progress) => setGenerationProgress(progress),
+      });
 
-          if (allQuestions.length > 0) {
-            const firstTopic = allQuestions[0]?.topic || '';
-            const derivedTitle = deriveHistoryTitle(
-              promptText,
-              firstTopic ? `# ${firstTopic}` : '',
-              'Practice Session'
-            );
-            startQuiz(allQuestions, derivedTitle);
+      if (batchResult.questions.length > 0) {
+        const firstTopic = batchResult.questions[0]?.topic || '';
+        const derivedTitle = deriveHistoryTitle(
+          promptText,
+          firstTopic ? `# ${firstTopic}` : '',
+          'Practice Session'
+        );
 
-            const markdown = formatStructuredQuestionsMarkdown(parsed.categories);
-            addNote({
-              id: `practice-${Date.now()}`,
-              title: derivedTitle,
-              originalText:
-                promptText.trim() ||
-                (imageUrls.length > 1
-                  ? `Uploaded topic images (${imageUrls.length})`
-                  : 'Uploaded topic image'),
-              summary: markdown,
-              practiceQuestions: allQuestions,
-              date: new Date().toISOString(),
-              folder: 'Questions',
-              origin: 'questions',
-              originDetail: 'Practice Prompt',
-              syncSource: 'online',
-            });
-          } else {
-            setErrorMessage('No questions could be generated. Please try a different topic.');
-          }
-        } catch (parseError) {
-          console.warn('JSON Parse Warning:', parseError);
-          setErrorMessage(
-            'The AI generated an invalid response. Try specifying one focused chapter.'
-          );
-        }
+        startQuiz(batchResult.questions, derivedTitle, batchResult.warningMessage);
+
+        const markdown = formatStructuredQuestionsMarkdown(batchResult.categories);
+        addNote({
+          id: `practice-${Date.now()}`,
+          title: derivedTitle,
+          originalText:
+            promptText.trim() ||
+            (imageUrls.length > 1
+              ? `Uploaded topic images (${imageUrls.length})`
+              : 'Uploaded topic image'),
+          summary: markdown,
+          practiceQuestions: batchResult.questions,
+          date: new Date().toISOString(),
+          folder: 'Questions',
+          origin: 'questions',
+          originDetail: 'Practice Prompt',
+          syncSource: 'online',
+        });
+      } else {
+        setErrorMessage(
+          'No valid MCQs could be generated. Try specifying a focused Class 10 chapter or clearer notes.'
+        );
       }
     } catch (error: unknown) {
       console.warn('Generation failed:', error);
@@ -169,11 +175,20 @@ export function PracticeGenerator() {
         formatGeminiErrorMessage(error, 'Failed to generate practice questions. Please try again.')
       );
     } finally {
+      generatingRef.current = false;
       setIsProcessing(false);
+      setGenerationProgress(null);
     }
   };
 
   const hasActiveQuiz = view === 'quiz' && questions.length > 0;
+  const progressPct =
+    generationProgress && generationProgress.requestedCount > 0
+      ? Math.min(
+          100,
+          Math.round((generationProgress.generatedCount / generationProgress.requestedCount) * 100)
+        )
+      : 0;
 
   return (
     <div
@@ -181,12 +196,12 @@ export function PracticeGenerator() {
       ref={contentRef}
     >
       <PageHeader
-        eyebrow="Test what you know"
+        eyebrow="WBBSE Class 10 · Practice"
         title="Practice session"
         description={
           !hasActiveQuiz
-            ? 'Generate an interactive practice quiz from any topic, photo, or saved study note.'
-            : 'One question at a time, with feedback after you answer.'
+            ? 'Generate 10 to 100 Madhyamik MCQs from any chapter, photo, or saved note.'
+            : 'One question at a time, with instant feedback and detailed explanations.'
         }
         actions={
           <div className="flex flex-wrap items-center gap-[8px]">
@@ -225,7 +240,7 @@ export function PracticeGenerator() {
                   className="inline-flex items-center gap-1.5 min-h-[36px] px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#172033] dark:text-slate-100 text-[11px] font-bold hover:border-[#315FE8] transition-colors"
                 >
                   <ArrowRight className="w-3.5 h-3.5 text-[#315FE8]" />
-                  <span>Resume quiz</span>
+                  <span>Resume quiz ({questions.length})</span>
                 </button>
               )
             )}
@@ -235,40 +250,120 @@ export function PracticeGenerator() {
 
       {!hasActiveQuiz ? (
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-[15px] items-start">
-          <SourceWorkspace
-            inputType={inputType}
-            onInputTypeChange={(next) => setInputType(next === 'image' ? 'image' : 'text')}
-            textLabel="Enter a chapter, topic, or paste study notes"
-            textValue={text}
-            onTextChange={(val) => {
-              setText(val);
-              if (loadedNoteTitle) setLoadedNoteTitle(null);
-            }}
-            textPlaceholder="e.g. Quadratic Equations, Ohm's Law, or paste textbook notes..."
-            imageUrls={imageUrls}
-            onImageFile={handleImageUpload}
-            onRemoveImage={(idx) => setImageUrls((prev) => prev.filter((_, i) => i !== idx))}
-            onClearImage={() => setImageUrls([])}
-            maxImages={MAX_UPLOAD_IMAGES}
-            imageContextPlaceholder="Optional focus..."
-            onSubmit={() => void handleGenerate()}
-            isProcessing={isProcessing}
-            canSubmit={Boolean(text.trim() || imageUrls.length > 0)}
-            isOnline={isOnline}
-            offlineNotice="Offline — connect to generate custom practice."
-            submitLabel="Generate practice quiz"
-            loadingLabel="Generating practice..."
-            submitIcon={<ListChecks className="w-4 h-4" />}
-            errorMessage={errorMessage}
-            layoutIdPrefix="practice-generator"
-            footerLeft={
-              loadedNoteTitle ? (
-                <span className="text-[11px] font-semibold text-[#315FE8] dark:text-blue-400 truncate">
-                  Loaded: {loadedNoteTitle}
-                </span>
-              ) : undefined
-            }
-          />
+          <div className="space-y-3">
+            <SourceWorkspace
+              inputType={inputType}
+              onInputTypeChange={(next) => setInputType(next === 'image' ? 'image' : 'text')}
+              textLabel="Enter a Class 10 chapter, topic, or paste study notes"
+              textValue={text}
+              onTextChange={(val) => {
+                setText(val);
+                if (loadedNoteTitle) setLoadedNoteTitle(null);
+              }}
+              textPlaceholder="e.g. Quadratic Equations, Ohm's Law, Light Refraction, or paste Class 10 textbook notes..."
+              imageUrls={imageUrls}
+              onImageFile={handleImageUpload}
+              onRemoveImage={(idx) => setImageUrls((prev) => prev.filter((_, i) => i !== idx))}
+              onClearImage={() => setImageUrls([])}
+              maxImages={MAX_UPLOAD_IMAGES}
+              imageContextPlaceholder="Optional Class 10 chapter focus..."
+              onSubmit={() => void handleGenerate()}
+              isProcessing={isProcessing}
+              canSubmit={Boolean(text.trim() || imageUrls.length > 0)}
+              isOnline={isOnline}
+              offlineNotice="Offline — connect to generate custom practice."
+              submitLabel={`Generate ${questionCount} MCQs`}
+              loadingLabel={
+                generationProgress
+                  ? `Generating ${generationProgress.generatedCount}/${generationProgress.requestedCount}...`
+                  : 'Generating practice...'
+              }
+              submitIcon={<ListChecks className="w-4 h-4" />}
+              errorMessage={errorMessage}
+              layoutIdPrefix="practice-generator"
+              footerLeft={
+                loadedNoteTitle ? (
+                  <span className="text-[11px] font-semibold text-[#315FE8] dark:text-blue-400 truncate">
+                    Loaded: {loadedNoteTitle}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-[#748097] dark:text-slate-400">
+                    {questionCount > 20
+                      ? `Sequential batches of 20 (${Math.ceil(questionCount / 20)} batches)`
+                      : 'Single validated batch'}
+                  </span>
+                )
+              }
+            >
+              {/* Compact Question Count Selector */}
+              <div className="px-4 sm:px-5 py-3 border-t border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center justify-between sm:justify-start gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#566278] dark:text-slate-300">
+                    Questions
+                  </span>
+                  <span className="text-[10px] text-[#748097] dark:text-slate-400 sm:hidden">
+                    Select MCQ count
+                  </span>
+                </div>
+                <div
+                  className="grid grid-cols-6 gap-1.5 w-full sm:w-auto"
+                  role="radiogroup"
+                  aria-label="Number of practice questions"
+                >
+                  {PRACTICE_QUESTION_COUNTS.map((count) => {
+                    const selected = questionCount === count;
+                    return (
+                      <button
+                        key={count}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={isProcessing}
+                        onClick={() => setQuestionCount(count)}
+                        className={cn(
+                          'min-h-[34px] px-2.5 rounded-[9px] text-xs font-extrabold tabular-nums border transition-colors',
+                          selected
+                            ? 'bg-[#315FE8] border-[#315FE8] text-white shadow-xs'
+                            : 'bg-white dark:bg-[#131C31] border-[#D9E0EC] dark:border-[#24324D] text-[#4F5B72] dark:text-slate-200 hover:border-[#8AA4F1]',
+                          isProcessing && 'opacity-50 cursor-not-allowed'
+                        )}
+                      >
+                        {count}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </SourceWorkspace>
+
+            {isProcessing && generationProgress && (
+              <div
+                aria-live="polite"
+                className="bg-white dark:bg-[#131C31] border border-[#DCE5FD] dark:border-[#24324D] rounded-[16px] p-4 shadow-[0_4px_18px_rgba(25,41,74,0.045)] space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-[#172033] dark:text-white">
+                    <Loader2 className="w-4 h-4 text-[#315FE8] animate-spin shrink-0" />
+                    <span className="tabular-nums">
+                      Generating questions: {generationProgress.generatedCount} /{' '}
+                      {generationProgress.requestedCount}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-bold text-[#315FE8] dark:text-blue-400 tabular-nums">
+                    {generationProgress.completedBatches === 0
+                      ? `Batch 1 of ${generationProgress.totalBatches} running`
+                      : `Batch ${generationProgress.completedBatches} of ${generationProgress.totalBatches} completed`}
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-[#EDF0F6] dark:bg-[#1E2B45] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#315FE8] transition-all duration-300"
+                    style={{ width: `${Math.max(6, progressPct)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] rounded-[18px] p-[14px] sm:p-[18px] shadow-[0_4px_18px_rgba(25,41,74,0.045)] space-y-2.5">
             <h2 className="font-display text-[13px] font-extrabold text-[#172033] dark:text-white">
@@ -289,19 +384,19 @@ export function PracticeGenerator() {
                       disabled={isProcessing}
                       onClick={() => {
                         if (savedQuizQuestions.length > 0) {
-                          startQuiz(savedQuizQuestions, note.title);
+                          startQuiz(savedQuizQuestions, note.title, null);
                           return;
                         }
                         setInputType('text');
                         setLoadedNoteTitle(note.title);
                         setText(`${note.title}\n\n${note.summary.slice(0, 3000)}`);
                       }}
-                      className="text-left p-2.5 rounded-[10px] border border-[#EDF0F5] dark:border-[#24324D] hover:border-[#315FE8] transition-colors"
+                      className="text-left p-2.5 rounded-[10px] border border-[#EDF0F5] dark:border-[#24324D] hover:border-[#315FE8] transition-colors disabled:opacity-50"
                     >
                       <p className="text-[11px] font-bold text-[#172033] dark:text-slate-100 truncate">
                         {note.title}
                       </p>
-                      <p className="text-[9px] text-[#748097] dark:text-slate-400">
+                      <p className="text-[9px] text-[#748097] dark:text-slate-400 tabular-nums">
                         {savedQuizQuestions.length > 0
                           ? `${savedQuizQuestions.length} questions · ${formatHistoryTimestamp(note.date)}`
                           : `${note.folder} · ${formatHistoryTimestamp(note.date)}`}
@@ -314,7 +409,13 @@ export function PracticeGenerator() {
           </div>
         </div>
       ) : (
-        <div className="w-full">
+        <div className="w-full space-y-3">
+          {partialNotice && (
+            <div className="rounded-[12px] border border-amber-300/70 dark:border-amber-500/40 bg-[#FFF8EB] dark:bg-amber-500/10 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#9A5B13] dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{partialNotice}</span>
+            </div>
+          )}
           <PracticeQuizSession
             questions={questions}
             fallbackTopic={quizTitle}
@@ -329,3 +430,4 @@ export function PracticeGenerator() {
     </div>
   );
 }
+

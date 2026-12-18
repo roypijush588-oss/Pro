@@ -23,9 +23,14 @@ import {
 } from '../../services/memoryService';
 import { captureProAppViewport, extractVisibleScreenTextSummary } from '../../services/screenContextService';
 import { useStore } from '../../store/useStore';
+import {
+  extractAttachmentMeta,
+  normalizeQuickDoubtAttachments,
+} from '../../lib/liveTutorHelpers';
 import type {
   LiveTranscriptMessage,
   QuickDoubtActionKind,
+  VisualRectifyMode,
 } from '../../types/liveTutor';
 import { LiveContextCard } from './LiveContextCard';
 import { LiveTutorChat } from './LiveTutorChat';
@@ -153,9 +158,11 @@ export function LiveTutorView({
         touchMemoriesUsed(relevant.map((m) => m.id));
       }
 
-      let contextImageUrl = activeQuickDoubt?.relatedImageDataUrl;
+      const userAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
+      let contextImageUrls = userAttachments.map((a) => a.dataUrl);
+      let contextAttachmentsMeta = extractAttachmentMeta(userAttachments);
       if (
-        !contextImageUrl &&
+        contextImageUrls.length === 0 &&
         liveTutorSettings.screenAwareness &&
         liveTutorSettings.screenConsentGranted
       ) {
@@ -164,7 +171,8 @@ export function LiveTutorView({
           pageTitle: currentPageTitle,
         }).catch(() => null);
         if (snap) {
-          contextImageUrl = snap.imageDataUrl;
+          contextImageUrls = [snap.imageDataUrl];
+          contextAttachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
         }
       }
 
@@ -176,7 +184,9 @@ export function LiveTutorView({
         pageRoute: activeQuickDoubt?.pageRoute || currentRoute,
         sectionTitle: activeQuickDoubt?.sectionTitle,
         nearbyContext: activeQuickDoubt?.nearbyContext,
-        imageUrl: contextImageUrl,
+        imageUrl: contextImageUrls[0],
+        imageUrls: contextImageUrls.length > 0 ? contextImageUrls : undefined,
+        attachmentsMeta: contextAttachmentsMeta.length > 0 ? contextAttachmentsMeta : undefined,
         memoriesText: formatMemoriesForPrompt(relevant) || undefined,
         includeVisual: liveTutorSettings.visualExplanations,
       });
@@ -188,8 +198,15 @@ export function LiveTutorView({
         timestamp: Date.now(),
         source: params.source,
         ...(res.visualRectify ? { visualRectify: res.visualRectify } : {}),
-        ...(contextImageUrl && res.visualRectify?.highlights.length
-          ? { snapshotPreviewUrl: contextImageUrl }
+        ...(userAttachments.length > 0
+          ? {
+              attachmentIds: userAttachments.map((a) => a.id),
+              attachmentsMeta: extractAttachmentMeta(userAttachments),
+              snapshotPreviewUrls: userAttachments.map((a) => a.dataUrl),
+            }
+          : {}),
+        ...(contextImageUrls[0] && res.visualRectify?.highlights.length
+          ? { snapshotPreviewUrl: contextImageUrls[0] }
           : {}),
       });
       recordStudyActivity(1);
@@ -216,10 +233,50 @@ export function LiveTutorView({
     if (!liveTutorSettings.visualExplanations) return;
     clearVisualError();
     setVisualLoadingId(msg.id);
+    const retryPayload = msg.visualError;
+    const rawMode = retryPayload?.mode;
+    const mode: VisualRectifyMode | undefined =
+      rawMode === 'highlight' ||
+      rawMode === 'math_rectify' ||
+      rawMode === 'diagram' ||
+      rawMode === 'compare'
+        ? rawMode
+        : undefined;
+    const promptToUse =
+      retryPayload?.prompt ||
+      `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`;
+    const selectedTextToUse = retryPayload?.selectedText ?? activeQuickDoubt?.selectedText;
+    const pageTitleToUse = retryPayload?.pageTitle || activeQuickDoubt?.pageTitle || currentPageTitle;
+    const sectionTitleToUse = retryPayload?.sectionTitle ?? activeQuickDoubt?.sectionTitle;
+    const nearbyContextToUse = retryPayload?.nearbyContext ?? activeQuickDoubt?.nearbyContext;
+
     try {
-      let imageUrl: string | undefined = activeQuickDoubt?.relatedImageDataUrl;
+      const userAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
+      let imageUrls: string[] = [];
+      let attachmentsMeta = retryPayload?.attachmentsMeta ?? [];
+      let attachmentIds = retryPayload?.attachmentIds ?? [];
+
+      if (retryPayload?.imageUrls && retryPayload.imageUrls.length > 0) {
+        imageUrls = retryPayload.imageUrls;
+      } else if (retryPayload?.attachmentIds && retryPayload.attachmentIds.length > 0) {
+        const matched = userAttachments.filter((a) => retryPayload.attachmentIds!.includes(a.id));
+        if (matched.length > 0) {
+          imageUrls = matched.map((a) => a.dataUrl);
+          attachmentsMeta = extractAttachmentMeta(matched);
+          attachmentIds = matched.map((a) => a.id);
+        }
+      } else if (msg.snapshotPreviewUrls && msg.snapshotPreviewUrls.length > 0) {
+        imageUrls = msg.snapshotPreviewUrls;
+        attachmentsMeta = msg.attachmentsMeta ?? [];
+        attachmentIds = msg.attachmentIds ?? [];
+      } else if (userAttachments.length > 0) {
+        imageUrls = userAttachments.map((a) => a.dataUrl);
+        attachmentsMeta = extractAttachmentMeta(userAttachments);
+        attachmentIds = userAttachments.map((a) => a.id);
+      }
+
       if (
-        !imageUrl &&
+        imageUrls.length === 0 &&
         liveTutorSettings.screenAwareness &&
         liveTutorSettings.screenConsentGranted
       ) {
@@ -227,31 +284,57 @@ export function LiveTutorView({
           screenAwareness.lastSnapshot ||
           (await captureProAppViewport({
             pageRoute: currentRoute,
-            pageTitle: currentPageTitle,
+            pageTitle: pageTitleToUse,
           }).catch(() => null));
-        if (snap) imageUrl = snap.imageDataUrl;
+        if (snap) {
+          imageUrls = [snap.imageDataUrl];
+          attachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
+        }
       }
 
       const result = await generateVisualRectifyApi({
-        prompt:
-          msg.visualError?.prompt ||
-          `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
-        selectedText: activeQuickDoubt?.selectedText,
-        pageTitle: activeQuickDoubt?.pageTitle || currentPageTitle,
-        sectionTitle: activeQuickDoubt?.sectionTitle,
-        nearbyContext: activeQuickDoubt?.nearbyContext,
-        imageUrl,
+        prompt: promptToUse,
+        selectedText: selectedTextToUse,
+        pageTitle: pageTitleToUse,
+        sectionTitle: sectionTitleToUse,
+        nearbyContext: nearbyContextToUse,
+        imageUrl: imageUrls[0],
+        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        attachmentsMeta: attachmentsMeta.length > 0 ? attachmentsMeta : undefined,
+        mode,
       });
 
       updateLiveTranscriptMessage(msg.id, {
         visualRectify: result,
         visualError: undefined,
-        ...(imageUrl && result.highlights.length > 0 ? { snapshotPreviewUrl: imageUrl } : {}),
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(attachmentsMeta.length > 0 ? { attachmentsMeta } : {}),
+        ...(imageUrls.length > 0 ? { snapshotPreviewUrls: imageUrls } : {}),
+        ...(imageUrls[0] && result.highlights.length > 0
+          ? { snapshotPreviewUrl: imageUrls[0] }
+          : {}),
       });
     } catch (err) {
+      const message = formatGeminiErrorMessage(err, 'Could not generate visual card right now.');
+      updateLiveTranscriptMessage(msg.id, {
+        visualError: {
+          message,
+          prompt: promptToUse,
+          ...(mode ? { mode } : {}),
+          messageId: msg.id,
+          ...(retryPayload?.attachmentIds ? { attachmentIds: retryPayload.attachmentIds } : {}),
+          ...(retryPayload?.attachmentsMeta ? { attachmentsMeta: retryPayload.attachmentsMeta } : {}),
+          ...(retryPayload?.imageUrls ? { imageUrls: retryPayload.imageUrls } : {}),
+          ...(selectedTextToUse ? { selectedText: selectedTextToUse } : {}),
+          ...(pageTitleToUse ? { pageTitle: pageTitleToUse } : {}),
+          ...(sectionTitleToUse ? { sectionTitle: sectionTitleToUse } : {}),
+          ...(nearbyContextToUse ? { nearbyContext: nearbyContextToUse } : {}),
+          stage: 'retry_required',
+        },
+      });
       addToast({
-        title: 'Visual explanation unavailable',
-        description: formatGeminiErrorMessage(err, 'Could not generate visual card right now.'),
+        title: 'Retry required',
+        description: message,
         tone: 'warning',
       });
     } finally {

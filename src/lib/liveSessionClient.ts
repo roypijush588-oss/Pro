@@ -34,6 +34,19 @@ export interface ServerLiveEvent {
   stage?: VisualRectifyProgressStage;
   prompt?: string;
   mode?: string;
+  attachmentIds?: string[];
+  attachmentsMeta?: Array<{ id: string; alt?: string }>;
+  ids?: string[];
+  count?: number;
+  selectedText?: string;
+  pageTitle?: string;
+  sectionTitle?: string;
+  nearbyContext?: string;
+  usedScreenSnapshot?: boolean;
+  visualExplanationsEnabled?: boolean;
+  declaredVisualToolEnabled?: boolean;
+  toolsDeclared?: boolean;
+  reconnectRecommended?: boolean;
   handle?: string;
   resumable?: boolean;
   resumed?: boolean;
@@ -95,6 +108,11 @@ export class LiveSessionClient {
 
   getResumptionHandle(): string | undefined {
     return this.resumptionHandle;
+  }
+
+  clearResumptionHandle(): void {
+    this.resumptionHandle = undefined;
+    this.callbacks.onResumptionAvailableChange(false);
   }
 
   getIsGeminiReady(): boolean {
