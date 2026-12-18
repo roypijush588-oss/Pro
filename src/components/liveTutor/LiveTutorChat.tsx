@@ -117,7 +117,7 @@ export function LiveTutorChat({
 
         return (
           <div key={msg.id} className="flex justify-start">
-            <div className="w-full max-w-[96%] sm:max-w-[88%] rounded-2xl rounded-bl-md border border-[#E4E9F3] dark:border-[#24324D] bg-white dark:bg-[#131C31] px-4 py-3 shadow-xs space-y-2">
+            <div className="w-full py-0.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA]">
                   <Sparkles className="w-3.5 h-3.5" />
@@ -227,7 +227,7 @@ export function LiveTutorChat({
 
       {isSolvingText && (
         <div className="flex justify-start">
-          <div className="rounded-2xl border border-[#E4E9F3] dark:border-[#24324D] bg-white dark:bg-[#131C31] px-4 py-3 flex items-center gap-2 text-xs sm:text-sm text-[#475569] dark:text-slate-300">
+          <div className="py-1 flex items-center gap-2 text-xs sm:text-sm text-[#475569] dark:text-slate-300">
             <Loader2 className="w-4 h-4 animate-spin text-[#315FE8] dark:text-[#60A5FA]" />
             <span>Pro is analyzing your doubt...</span>
           </div>

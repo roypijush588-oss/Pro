@@ -190,8 +190,6 @@ function App() {
         {activeTab === 'study' && (
           <StudyMode
             onStartPractice={() => handleTabChange('practice')}
-            onOpenFlashcards={() => handleTabChange('flashcards')}
-            onOpenQuiz={() => handleTabChange('exam')}
           />
         )}
         {activeTab === 'notemaker' && (

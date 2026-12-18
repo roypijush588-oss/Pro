@@ -1030,7 +1030,7 @@ export function AppShell({
           <div className="space-y-2.5 p-3.5 rounded-[14px] bg-[#F8FAFF] dark:bg-[#0E1628] border border-[#E7EBF3] dark:border-[#24324D]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#748097] dark:text-slate-400">
-                Pro Live Tutor
+                Live Vision &amp; Memory
               </span>
               <button
                 type="button"

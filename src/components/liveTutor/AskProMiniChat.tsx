@@ -9,7 +9,6 @@ import {
   Eye,
   EyeOff,
   ImagePlus,
-  Layers,
   Loader2,
   Mic,
   MicOff,
@@ -1333,8 +1332,8 @@ export function AskProMiniChat({
                 )}
 
                 {!activeQuickDoubt && unifiedMessages.length === 0 && !isSolving && (
-                  <div className="rounded-2xl bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
-                    Ask any question about <strong className="font-semibold">{currentPageTitle}</strong>, attach an image, or tap the voice button below to talk with <strong className="font-semibold">Voice Pro</strong>.
+                  <div className="py-2 text-sm text-[#566177] dark:text-slate-300 leading-relaxed">
+                    Ask any question about <strong className="font-semibold text-[#172033] dark:text-white">{currentPageTitle}</strong>, attach an image, or tap the voice button below to talk with <strong className="font-semibold text-[#172033] dark:text-white">Voice Pro</strong>.
                   </div>
                 )}
 
@@ -1356,7 +1355,7 @@ export function AskProMiniChat({
                   return (
                     <div
                       key={msg.id}
-                      className="w-full rounded-2xl bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 space-y-2.5"
+                      className="w-full py-0.5 space-y-2.5"
                     >
                       <div className="text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
                         <MathContent variant="prose">{msg.text}</MathContent>
@@ -1411,7 +1410,7 @@ export function AskProMiniChat({
                       )}
 
                       {!msg.isPartial && (
-                        <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-[#E4E9F3] dark:border-[#22304D]">
+                        <div className="flex items-center justify-start gap-1.5 pt-0.5 -ml-2">
                           <button
                             type="button"
                             onClick={() => handleToggleMessageAudio(msg.id, msg.text)}
@@ -1432,21 +1431,6 @@ export function AskProMiniChat({
                               {isAudioLoading ? 'Loading' : isAudioPlaying ? 'Stop' : 'Listen'}
                             </span>
                           </button>
-                          {liveTutorSettings.visualExplanations && !msg.visualRectify && isOnline && (
-                            <button
-                              type="button"
-                              disabled={visualLoadingId === msg.id}
-                              onClick={() => void handleVisualizeMessage(msg)}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-1 px-2 rounded-md disabled:opacity-50"
-                            >
-                              {visualLoadingId === msg.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Layers className="w-3.5 h-3.5" />
-                              )}
-                              <span>Visualize</span>
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => void handleCopy(msg.id, msg.text)}

@@ -22,13 +22,10 @@ import {
   HelpCircle,
   Calculator,
   Lightbulb,
-  Layers,
   GraduationCap,
   Plus,
   AudioLines,
   Brain,
-  Eye,
-  EyeOff,
   Sparkles,
 } from 'lucide-react';
 import { MathContent } from './MathContent';
@@ -36,9 +33,6 @@ import {
   studyChat,
   transcribeAudio,
   generateSpeech,
-  generateFlashcards,
-  generateQuiz,
-  generateVisualRectify as generateVisualRectifyApi,
   formatGeminiErrorMessage,
   type RetrievedImage,
   type StudyChatAttachment,
@@ -58,10 +52,7 @@ import {
   useLiveTutor,
   type LiveVoiceName,
 } from '../contexts/LiveTutorContext';
-import { captureProAppViewport } from '../services/screenContextService';
-import { extractAttachmentMeta, normalizeQuickDoubtAttachments } from '../lib/liveTutorHelpers';
 import { useStore, type StudyChatMessage } from '../store/useStore';
-import type { LiveTranscriptMessage } from '../types/liveTutor';
 import { RoadmapProgress } from './RoadmapProgress';
 import { LiveVoiceStage } from './liveTutor/LiveVoiceStage';
 import { VisualExplanationCard } from './liveTutor/VisualExplanationCard';
@@ -132,8 +123,6 @@ function renderToolIcon(tool: StudyToolMode, className = 'w-4 h-4') {
 
 interface StudyModeProps {
   onStartPractice?: () => void;
-  onOpenFlashcards?: () => void;
-  onOpenQuiz?: () => void;
 }
 
 const MAX_ATTACHMENTS_PER_MESSAGE = 4;
@@ -444,7 +433,7 @@ function StudyReplyWithVisuals({
   );
 }
 
-export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
+export function StudyMode(_props: StudyModeProps) {
   const messages = useStore((state) => state.studyChatMessages);
   const setMessages = useStore((state) => state.setStudyChatMessages);
   const roadmap = useStore((state) => state.studyRoadmap);
@@ -453,18 +442,10 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const setActiveChatSessionId = useStore((state) => state.setActiveChatSessionId);
   const upsertChatHistory = useStore((state) => state.upsertChatHistory);
   const clearMessages = useStore((state) => state.clearStudyChatMessages);
-  const addFlashcardSet = useStore((state) => state.addFlashcardSet);
-  const setActiveFlashcardSetId = useStore((state) => state.setActiveFlashcardSetId);
-  const addQuizSet = useStore((state) => state.addQuizSet);
-  const setActiveQuizSetId = useStore((state) => state.setActiveQuizSetId);
   const recordStudyActivity = useStore((state) => state.recordStudyActivity);
-  const addToast = useStore((state) => state.addToast);
   const liveTutorSettings = useStore((state) => state.liveTutorSettings);
-  const activeQuickDoubt = useStore((state) => state.activeQuickDoubt);
   const liveTranscript = useStore((state) => state.liveTranscript);
-  const updateLiveTranscriptMessage = useStore((state) => state.updateLiveTranscriptMessage);
   const clearLiveTranscript = useStore((state) => state.clearLiveTranscript);
-  const memories = useStore((state) => state.memories);
   const pendingMemorySuggestions = useStore((state) => state.pendingMemorySuggestions);
   const lastExtractedTranscriptKey = useStore((state) => state.lastExtractedTranscriptKey);
   const approveMemorySuggestion = useStore((state) => state.approveMemorySuggestion);
@@ -477,7 +458,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const [inputText, setInputText] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<StudyChatAttachment[]>([]);
   const [isSending, setIsSending] = useState(false);
-  const [convertingKey, setConvertingKey] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [canRetryLastTurn, setCanRetryLastTurn] = useState(false);
   const [savedToLibrary, setSavedToLibrary] = useState(false);
@@ -489,7 +469,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
   const [selectedTool, setSelectedTool] = useState<StudyToolMode>('auto');
   const [isToolMenuOpen, setIsToolMenuOpen] = useState(false);
   const [isMobileSetupOpen, setIsMobileSetupOpen] = useState(false);
-  const [visualLoadingId, setVisualLoadingId] = useState<string | null>(null);
 
   const {
     isConnected: isLiveConnected,
@@ -503,8 +482,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     screenAwareness,
     startLive,
     endLive,
-    toggleScreenAwareness: handleToggleScreenAwareness,
-    setIsMemoryModalOpen,
     isExtractingMemories,
     extractMemoriesFromTranscript,
     sendTextMessage: sendLiveTextMessage,
@@ -1146,118 +1123,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
     await extractMemoriesFromTranscript(subject, { manual: true });
   }, [extractMemoriesFromTranscript, subject]);
 
-  const handleVisualizeChatMessage = async (msg: StudyChatMessage) => {
-    if (!liveTutorSettings.visualExplanations || !isOnline) return;
-    setVisualLoadingId(msg.id);
-    try {
-      const userAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
-      let imageUrls = userAttachments.map((a) => a.dataUrl);
-      let attachmentsMeta = extractAttachmentMeta(userAttachments);
-      if (
-        imageUrls.length === 0 &&
-        liveTutorSettings.screenAwareness &&
-        liveTutorSettings.screenConsentGranted
-      ) {
-        const snap =
-          screenAwareness.lastSnapshot ||
-          (await captureProAppViewport({
-            pageRoute: 'study',
-            pageTitle: 'AI Study',
-          }).catch(() => null));
-        if (snap) {
-          imageUrls = [snap.imageDataUrl];
-          attachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
-        }
-      }
-
-      const result = await generateVisualRectifyApi({
-        prompt: `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
-        selectedText: activeQuickDoubt?.selectedText,
-        pageTitle: activeQuickDoubt?.pageTitle || 'AI Study',
-        sectionTitle: activeQuickDoubt?.sectionTitle || chapterTopic || subject,
-        nearbyContext: activeQuickDoubt?.nearbyContext,
-        imageUrl: imageUrls[0],
-        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
-        attachmentsMeta: attachmentsMeta.length > 0 ? attachmentsMeta : undefined,
-      });
-
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === msg.id
-            ? {
-                ...m,
-                visualRectify: result,
-                ...(imageUrls[0] && result.highlights.length > 0
-                  ? { snapshotPreviewUrl: imageUrls[0] }
-                  : {}),
-              }
-            : m
-        )
-      );
-    } catch (err) {
-      addToast({
-        title: 'Visual explanation unavailable',
-        description: formatGeminiErrorMessage(err, 'Could not generate visual card right now.'),
-        tone: 'warning',
-      });
-    } finally {
-      setVisualLoadingId(null);
-    }
-  };
-
-  const handleVisualizeLiveMessage = async (msg: LiveTranscriptMessage) => {
-    if (!liveTutorSettings.visualExplanations || !isOnline) return;
-    setVisualLoadingId(msg.id);
-    try {
-      const userAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
-      let imageUrls = userAttachments.map((a) => a.dataUrl);
-      let attachmentsMeta = extractAttachmentMeta(userAttachments);
-      if (
-        imageUrls.length === 0 &&
-        liveTutorSettings.screenAwareness &&
-        liveTutorSettings.screenConsentGranted
-      ) {
-        const snap =
-          screenAwareness.lastSnapshot ||
-          (await captureProAppViewport({
-            pageRoute: 'study',
-            pageTitle: 'AI Study',
-          }).catch(() => null));
-        if (snap) {
-          imageUrls = [snap.imageDataUrl];
-          attachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
-        }
-      }
-
-      const result = await generateVisualRectifyApi({
-        prompt: `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
-        selectedText: activeQuickDoubt?.selectedText,
-        pageTitle: activeQuickDoubt?.pageTitle || 'AI Study',
-        sectionTitle: activeQuickDoubt?.sectionTitle || chapterTopic || subject,
-        nearbyContext: activeQuickDoubt?.nearbyContext,
-        imageUrl: imageUrls[0],
-        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
-        attachmentsMeta: attachmentsMeta.length > 0 ? attachmentsMeta : undefined,
-      });
-
-      updateLiveTranscriptMessage(msg.id, {
-        visualRectify: result,
-        visualError: undefined,
-        ...(imageUrls[0] && result.highlights.length > 0
-          ? { snapshotPreviewUrl: imageUrls[0] }
-          : {}),
-      });
-    } catch (err) {
-      addToast({
-        title: 'Visual explanation unavailable',
-        description: formatGeminiErrorMessage(err, 'Could not generate visual card right now.'),
-        tone: 'warning',
-      });
-    } finally {
-      setVisualLoadingId(null);
-    }
-  };
-
   const handleSaveChatToLibrary = () => {
     if (messages.length === 0 || savedToLibrary) return;
     const sessionId = activeChatSessionId || `chat-${messages[0]?.createdAt || Date.now()}`;
@@ -1306,90 +1171,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
       window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } catch {
       // ignore clipboard restrictions
-    }
-  };
-
-  const deriveChatTopicTitle = (fallback: string) => {
-    const firstUser = messages.find((m) => m.role === 'user' && m.text.trim())?.text.trim();
-    const candidate = roadmap?.topic || chapterTopic.trim() || firstUser || fallback;
-    return candidate.length > 48 ? `${candidate.slice(0, 48).trimEnd()}...` : candidate;
-  };
-
-  const handleTurnIntoFlashcards = async (msgId: string, rawText: string) => {
-    const cleanSource = rawText.replace(/\n*\[\[VISUAL_IMAGE(?:_\d+)?\]\]\n*/g, '\n').trim();
-    if (!cleanSource || convertingKey) return;
-    if (!isOnline) {
-      setErrorMessage("You're offline. Connect to generate flashcards from this reply.");
-      return;
-    }
-
-    const key = `fc-${msgId}`;
-    setConvertingKey(key);
-    setErrorMessage(null);
-    try {
-      const cards = await generateFlashcards(cleanSource);
-      const setId = `fc-${Date.now()}`;
-      const title = `${deriveChatTopicTitle('Study Chat')} Flashcards`;
-      addFlashcardSet({
-        id: setId,
-        noteId: activeChatSessionId || '',
-        title,
-        cards: cards.map((c) => ({ ...c, mastery: 'unseen' as const })),
-        updatedAt: new Date().toISOString(),
-      });
-      setActiveFlashcardSetId(setId);
-      recordStudyActivity(1);
-      addToast({
-        title: 'Flashcards created',
-        description: `${cards.length} cards added to your library.`,
-        tone: 'success',
-        actionLabel: onOpenFlashcards ? 'Study now' : undefined,
-        onAction: onOpenFlashcards,
-      });
-      onOpenFlashcards?.();
-    } catch (err: unknown) {
-      setErrorMessage(formatGeminiErrorMessage(err, 'Could not generate flashcards from reply.'));
-    } finally {
-      setConvertingKey(null);
-    }
-  };
-
-  const handleTurnIntoQuiz = async (msgId: string, rawText: string) => {
-    const cleanSource = rawText.replace(/\n*\[\[VISUAL_IMAGE(?:_\d+)?\]\]\n*/g, '\n').trim();
-    if (!cleanSource || convertingKey) return;
-    if (!isOnline) {
-      setErrorMessage("You're offline. Connect to generate a quiz from this reply.");
-      return;
-    }
-
-    const key = `quiz-${msgId}`;
-    setConvertingKey(key);
-    setErrorMessage(null);
-    try {
-      const questions = await generateQuiz(cleanSource);
-      const quizId = `quiz-${Date.now()}`;
-      const title = `${deriveChatTopicTitle('Study Chat')} Quiz`;
-      addQuizSet({
-        id: quizId,
-        noteId: activeChatSessionId || '',
-        title,
-        questions,
-        updatedAt: new Date().toISOString(),
-      });
-      setActiveQuizSetId(quizId);
-      recordStudyActivity(1);
-      addToast({
-        title: 'Quiz created',
-        description: `${questions.length} questions ready to practice.`,
-        tone: 'success',
-        actionLabel: onOpenQuiz ? 'Take quiz' : undefined,
-        onAction: onOpenQuiz,
-      });
-      onOpenQuiz?.();
-    } catch (err: unknown) {
-      setErrorMessage(formatGeminiErrorMessage(err, 'Could not generate a quiz from reply.'));
-    } finally {
-      setConvertingKey(null);
     }
   };
 
@@ -1574,7 +1355,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                           ? isEditingThis
                             ? 'w-full max-w-[94%] sm:max-w-[82%] space-y-2'
                             : 'max-w-[88%] sm:max-w-[78%] space-y-1'
-                          : 'w-full max-w-[96%] sm:max-w-[92%]'
+                          : 'w-full'
                       }
                     >
                       {isUser ? (
@@ -1703,165 +1484,108 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                           </div>
                         )
                       ) : (
-                        <div className="flex items-start gap-2.5 sm:gap-3">
-                          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-[10px] bg-[#EDF2FF] dark:bg-[#1A2D55] border border-[#DCE5FD] dark:border-[#2C467A] text-[#315FE8] dark:text-[#60A5FA] flex items-center justify-center shrink-0 mt-0.5">
-                            <GraduationCap className="w-4 h-4" />
-                          </div>
-                          <div className="flex-1 min-w-0 space-y-2">
-                            <div className="rounded-[6px_20px_20px_20px] bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3.5 space-y-3">
-                              <StudyReplyWithVisuals
-                                text={msg.text}
-                                images={msg.images}
-                                onZoom={(preview) => setPreviewImage(preview)}
-                              />
+                        <div className="w-full space-y-2.5 py-0.5">
+                          <StudyReplyWithVisuals
+                            text={msg.text}
+                            images={msg.images}
+                            onZoom={(preview) => setPreviewImage(preview)}
+                          />
 
-                              {msg.visualRectify && (
-                                <VisualExplanationCard
-                                  result={msg.visualRectify}
-                                  snapshotPreviewUrl={msg.snapshotPreviewUrl}
-                                />
+                          {msg.visualRectify && (
+                            <VisualExplanationCard
+                              result={msg.visualRectify}
+                              snapshotPreviewUrl={msg.snapshotPreviewUrl}
+                            />
+                          )}
+
+                          <div className="flex items-center justify-start gap-2 pt-0.5 overflow-x-auto hide-scrollbar">
+                            <button
+                              type="button"
+                              onClick={() => speakMessage(msg.id, msg.text)}
+                              className={`inline-flex items-center gap-1 text-[11px] font-semibold py-1 px-1.5 -ml-1.5 rounded-md whitespace-nowrap shrink-0 transition-colors ${
+                                isThisSpeaking || isThisGenerating
+                                  ? 'text-[#315FE8] dark:text-blue-400 bg-[#EDF2FF] dark:bg-blue-500/15'
+                                  : 'text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white'
+                              }`}
+                            >
+                              {isThisGenerating ? (
+                                <>
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <span>Loading</span>
+                                </>
+                              ) : isThisSpeaking ? (
+                                <>
+                                  <VolumeX className="w-3 h-3" />
+                                  <span>Stop</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Volume2 className="w-3 h-3" />
+                                  <span>Listen</span>
+                                </>
                               )}
+                            </button>
 
-                              <div className="flex items-center justify-between gap-1 pt-2 border-t border-[#E4E9F3] dark:border-[#22304D] overflow-x-auto hide-scrollbar">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopy(msg.id, msg.text)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-1.5 rounded-md whitespace-nowrap shrink-0"
+                            >
+                              {copiedId === msg.id ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                  <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+
+                            {msg.id === lastModelMsgId && (
+                              <>
+                                {roadmap && !isRoadmapFinished && (
+                                  <button
+                                    type="button"
+                                    disabled={isSending || isTranscribing}
+                                    onClick={() =>
+                                      void sendMessage('Got it, continue to the next step.', [], false)
+                                    }
+                                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#315FE8] dark:text-blue-300 bg-[#EDF2FF] dark:bg-[#1D325E] hover:bg-[#DFE8FF] py-1 px-2 rounded-md whitespace-nowrap shrink-0 disabled:opacity-50"
+                                  >
+                                    <span>Next step</span>
+                                    <ArrowRight className="w-3 h-3" />
+                                  </button>
+                                )}
+
                                 <button
                                   type="button"
-                                  onClick={() => speakMessage(msg.id, msg.text)}
-                                  className={`inline-flex items-center gap-1 text-[11px] font-semibold py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 transition-colors ${
-                                    isThisSpeaking || isThisGenerating
+                                  onClick={() => {
+                                    const next = !autoSpeak;
+                                    setAutoSpeak(next);
+                                    if (!next) stopAudioPlayback();
+                                  }}
+                                  className={`inline-flex items-center gap-1 text-[11px] font-semibold py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 ${
+                                    autoSpeak
                                       ? 'text-[#315FE8] dark:text-blue-400 bg-[#EDF2FF] dark:bg-blue-500/15'
                                       : 'text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white'
                                   }`}
+                                  aria-pressed={autoSpeak}
                                 >
-                                  {isThisGenerating ? (
-                                    <>
-                                      <Loader2 className="w-3 h-3 animate-spin" />
-                                      <span>Loading</span>
-                                    </>
-                                  ) : isThisSpeaking ? (
-                                    <>
-                                      <VolumeX className="w-3 h-3" />
-                                      <span>Stop</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Volume2 className="w-3 h-3" />
-                                      <span>Listen</span>
-                                    </>
-                                  )}
-                                </button>
-
-                                {liveTutorSettings.visualExplanations &&
-                                  !msg.visualRectify &&
-                                  isOnline && (
-                                    <button
-                                      type="button"
-                                      disabled={visualLoadingId === msg.id}
-                                      onClick={() => void handleVisualizeChatMessage(msg)}
-                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 disabled:opacity-50"
-                                    >
-                                      {visualLoadingId === msg.id ? (
-                                        <Loader2 className="w-3 h-3 animate-spin" />
-                                      ) : (
-                                        <Layers className="w-3 h-3" />
-                                      )}
-                                      <span>Visualize</span>
-                                    </button>
-                                  )}
-
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCopy(msg.id, msg.text)}
-                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-1.5 rounded-md whitespace-nowrap shrink-0"
-                                >
-                                  {copiedId === msg.id ? (
-                                    <>
-                                      <Check className="w-3 h-3 text-emerald-500" />
-                                      <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="w-3 h-3" />
-                                      <span>Copy</span>
-                                    </>
-                                  )}
-                                </button>
-
-                                {msg.id === lastModelMsgId && (
-                                  <>
-                                    {roadmap && !isRoadmapFinished && (
-                                      <button
-                                        type="button"
-                                        disabled={isSending || isTranscribing}
-                                        onClick={() =>
-                                          void sendMessage('Got it, continue to the next step.', [], false)
-                                        }
-                                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#315FE8] dark:text-blue-300 bg-[#EDF2FF] dark:bg-[#1D325E] hover:bg-[#DFE8FF] py-1 px-2 rounded-md whitespace-nowrap shrink-0 disabled:opacity-50"
-                                      >
-                                        <span>Next step</span>
-                                        <ArrowRight className="w-3 h-3" />
-                                      </button>
-                                    )}
-
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const next = !autoSpeak;
-                                        setAutoSpeak(next);
-                                        if (!next) stopAudioPlayback();
-                                      }}
-                                      className={`inline-flex items-center gap-1 text-[11px] font-semibold py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 ${
-                                        autoSpeak
-                                          ? 'text-[#315FE8] dark:text-blue-400 bg-[#EDF2FF] dark:bg-blue-500/15'
-                                          : 'text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white'
-                                      }`}
-                                      aria-pressed={autoSpeak}
-                                    >
-                                      <span>{autoSpeak ? 'Voice On' : 'Voice'}</span>
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={handleNewChat}
-                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 ml-auto"
-                                    >
-                                      <RotateCcw className="w-3 h-3" />
-                                      <span>New</span>
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-
-                            {isOnline && !isSending && msg.id === lastModelMsgId && (
-                              <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={Boolean(convertingKey)}
-                                  onClick={() => void handleTurnIntoFlashcards(msg.id, msg.text)}
-                                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-full border border-[#E2E8F2] dark:border-[#24324D] bg-white dark:bg-[#131C31] hover:border-[#315FE8] text-xs font-semibold text-[#172033] dark:text-white disabled:opacity-50"
-                                >
-                                  {convertingKey === `fc-${msg.id}` ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#315FE8]" />
-                                  ) : (
-                                    <Layers className="w-3.5 h-3.5 text-[#315FE8]" />
-                                  )}
-                                  <span>Turn into Flashcards</span>
+                                  <span>{autoSpeak ? 'Voice On' : 'Voice'}</span>
                                 </button>
 
                                 <button
                                   type="button"
-                                  disabled={Boolean(convertingKey)}
-                                  onClick={() => void handleTurnIntoQuiz(msg.id, msg.text)}
-                                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-full border border-[#E2E8F2] dark:border-[#24324D] bg-white dark:bg-[#131C31] hover:border-[#315FE8] text-xs font-semibold text-[#172033] dark:text-white disabled:opacity-50"
+                                  onClick={handleNewChat}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-1.5 rounded-md whitespace-nowrap shrink-0 ml-auto"
                                 >
-                                  {convertingKey === `quiz-${msg.id}` ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7954C7]" />
-                                  ) : (
-                                    <GraduationCap className="w-3.5 h-3.5 text-[#7954C7]" />
-                                  )}
-                                  <span>Quiz Me</span>
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>New</span>
                                 </button>
-                              </div>
+                              </>
                             )}
                           </div>
                         </div>
@@ -1908,68 +1632,45 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
 
                   return (
                     <div key={lmsg.id} className="flex justify-start">
-                      <div className="w-full max-w-[96%] sm:max-w-[92%] flex items-start gap-2.5 sm:gap-3">
-                        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-[10px] bg-[#EDF2FF] dark:bg-[#1A2D55] border border-[#DCE5FD] dark:border-[#2C467A] text-[#315FE8] dark:text-[#60A5FA] flex items-center justify-center shrink-0 mt-0.5">
-                          <Sparkles className="w-4 h-4" />
-                        </div>
-                        <div className="flex-1 min-w-0 rounded-[6px_20px_20px_20px] bg-[#F4F6FB] dark:bg-[#131D33] border border-[#EAEFF7] dark:border-[#22304D] px-4 py-3 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA]">
-                              <span>Pro Live Tutor</span>
-                              {lmsg.isPartial && (
-                                <span className="text-[#64748B] dark:text-slate-400 font-normal">
-                                  {isTutorSpeaking ? '· speaking...' : '· responding...'}
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1">
-                              {liveTutorSettings.visualExplanations &&
-                                !lmsg.visualRectify &&
-                                !lmsg.isPartial &&
-                                lmsg.text &&
-                                isOnline && (
-                                  <button
-                                    type="button"
-                                    disabled={visualLoadingId === lmsg.id}
-                                    onClick={() => void handleVisualizeLiveMessage(lmsg)}
-                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] py-1 px-1.5 rounded-md disabled:opacity-50"
-                                  >
-                                    {visualLoadingId === lmsg.id ? (
-                                      <Loader2 className="w-3 h-3 animate-spin" />
-                                    ) : (
-                                      <Layers className="w-3 h-3" />
-                                    )}
-                                    <span>Visualize</span>
-                                  </button>
-                                )}
-                              <button
-                                type="button"
-                                onClick={() => void handleCopy(lmsg.id, lmsg.text)}
-                                aria-label="Copy live response"
-                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-1.5 rounded-md"
-                              >
-                                {copiedId === lmsg.id ? (
-                                  <Check className="w-3 h-3 text-emerald-500" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
-                              </button>
-                            </div>
+                      <div className="w-full py-0.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA]">
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Pro Live Tutor</span>
+                            {lmsg.isPartial && (
+                              <span className="text-[#64748B] dark:text-slate-400 font-normal">
+                                {isTutorSpeaking ? '· speaking...' : '· responding...'}
+                              </span>
+                            )}
                           </div>
-
-                          {lmsg.text && (
-                            <div className="text-[13px] sm:text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
-                              <MathContent variant="prose">{lmsg.text}</MathContent>
-                            </div>
-                          )}
-
-                          {lmsg.visualRectify && (
-                            <VisualExplanationCard
-                              result={lmsg.visualRectify}
-                              snapshotPreviewUrl={lmsg.snapshotPreviewUrl}
-                            />
-                          )}
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopy(lmsg.id, lmsg.text)}
+                              aria-label="Copy live response"
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#69758B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white py-1 px-1.5 rounded-md"
+                            >
+                              {copiedId === lmsg.id ? (
+                                <Check className="w-3 h-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
                         </div>
+
+                        {lmsg.text && (
+                          <div className="text-[13px] sm:text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
+                            <MathContent variant="prose">{lmsg.text}</MathContent>
+                          </div>
+                        )}
+
+                        {lmsg.visualRectify && (
+                          <VisualExplanationCard
+                            result={lmsg.visualRectify}
+                            snapshotPreviewUrl={lmsg.snapshotPreviewUrl}
+                          />
+                        )}
                       </div>
                     </div>
                   );
@@ -2040,10 +1741,8 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
             )}
 
             {isSending && (
-              <div className="flex items-center gap-2.5 text-xs font-semibold text-[#69758B] dark:text-slate-400">
-                <div className="w-7 h-7 rounded-[10px] bg-[#EDF2FF] dark:bg-[#1A2D55] text-[#315FE8] flex items-center justify-center shrink-0">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                </div>
+              <div className="flex items-center gap-2 text-xs font-medium text-[#69758B] dark:text-slate-400 py-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#315FE8] shrink-0" />
                 <span>Preparing explanation...</span>
               </div>
             )}
@@ -2122,7 +1821,7 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
             className="relative shrink-0 border-t border-[#E7EBF3] dark:border-[#1E2B45] bg-white dark:bg-[#0D1425] lg:dark:bg-[#131C31] px-3 sm:px-5 pt-2.5 pb-2.5 sm:pb-3.5 space-y-2"
           >
 
-            {/* + Popover: Attachments, Live Vision & Memory, Study Modes */}
+            {/* + Popover: Attachments & Study Modes */}
             {isToolMenuOpen && (
               <div
                 role="menu"
@@ -2165,66 +1864,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                     <span className="block text-xs font-bold">Attach File</span>
                     <span className="block text-[10px] text-[#748097] dark:text-slate-400">
                       PDF (up to 2.2 MB) or TXT note
-                    </span>
-                  </div>
-                </button>
-
-                <div className="pt-1 mt-1 border-t border-[#E7EBF3] dark:border-[#24324D]">
-                  <div className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#748097] dark:text-slate-400">
-                    Live Vision &amp; Memory
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsToolMenuOpen(false);
-                    handleToggleScreenAwareness();
-                  }}
-                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-[#1E2B48]"
-                >
-                  {liveTutorSettings.screenAwareness ? (
-                    <Eye className="w-4 h-4 text-[#315FE8] shrink-0" />
-                  ) : (
-                    <EyeOff className="w-4 h-4 text-[#748097] shrink-0" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold">Screen Awareness</span>
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
-                          liveTutorSettings.screenAwareness
-                            ? 'bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-200'
-                            : 'bg-[#F0F2F7] dark:bg-[#1A253B] text-[#748097]'
-                        }`}
-                      >
-                        {liveTutorSettings.screenAwareness ? 'ON' : 'OFF'}
-                      </span>
-                    </div>
-                    <span className="block text-[10px] text-[#748097] dark:text-slate-400">
-                      Share visible Pro page while live
-                    </span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsToolMenuOpen(false);
-                    setIsMemoryModalOpen(true);
-                  }}
-                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] text-[#172033] dark:text-slate-200 hover:bg-[#F5F7FB] dark:hover:bg-[#1E2B48]"
-                >
-                  <Brain className="w-4 h-4 text-[#315FE8] shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold">Learning Memories</span>
-                      <span className="text-[10px] font-bold tabular-nums text-[#748097] dark:text-slate-400">
-                        {memories.length + pendingMemorySuggestions.length}
-                      </span>
-                    </div>
-                    <span className="block text-[10px] text-[#748097] dark:text-slate-400">
-                      Inspect, edit, or clear saved facts
                     </span>
                   </div>
                 </button>
@@ -2420,9 +2059,9 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                   disabled={isSending || isTranscribing}
                   aria-haspopup="menu"
                   aria-expanded={isToolMenuOpen}
-                  aria-label="Add photo, file, screen awareness, or study tool"
+                  aria-label="Add photo, file, or study tool"
                   className={`w-9 h-9 inline-flex items-center justify-center rounded-full transition-colors shrink-0 disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40 ${
-                    selectedTool !== 'auto' || isToolMenuOpen || liveTutorSettings.screenAwareness
+                    selectedTool !== 'auto' || isToolMenuOpen
                       ? 'text-[#315FE8] bg-[#EDF2FF] dark:bg-[#1D325E] dark:text-blue-300'
                       : 'text-[#172033] dark:text-slate-200 hover:bg-[#EDF2FF]/70 dark:hover:bg-[#1D2D50] hover:text-[#315FE8]'
                   }`}
@@ -2599,11 +2238,11 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
             </div>
           </div>
 
-          {/* Live Vision & Persistent Memory Card */}
+          {/* Live Voice Selection Card */}
           <div className="rounded-[16px] bg-white dark:bg-[#131C31] border border-[#E7EBF3] dark:border-[#24324D] p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <b className="text-[11px] font-extrabold text-[#172033] dark:text-white">
-                Live Vision &amp; Memory
+                Live Voice
               </b>
               <Sparkles className="w-3.5 h-3.5 text-[#315FE8]" />
             </div>
@@ -2621,42 +2260,6 @@ export function StudyMode({ onOpenFlashcards, onOpenQuiz }: StudyModeProps) {
                 </option>
               ))}
             </select>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={liveTutorSettings.screenAwareness}
-              onClick={handleToggleScreenAwareness}
-              className={`w-full py-2 px-2.5 rounded-[9px] border text-[11px] font-semibold flex items-center justify-between transition-colors ${
-                liveTutorSettings.screenAwareness
-                  ? 'border-[#315FE8] bg-[#EDF2FF] dark:bg-[#1A2D55] text-[#192D5A] dark:text-blue-200'
-                  : 'border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628] text-[#536078] dark:text-slate-300'
-              }`}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                {liveTutorSettings.screenAwareness ? (
-                  <Eye className="w-3.5 h-3.5 text-[#315FE8]" />
-                ) : (
-                  <EyeOff className="w-3.5 h-3.5" />
-                )}
-                <span>Screen Awareness</span>
-              </span>
-              <span className="font-bold">{liveTutorSettings.screenAwareness ? 'ON' : 'OFF'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsMemoryModalOpen(true)}
-              className="w-full py-2 px-2.5 rounded-[9px] border border-[#E7EBF3] dark:border-[#24324D] bg-[#FAFBFD] dark:bg-[#0E1628] hover:border-[#315FE8] text-[11px] font-semibold text-[#172033] dark:text-slate-200 flex items-center justify-between transition-colors"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <Brain className="w-3.5 h-3.5 text-[#315FE8]" />
-                <span>Memories</span>
-              </span>
-              <span className="tabular-nums text-[10px] font-bold text-[#748097] dark:text-slate-400">
-                {memories.length + pendingMemorySuggestions.length}
-              </span>
-            </button>
           </div>
 
           {/* Keep Source Close */}
