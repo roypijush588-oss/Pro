@@ -7,7 +7,6 @@ import {
   Loader2,
   Edit3,
   Save,
-  MoreVertical,
   Trash2,
   X,
   Download,
@@ -15,6 +14,8 @@ import {
   RotateCcw,
   Layers,
   GraduationCap,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { MathContent } from './MathContent';
 import {
@@ -39,7 +40,6 @@ import {
   splitTextIntoSpeechChunks,
 } from '../lib/speechText';
 import html2pdf from 'html2pdf.js';
-import { IconButton } from './ui/Button';
 import { renderOriginIcon } from './HistoryView';
 import { cn } from '../lib/utils';
 
@@ -78,7 +78,6 @@ export function NoteView({
   const [editedTitle, setEditedTitle] = useState('');
   const [editedSummary, setEditedSummary] = useState('');
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
-  const [showMenu, setShowMenu] = useState(false);
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [convertingAction, setConvertingAction] = useState<'flashcards' | 'quiz' | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -118,7 +117,6 @@ export function NoteView({
   useEffect(() => {
     setIsEditing(false);
     setIsConfirmingDelete(false);
-    setShowMenu(false);
     setLastSavedAt(null);
     return () => {
       stopAudioPlayback();
@@ -282,7 +280,6 @@ export function NoteView({
     const originalIndex = notes.findIndex((n) => n.id === target.id);
     stopAudioPlayback();
     setIsConfirmingDelete(false);
-    setShowMenu(false);
     deleteNote(target.id);
     addToast({
       title: 'Removed from library',
@@ -471,7 +468,7 @@ export function NoteView({
       )}
     >
       {/* Header */}
-      <header className="flex flex-col xl:flex-row xl:items-center justify-between gap-3.5 pb-4 border-b border-[#E7EBF3] dark:border-[#24324D]">
+      <header className="pb-4 border-b border-[#E7EBF3] dark:border-[#24324D]">
         <div className="space-y-1.5 min-w-0">
           {!embedded && onBack && (
             <button
@@ -528,156 +525,7 @@ export function NoteView({
             )}
           </div>
         </div>
-
-        <div className="flex items-center gap-2 flex-wrap print:hidden">
-          {origin === 'chat' && onResumeChat && (
-            <button
-              type="button"
-              onClick={() => onResumeChat(note.id)}
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-[10px] bg-[#315FE8] hover:bg-[#2448C7] text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Resume chat</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void handleTurnIntoFlashcards()}
-            disabled={Boolean(convertingAction) || !isOnline}
-            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#172033] dark:text-slate-100 hover:bg-[#F8FAFF] dark:hover:bg-[#1C2946] text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-          >
-            {convertingAction === 'flashcards' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#315FE8]" />
-            ) : (
-              <Layers className="w-3.5 h-3.5 text-[#315FE8]" />
-            )}
-            <span>Flashcards</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleTurnIntoQuiz()}
-            disabled={Boolean(convertingAction) || !isOnline}
-            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#172033] dark:text-slate-100 hover:bg-[#F8FAFF] dark:hover:bg-[#1C2946] text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-          >
-            {convertingAction === 'quiz' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7954C7]" />
-            ) : (
-              <GraduationCap className="w-3.5 h-3.5 text-[#7954C7] dark:text-violet-400" />
-            )}
-            <span>Mock exam</span>
-          </button>
-          <IconButton size="sm" label="Download PDF" onClick={downloadPDF}>
-            <Download className="w-4 h-4" />
-          </IconButton>
-          <IconButton
-            size="sm"
-            label={
-              isGeneratingAudio
-                ? 'Preparing voice (click to cancel)'
-                : isPlaying
-                  ? 'Stop reading aloud'
-                  : 'Read aloud'
-            }
-            active={isPlaying || isGeneratingAudio}
-            onClick={handleTTS}
-          >
-            {isGeneratingAudio ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : isPlaying ? (
-              <VolumeX className="w-4 h-4" />
-            ) : (
-              <Volume2 className="w-4 h-4" />
-            )}
-          </IconButton>
-          <button
-            type="button"
-            onClick={handleToggleEdit}
-            className={cn(
-              'inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 rounded-[10px] text-xs font-bold transition-colors whitespace-nowrap shrink-0 border',
-              isEditing
-                ? 'bg-[#EDF2FF] dark:bg-[#1D325E] border-[#8AA4F1] dark:border-[#3B82F6] text-[#315FE8] dark:text-blue-200'
-                : 'bg-white dark:bg-[#162038] border-[#D9E0EC] dark:border-[#24324D] text-[#172033] dark:text-slate-100 hover:bg-[#F8FAFF]'
-            )}
-          >
-            {isEditing ? <Save className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
-            <span>{isEditing ? 'Save changes' : 'Edit'}</span>
-          </button>
-
-          <IconButton
-            size="sm"
-            label="Delete note"
-            active={isConfirmingDelete}
-            onClick={() => setIsConfirmingDelete((prev) => !prev)}
-            className={cn(
-              isConfirmingDelete
-                ? 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/35'
-                : 'hover:text-rose-600 dark:hover:text-rose-400'
-            )}
-          >
-            <Trash2 className="w-4 h-4" />
-          </IconButton>
-
-          <div className="relative">
-            <IconButton
-              size="sm"
-              label="More view options"
-              onClick={() => setShowMenu(!showMenu)}
-            >
-              <MoreVertical className="w-4 h-4" />
-            </IconButton>
-            {showMenu && (
-              <div className="absolute right-0 mt-2 w-48 bg-white dark:bg-[#162038] rounded-xl shadow-lg border border-[#E7EBF3] dark:border-[#24324D] py-1 z-20">
-                <button
-                  type="button"
-                  className="w-full text-left px-4 py-2.5 text-xs font-semibold text-[#172033] dark:text-slate-100 hover:bg-[#F8FAFF] dark:hover:bg-[#1E2B48]"
-                  onClick={() => {
-                    setShowMenu(false);
-                    setIsFlatView((prev) => !prev);
-                  }}
-                >
-                  {isFlatView ? 'Disable Note Flat' : 'Enable Note Flat'}
-                </button>
-                <button
-                  type="button"
-                  className="w-full text-left px-4 py-2.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10"
-                  onClick={() => {
-                    setShowMenu(false);
-                    setIsConfirmingDelete(true);
-                  }}
-                >
-                  Delete
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
       </header>
-
-      {isConfirmingDelete && (
-        <div
-          role="alertdialog"
-          aria-label="Confirm delete"
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-200 dark:border-rose-500/35 bg-[#FFF0F2] dark:bg-rose-500/10 px-4 py-2.5 text-xs text-rose-800 dark:text-rose-200 print:hidden"
-        >
-          <span className="font-semibold">Delete this item from your library?</span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsConfirmingDelete(false)}
-              className="px-3 py-1.5 rounded-lg border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#172033] dark:text-slate-100 font-semibold"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleDeleteNote}
-              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold"
-            >
-              Delete
-            </button>
-          </div>
-        </div>
-      )}
 
       {audioError && (
         <div
@@ -810,24 +658,186 @@ export function NoteView({
         </div>
       </div>
 
-      {/* Editor / Library Footer matching pro_app_ui .note-editor-foot */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#E7EBF3] dark:border-[#24324D] pt-3 text-[10px] font-medium text-[#9AA4B5] dark:text-slate-400 print:hidden">
-        <span>
-          {hasUnsavedChanges
-            ? 'Unsaved changes — click Save changes when ready'
-            : lastSavedAt
-              ? `Saved locally at ${lastSavedAt}`
-              : 'All changes saved locally'}
-        </span>
-        <button
-          type="button"
-          onClick={handleToggleEdit}
-          className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-[9px] bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-200 text-[11px] font-bold hover:bg-[#DFE8FF] transition-colors"
-        >
-          {isEditing ? <Save className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
-          <span>{isEditing ? 'Save changes' : 'Edit note'}</span>
-        </button>
-      </div>
+      {/* Footer status & aesthetic action dock */}
+      <footer className="border-t border-[#E7EBF3] dark:border-[#24324D] pt-3.5 space-y-3 print:hidden">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-[11px] font-medium text-[#8C96A8] dark:text-slate-400">
+            {hasUnsavedChanges
+              ? 'Unsaved changes — tap Save changes when ready'
+              : lastSavedAt
+                ? `Saved locally at ${lastSavedAt}`
+                : 'All changes saved locally'}
+          </span>
+          <button
+            type="button"
+            onClick={handleToggleEdit}
+            className={cn(
+              'inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1.5 rounded-[10px] text-[11px] font-bold transition-colors shrink-0',
+              isEditing
+                ? 'bg-[#315FE8] text-white hover:bg-[#2448C7] shadow-[0_4px_12px_rgba(49,95,232,0.2)]'
+                : 'bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-200 hover:bg-[#DFE8FF] dark:hover:bg-[#243B6E]'
+            )}
+          >
+            {isEditing ? <Save className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
+            <span>{isEditing ? 'Save changes' : 'Edit note'}</span>
+          </button>
+        </div>
+
+        <div className="rounded-[16px] bg-[#F8FAFE] dark:bg-[#0E1628]/80 border border-[#E7EBF3] dark:border-[#24324D] p-2.5 sm:p-3 space-y-2.5">
+          {/* Primary actions */}
+          <div
+            className={cn(
+              'grid gap-2',
+              origin === 'chat' && onResumeChat
+                ? 'grid-cols-2 sm:grid-cols-3'
+                : 'grid-cols-2'
+            )}
+          >
+            {origin === 'chat' && onResumeChat && (
+              <button
+                type="button"
+                onClick={() => onResumeChat(note.id)}
+                className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-[12px] bg-[#315FE8] hover:bg-[#2448C7] text-white text-xs font-bold shadow-[0_6px_16px_rgba(49,95,232,0.2)] transition-all active:scale-[0.98]"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>Resume chat</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleTurnIntoFlashcards()}
+              disabled={Boolean(convertingAction) || !isOnline}
+              className="group inline-flex items-center justify-center gap-2 min-h-[42px] px-3 rounded-[12px] bg-white dark:bg-[#131C31] border border-[#E2E8F2] dark:border-[#24324D] hover:border-[#BFD0FA] dark:hover:border-[#3B82F6]/50 text-[#172033] dark:text-slate-100 text-xs font-bold shadow-[0_1px_3px_rgba(23,32,51,0.03)] transition-all active:scale-[0.98] disabled:opacity-50"
+            >
+              <span className="w-6 h-6 rounded-[8px] bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-400 inline-flex items-center justify-center shrink-0">
+                {convertingAction === 'flashcards' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Layers className="w-3.5 h-3.5" />
+                )}
+              </span>
+              <span className="truncate">Flashcards</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleTurnIntoQuiz()}
+              disabled={Boolean(convertingAction) || !isOnline}
+              className="group inline-flex items-center justify-center gap-2 min-h-[42px] px-3 rounded-[12px] bg-white dark:bg-[#131C31] border border-[#E2E8F2] dark:border-[#24324D] hover:border-[#D5C5F6] dark:hover:border-violet-500/50 text-[#172033] dark:text-slate-100 text-xs font-bold shadow-[0_1px_3px_rgba(23,32,51,0.03)] transition-all active:scale-[0.98] disabled:opacity-50"
+            >
+              <span className="w-6 h-6 rounded-[8px] bg-[#F3EEFF] dark:bg-violet-500/15 text-[#7954C7] dark:text-violet-400 inline-flex items-center justify-center shrink-0">
+                {convertingAction === 'quiz' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <GraduationCap className="w-3.5 h-3.5" />
+                )}
+              </span>
+              <span className="truncate">Mock exam</span>
+            </button>
+          </div>
+
+          {/* Secondary utilities */}
+          <div className="grid grid-cols-4 gap-1 border-t border-[#E7EBF3]/80 dark:border-[#24324D]/80 pt-2">
+            <button
+              type="button"
+              onClick={downloadPDF}
+              aria-label="Download PDF"
+              className="inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 min-h-[44px] sm:min-h-[36px] px-2 py-1.5 rounded-[10px] text-[11px] font-semibold text-[#566177] dark:text-slate-300 hover:bg-white dark:hover:bg-[#162038] hover:text-[#172033] dark:hover:text-white transition-colors"
+            >
+              <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span>Download</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleTTS}
+              aria-label={
+                isGeneratingAudio
+                  ? 'Preparing voice (click to cancel)'
+                  : isPlaying
+                    ? 'Stop reading aloud'
+                    : 'Read aloud'
+              }
+              className={cn(
+                'inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 min-h-[44px] sm:min-h-[36px] px-2 py-1.5 rounded-[10px] text-[11px] font-semibold transition-colors',
+                isPlaying || isGeneratingAudio
+                  ? 'bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-300'
+                  : 'text-[#566177] dark:text-slate-300 hover:bg-white dark:hover:bg-[#162038] hover:text-[#172033] dark:hover:text-white'
+              )}
+            >
+              {isGeneratingAudio ? (
+                <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin shrink-0" />
+              ) : isPlaying ? (
+                <VolumeX className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              ) : (
+                <Volume2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              )}
+              <span>{isGeneratingAudio ? 'Loading' : isPlaying ? 'Stop' : 'Listen'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsFlatView((prev) => !prev)}
+              aria-label={isFlatView ? 'Disable flat view' : 'Enable flat view'}
+              className={cn(
+                'inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 min-h-[44px] sm:min-h-[36px] px-2 py-1.5 rounded-[10px] text-[11px] font-semibold transition-colors',
+                isFlatView
+                  ? 'bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-300'
+                  : 'text-[#566177] dark:text-slate-300 hover:bg-white dark:hover:bg-[#162038] hover:text-[#172033] dark:hover:text-white'
+              )}
+            >
+              {isFlatView ? (
+                <Minimize2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              ) : (
+                <Maximize2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              )}
+              <span>{isFlatView ? 'Card' : 'Flat'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsConfirmingDelete((prev) => !prev)}
+              aria-label="Delete note"
+              className={cn(
+                'inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 min-h-[44px] sm:min-h-[36px] px-2 py-1.5 rounded-[10px] text-[11px] font-semibold transition-colors',
+                isConfirmingDelete
+                  ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  : 'text-[#64748B] dark:text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400'
+              )}
+            >
+              <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span>Delete</span>
+            </button>
+          </div>
+        </div>
+
+        {isConfirmingDelete && (
+          <div
+            role="alertdialog"
+            aria-label="Confirm delete"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] border border-rose-200 dark:border-rose-500/35 bg-[#FFF0F2] dark:bg-rose-500/10 px-4 py-2.5 text-xs text-rose-800 dark:text-rose-200"
+          >
+            <span className="font-semibold">Delete this item from your library?</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsConfirmingDelete(false)}
+                className="px-3 py-1.5 rounded-lg border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#162038] text-[#172033] dark:text-slate-100 font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteNote}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        )}
+      </footer>
     </div>
   );
 }

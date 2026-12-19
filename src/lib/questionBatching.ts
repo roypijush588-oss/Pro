@@ -1,4 +1,9 @@
 import { normalizeComparableAnswer } from './mathText';
+import {
+  detectMcqExplanationIssues,
+  normalizeMcqBundleNumerals,
+  reconcileMcqOptionAnswer,
+} from './mcqIntegrity';
 import type { PracticeQuestionItem } from './historyUtils';
 import type { MCQ, MockExamMode, MockQuestionKind } from '../store/useStore';
 
@@ -178,36 +183,7 @@ export function hasDuplicateOptions(options: string[]): boolean {
 }
 
 export function reconcileClientMcqAnswer(options: string[], rawAnswer: string): string | null {
-  if (!Array.isArray(options) || options.length !== 4) return null;
-  const answer = String(rawAnswer ?? '').trim();
-  if (!answer) return null;
-
-  const exactIdx = options.findIndex((opt) => opt.trim() === answer);
-  if (exactIdx >= 0) return options[exactIdx].trim();
-
-  const letterOnly = answer.match(/^\(?([A-Da-d])\)?(?:[.)])?$/);
-  if (letterOnly) {
-    const idx = letterOnly[1].toUpperCase().charCodeAt(0) - 65;
-    if (idx >= 0 && idx < options.length) {
-      return options[idx].trim();
-    }
-  }
-
-  const prefixed = answer.match(/^\(?([A-Da-d])\)?[.)]\s+(.+)$/);
-  if (prefixed) {
-    const idx = prefixed[1].toUpperCase().charCodeAt(0) - 65;
-    if (idx >= 0 && idx < options.length) {
-      const candidateBody = normalizeComparableAnswer(prefixed[2]);
-      if (candidateBody && candidateBody === normalizeComparableAnswer(options[idx])) {
-        return options[idx].trim();
-      }
-    }
-  }
-
-  const normAnswer = normalizeComparableAnswer(answer);
-  if (!normAnswer) return null;
-  const matched = options.find((opt) => normalizeComparableAnswer(opt) === normAnswer);
-  return matched ? matched.trim() : null;
+  return reconcileMcqOptionAnswer(options, rawAnswer);
 }
 
 function normalizeDifficultyValue(raw: unknown): 'Easy' | 'Medium' | 'Hard' {
@@ -247,7 +223,30 @@ export function validatePracticeMcqCandidate(
     return null;
   }
 
-  const stemKey = normalizeQuestionStemKey(text);
+  const normalizedBundle = normalizeMcqBundleNumerals({
+    text,
+    options: rawOptions.map((o) => o.trim()),
+    answer: resolvedAnswer,
+    explanation,
+  });
+  const finalOptions = normalizedBundle.options ?? rawOptions.map((o) => o.trim());
+  const finalExplanation = normalizedBundle.explanation ?? explanation;
+
+  if (hasDuplicateOptions(finalOptions)) {
+    return null;
+  }
+
+  const integrity = detectMcqExplanationIssues({
+    text: normalizedBundle.text,
+    options: finalOptions,
+    answer: normalizedBundle.answer,
+    explanation: finalExplanation,
+  });
+  if (!integrity.isValid) {
+    return null;
+  }
+
+  const stemKey = normalizeQuestionStemKey(normalizedBundle.text);
   if (!stemKey || seenStems.has(stemKey)) {
     return null;
   }
@@ -259,10 +258,10 @@ export function validatePracticeMcqCandidate(
 
   return {
     id: String(item.id ?? '').trim() || `practice-q-${seenStems.size}`,
-    text,
-    options: rawOptions.map((o) => o.trim()),
-    answer: resolvedAnswer,
-    explanation,
+    text: normalizedBundle.text,
+    options: finalOptions,
+    answer: normalizedBundle.answer,
+    explanation: finalExplanation,
     difficulty,
     topic,
   };
@@ -337,14 +336,37 @@ export function validateMockExamQuestionCandidate(
     if (!resolvedAnswer) {
       return null;
     }
+    const normalizedBundle = normalizeMcqBundleNumerals({
+      text: question,
+      options: rawOptions.map((o) => o.trim()),
+      answer: resolvedAnswer,
+      explanation: explanation || `Correct option: ${resolvedAnswer}.`,
+    });
+    const finalOptions = normalizedBundle.options ?? rawOptions.map((o) => o.trim());
+    const finalExplanation = normalizedBundle.explanation ?? (explanation || `Correct option: ${normalizedBundle.answer}.`);
+
+    if (hasDuplicateOptions(finalOptions)) {
+      return null;
+    }
+
+    const integrity = detectMcqExplanationIssues({
+      text: normalizedBundle.text,
+      options: finalOptions,
+      answer: normalizedBundle.answer,
+      explanation: finalExplanation,
+    });
+    if (!integrity.isValid) {
+      return null;
+    }
+
     seenStems.add(stemKey);
     return {
       id: String(item.id ?? '').trim() || `mcq-${seenStems.size}`,
       kind: 'mcq',
-      question,
-      options: rawOptions.map((o) => o.trim()),
-      correctAnswer: resolvedAnswer,
-      explanation: explanation || `Correct option: ${resolvedAnswer}.`,
+      question: normalizedBundle.text,
+      options: finalOptions,
+      correctAnswer: normalizedBundle.answer,
+      explanation: finalExplanation,
       marks: safeMarks,
       topic,
       difficulty,
@@ -400,7 +422,7 @@ export function buildPracticeBatchPrompt(params: {
     `Generate exactly ${count} MCQs only for this batch.`,
     `Strict curriculum scope: WBBSE Class 10 Madhyamik preparation only. Do not include content outside Class 10 Madhyamik.`,
     `Batch metadata: Batch ${params.batchNumber} of ${params.totalBatches}${attemptSuffix}. Cover fresh concepts not used in earlier batches.`,
-    `Quality rules: Return category id "mcq" with ${count} multiple-choice questions. Every MCQ must have a clear question, exactly 4 distinct options, an answer string matching one of the 4 options verbatim, a meaningful explanation, difficulty ("Easy" | "Medium" | "Hard"), and a relevant topic.`,
+    `Quality rules: Return category id "mcq" with ${count} multiple-choice questions. For every MCQ: (1) Solve and verify the question step-by-step first and write a clean, concise "explanation" BEFORE emitting "answer" (no rambling, no self-contradiction, no "option missing" notes). (2) Ensure the verified answer exists verbatim among the 4 distinct options. (3) Use standard English digits (0-9) consistently across question, options, answer, and explanation — never mix Bengali (০-৯) and English (0-9) digits. (4) Wrap all LaTeX formulas (such as \\frac{a}{b}) in $...$. (5) Include difficulty ("Easy" | "Medium" | "Hard") and a relevant topic.`,
     excludeBlock.trim(),
     clippedSource
       ? `Study material / topic:\n${clippedSource}`
@@ -458,7 +480,8 @@ export function buildMockExamBatchPrompt(params: {
     ]
       .filter(Boolean)
       .join(', ')}.
-- For "mcq": include EXACTLY 4 distinct options and match "answer" verbatim to one option.
+- For "mcq": include EXACTLY 4 distinct options, solve and verify BEFORE choosing the answer, write a clean concise "explanation" (never rambling or admitting a wrong/missing option), and match "answer" verbatim to the verified correct option.
+- For ALL math/numeric expressions, options, and answers, ALWAYS use standard English digits (0-9) consistently — never switch to Bengali digits (০-৯). Wrap LaTeX formulas like $\\frac{a}{b}$ inside $...$.
 - For "vsa", "sa", and "la": set "options": [] (NOT an MCQ), provide a complete board-standard model answer in "answer", and provide key marking points in "explanation".
 - Include accurate "topic" and "difficulty" ("Easy" | "Medium" | "Hard") on every question.`,
     excludeBlock.trim(),

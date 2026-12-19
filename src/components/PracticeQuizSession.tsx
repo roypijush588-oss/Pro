@@ -11,6 +11,11 @@ import {
 } from 'lucide-react';
 import type { PracticeQuestionItem } from '../lib/historyUtils';
 import { normalizeComparableAnswer } from '../lib/mathText';
+import {
+  detectMcqExplanationIssues,
+  normalizeMcqBundleNumerals,
+  reconcileMcqOptionAnswer,
+} from '../lib/mcqIntegrity';
 import { MathContent } from './MathContent';
 import { PrimaryButton, SecondaryButton } from './ui/Button';
 import { cn } from '../lib/utils';
@@ -35,11 +40,17 @@ export function isPracticeMcqOptionMatch(option: string, answer: string, index: 
   if (normOption && normAnswer && normOption === normAnswer) {
     return true;
   }
-  const letterMatch = answer.trim().match(/^([A-Da-d])(?:[.)])?$/);
+  const letterMatch = answer.trim().match(/^(?:option\s+)?\(?([A-Da-d])\)?(?:[.)])?$/i);
   if (letterMatch && letterMatch[1].toUpperCase() === String.fromCharCode(65 + index)) {
     return true;
   }
   return false;
+}
+
+function normalizeQuizQuestionsForDisplay(items: PracticeQuestionItem[]): PracticeQuestionItem[] {
+  return items.map((q) =>
+    q.options && q.options.length > 0 ? normalizeMcqBundleNumerals(q) : q
+  );
 }
 
 export function PracticeQuizSession({
@@ -51,7 +62,9 @@ export function PracticeQuizSession({
   resetSignal = 0,
   variant = 'card',
 }: PracticeQuizSessionProps) {
-  const [activeQuestions, setActiveQuestions] = useState<PracticeQuestionItem[]>(questions);
+  const [activeQuestions, setActiveQuestions] = useState<PracticeQuestionItem[]>(() =>
+    normalizeQuizQuestionsForDisplay(questions)
+  );
   const [currentIndex, setCurrentIndex] = useState(0);
   const [userAnswer, setUserAnswer] = useState('');
   const [isSubmitted, setIsSubmitted] = useState(false);
@@ -64,7 +77,7 @@ export function PracticeQuizSession({
   const [lastIsCorrect, setLastIsCorrect] = useState<boolean | null>(null);
 
   const resetProgress = (nextQuestions: PracticeQuestionItem[] = questions) => {
-    setActiveQuestions(nextQuestions);
+    setActiveQuestions(normalizeQuizQuestionsForDisplay(nextQuestions));
     setCurrentIndex(0);
     setUserAnswer('');
     setIsSubmitted(false);
@@ -99,13 +112,31 @@ export function PracticeQuizSession({
     setUserAnswer(option);
   };
 
+  const currentQIntegrity =
+    currentQ && currentQ.options && currentQ.options.length === 4
+      ? detectMcqExplanationIssues({
+          text: currentQ.text,
+          options: currentQ.options,
+          answer: currentQ.answer,
+          explanation: currentQ.explanation,
+        })
+      : null;
+
+  const hasBrokenAnswerKey = Boolean(
+    currentQ &&
+      currentQ.options &&
+      currentQ.options.length > 0 &&
+      (!reconcileMcqOptionAnswer(currentQ.options, currentQ.answer) ||
+        (currentQIntegrity && !currentQIntegrity.isValid))
+  );
+
   const handleSubmit = () => {
     if (!userAnswer.trim() || !currentQ) return;
 
     setIsSubmitted(true);
 
     const isMcq = Boolean(currentQ.options && currentQ.options.length > 0);
-    if (!isMcq) {
+    if (!isMcq || hasBrokenAnswerKey) {
       setLastIsCorrect(null);
       return;
     }
@@ -275,7 +306,7 @@ export function PracticeQuizSession({
               let letterStyle =
                 'bg-[#F2F4F8] dark:bg-[#162038] text-[#8390A4] dark:text-slate-300';
 
-              if (isSubmitted) {
+              if (isSubmitted && !hasBrokenAnswerKey) {
                 if (isCorrect) {
                   optStyle =
                     'bg-[#EFF8F3] dark:bg-emerald-500/15 border-[#82C5A5] dark:border-emerald-500/50 text-[#187B62] dark:text-emerald-200';
@@ -317,8 +348,10 @@ export function PracticeQuizSession({
                       <MathContent variant="inline">{opt}</MathContent>
                     </span>
                   </div>
-                  {isSubmitted && isCorrect && <CheckCircle2 className="w-4 h-4 shrink-0" />}
-                  {isSubmitted && isSelected && !isCorrect && (
+                  {isSubmitted && !hasBrokenAnswerKey && isCorrect && (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  )}
+                  {isSubmitted && !hasBrokenAnswerKey && isSelected && !isCorrect && (
                     <XCircle className="w-4 h-4 shrink-0" />
                   )}
                 </button>
@@ -341,26 +374,46 @@ export function PracticeQuizSession({
           <div
             className={cn(
               'mt-[13px] px-[12px] py-[11px] rounded-[10px] text-[10px] space-y-1.5',
-              lastIsCorrect === false
-                ? 'bg-[#FFF0F2] dark:bg-rose-500/15 text-[#9C414C] dark:text-rose-200'
-                : 'bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#236C58] dark:text-emerald-200'
+              hasBrokenAnswerKey
+                ? 'bg-[#FFF8EB] dark:bg-amber-500/15 text-[#9A5B13] dark:text-amber-200'
+                : lastIsCorrect === false
+                  ? 'bg-[#FFF0F2] dark:bg-rose-500/15 text-[#9C414C] dark:text-rose-200'
+                  : 'bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#236C58] dark:text-emerald-200'
             )}
           >
-            <div className="font-bold">
-              {lastIsCorrect === true
-                ? 'Correct.'
-                : lastIsCorrect === false
-                  ? 'Not quite.'
-                  : 'Model Answer & Explanation:'}{' '}
-              <span className="font-normal">
-                <MathContent variant="inline">{currentQ.explanation}</MathContent>
-              </span>
-            </div>
-            {(!currentQ.options || currentQ.options.length === 0) && (
-              <div className="pt-1 border-t border-black/10 dark:border-white/10">
-                <b>Model Answer: </b>
-                <MathContent variant="inline">{currentQ.answer}</MathContent>
+            {hasBrokenAnswerKey ? (
+              <div className="space-y-1">
+                <div className="font-bold">
+                  Answer key review needed.{' '}
+                  <span className="font-normal">
+                    This saved question has an inconsistent or missing-option answer key, so it was not scored. Regenerate this set for a verified answer.
+                  </span>
+                </div>
+                {currentQ.explanation && (
+                  <div className="font-normal opacity-90 pt-1 border-t border-black/10 dark:border-white/10">
+                    <MathContent variant="inline">{currentQ.explanation}</MathContent>
+                  </div>
+                )}
               </div>
+            ) : (
+              <>
+                <div className="font-bold">
+                  {lastIsCorrect === true
+                    ? 'Correct.'
+                    : lastIsCorrect === false
+                      ? 'Not quite.'
+                      : 'Model Answer & Explanation:'}{' '}
+                  <span className="font-normal">
+                    <MathContent variant="inline">{currentQ.explanation}</MathContent>
+                  </span>
+                </div>
+                {(!currentQ.options || currentQ.options.length === 0) && (
+                  <div className="pt-1 border-t border-black/10 dark:border-white/10">
+                    <b>Model Answer: </b>
+                    <MathContent variant="inline">{currentQ.answer}</MathContent>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

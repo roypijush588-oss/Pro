@@ -19,6 +19,11 @@ import {
   runPostSubmitWrittenEvaluation,
 } from '../src/lib/examEvaluation.ts';
 import { sanitizePersistedQuizSets } from '../src/store/useStore.ts';
+import { normalizeMathText } from '../src/lib/mathText.ts';
+import {
+  detectMcqExplanationIssues,
+  normalizeMcqBundleNumerals,
+} from '../src/lib/mcqIntegrity.ts';
 
 function makeMockMcq(index: number, topic = 'Quadratic Equations') {
   return {
@@ -376,3 +381,81 @@ test('sanitizePersistedQuizSets: keeps legacy MCQ-only papers and new mixed pape
   assert.equal(hydrated[1].questions[0].kind, 'la');
   assert.equal(hydrated[1].questions[0].marks, 5);
 });
+
+test('MCQ integrity regressions: numeral consistency, bare LaTeX wrapping, contradictory answers, and missing-option fake answers', () => {
+  // Screenshot 6: English numerals in question with Bengali numerals in options -> consistent ASCII 0-9
+  const normalizedNum = normalizeMcqBundleNumerals({
+    text: 'নিচের কোন সংখ্যাটিকে $3, 5$ এবং $12$-এর সঙ্গে যোগ করলে যোগফলগুলি সমানুপাতী হবে?',
+    options: ['২', '৩', '৪', '৫'],
+    answer: '৩',
+    explanation: 'সংখ্যাটি $3$।',
+  });
+  assert.deepEqual(normalizedNum.options, ['2', '3', '4', '5']);
+  assert.equal(normalizedNum.answer, '3');
+
+  // Bengali <-> English matching works cleanly
+  assert.equal(reconcileClientMcqAnswer(['2', '3', '4', '5'], '৩'), '3');
+  assert.equal(reconcileClientMcqAnswer(['$\\frac{5}{4}$', '3 : 4', '4 : 3', '1 : 1'], '5/4'), '$\\frac{5}{4}$');
+
+  // Screenshot 2: bare LaTeX options without $ delimiters get wrapped for KaTeX rendering
+  assert.equal(
+    normalizeMathText('\\frac{a+b}{b} = \\frac{c+d}{d}'),
+    '$\\frac{a+b}{b} = \\frac{c+d}{d}$'
+  );
+  assert.equal(
+    normalizeMathText('\\frac{a-b}{b} = \\frac{c-d}{d}'),
+    '$\\frac{a-b}{b} = \\frac{c-d}{d}$'
+  );
+
+  // Screenshot 1: explanation concludes "উত্তরপদটি 3 হবে" while marked answer is 4/3 -> rejected
+  const s1 = detectMcqExplanationIssues({
+    text: 'যদি কোনো অনুপাতের পূর্বপদ 2 এবং ব্যস্ত অনুপাতটি $\\frac{3}{2} : 1$ হয়, তবে উত্তরপদটি কত?',
+    options: ['3', '$\\frac{4}{3}$', '$\\frac{3}{4}$', '2'],
+    answer: '$\\frac{4}{3}$',
+    explanation:
+      'এখানে ব্যস্ত অনুপাত $\\frac{3}{2} : 1$ অর্থাৎ মূল অনুপাতটি $1 : \\frac{3}{2} = 2 : 3$। তাহলে পূর্বপদ 2 হলে উত্তরপদটি 3 হবে।',
+  });
+  assert.equal(s1.isValid, false);
+
+  // Screenshot 5: explanation concludes "অনুপাতটি হলো 5/4 বা 5 : 4" while marked answer is 3 : 4 -> rejected
+  const s5 = detectMcqExplanationIssues({
+    text: 'যদি $\\frac{a}{2} = \\frac{b}{3} = \\frac{c}{4}$ হয়, তবে $2a - b + c : c$-এর মান কত?',
+    options: ['3 : 4', '5 : 4', '4 : 3', '1 : 1'],
+    answer: '3 : 4',
+    explanation:
+      'ধরি, $\\frac{a}{2} = \\frac{b}{3} = \\frac{c}{4} = k$। এখন, $2a - b + c = 5k$ এবং $c = 4k$। অনুপাতটি হলো $\\frac{5k}{4k} = \\frac{5}{4}$ বা $5 : 4$।',
+  });
+  assert.equal(s5.isValid, false);
+  assert.equal(s5.mismatchedOption, '5 : 4');
+
+  // Screenshot 3: explanation solves x = 16 (not in options) and admits option mismatch -> rejected
+  const s3 = detectMcqExplanationIssues({
+    text: 'যদি কোনো অনুপাতের পূর্বপদ 5 এবং উত্তরপদ 12 হয়, তবে অনুপাতটির সঙ্গে কোন সংখ্যা যোগ করলে নতুন অনুপাত $3 : 4$ হবে?',
+    options: ['8', '4', '6', '5'],
+    answer: '8',
+    explanation:
+      'ধরি সংখ্যাটি $x$। $\\frac{5+x}{12+x} = \\frac{3}{4} \\Rightarrow x = 16$। বিকল্প সংশোধন সাপেক্ষে সঠিক উত্তর 16 হয়। সঠিক উত্তর 16।',
+  });
+  assert.equal(s3.isValid, false);
+
+  // Screenshot 4: rambling self-contradicting explanation -> rejected
+  const s4 = detectMcqExplanationIssues({
+    text: 'কোন সংখ্যার সঙ্গে 7 যোগ করলে অনুপাতটি $2 : 3$ হবে, যদি সংখ্যা দুটি 5 ও 11 হয়?',
+    options: ['1', '2', '3', '4'],
+    answer: '1',
+    explanation:
+      'ভুল, বিকল্প মেলানোর জন্য সাধারণ পদ্ধতি... অপশনে 7 নেই, তাই প্রশ্নটি অন্যভাবে... যাই হোক, সঠিক হিসাব অনুযায়ী এখানে সঠিক উত্তর 1 হবে।',
+  });
+  assert.equal(s4.isValid, false);
+
+  // Clean, consistent, valid MCQ passes
+  const valid = detectMcqExplanationIssues({
+    text: 'যদি $\\frac{a}{2} = \\frac{b}{3} = \\frac{c}{4}$ হয়, তবে $2a - b + c : c$-এর মান কত?',
+    options: ['3 : 4', '5 : 4', '4 : 3', '1 : 1'],
+    answer: '5 : 4',
+    explanation:
+      'ধরি, $\\frac{a}{2} = \\frac{b}{3} = \\frac{c}{4} = k$। তাহলে $a = 2k, b = 3k, c = 4k$। অতএব $2a - b + c = 4k - 3k + 4k = 5k$। সুতরাং অনুপাতটি হলো $5 : 4$।',
+  });
+  assert.equal(valid.isValid, true);
+});
+

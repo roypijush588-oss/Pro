@@ -3,7 +3,11 @@
  * so remark-math + rehype-katex + remark-gfm render formulas, headings, lists, and tables consistently.
  */
 
+import { bengaliDigitsToAscii, normalizeMathExpressionForComparison } from './mcqIntegrity.ts';
+
 const CODE_SEGMENT_RE = /(```[\s\S]*?```|`[^`\n]+`)/g;
+const BARE_LATEX_COMMAND_RE =
+  /\\(?:d?frac|tfrac|cfrac|sqrt|times|div|pm|mp|neq|leq|geq|approx|equiv|implies|iff|cdot|theta|alpha|beta|gamma|delta|epsilon|phi|psi|omega|pi|sigma|lambda|mu|infty|sum|prod|int|lim|sin|cos|tan|cot|sec|csc|log|ln|binom|text|vec|hat|bar)\b/;
 
 /**
  * Normalizes math delimiters and Markdown block spacing outside code blocks:
@@ -93,6 +97,16 @@ export function normalizeMathText(input: string): string {
         '$1 $2'
       );
 
+      // Wrap standalone/bare LaTeX math expressions that omitted $...$ delimiters
+      // (e.g. MCQ options like "\frac{a+b}{b} = \frac{c+d}{d}").
+      if (!text.includes('$') && !text.includes('\n') && BARE_LATEX_COMMAND_RE.test(text)) {
+        const trimmedBare = text.trim();
+        // Only auto-wrap when the string is purely mathematical/ASCII (no prose scripts like Bengali/Hindi)
+        if (trimmedBare && !/[\u0980-\u09FF\u0900-\u097F]/.test(trimmedBare)) {
+          text = `$${trimmedBare}$`;
+        }
+      }
+
       // Promote standalone single-dollar equation lines in multiline prose (e.g. "standard form:\n$ax^2 + bx + c = 0$\nwhere...")
       // to display math blocks while leaving single-line inline expressions (MCQ options, badges) untouched.
       if (text.includes('\n')) {
@@ -142,10 +156,5 @@ export function normalizeMathText(input: string): string {
  * ("A. ", "B) ") do not break equality checks across Practice / Question Bank / Exam Booster.
  */
 export function normalizeComparableAnswer(value: string): string {
-  return value
-    .replace(/^(?:[A-Da-d])[.)]\s+/, '')
-    .replace(/\\\(|\\\)/g, '$')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+  return bengaliDigitsToAscii(normalizeMathExpressionForComparison(value));
 }

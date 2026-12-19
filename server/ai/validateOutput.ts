@@ -13,6 +13,12 @@ import type {
   VisualRectifyKind,
   VisualRectifyResult,
 } from "../../src/types/liveTutor.ts";
+import {
+  detectMcqExplanationIssues,
+  normalizeMathExpressionForComparison,
+  normalizeMcqBundleNumerals,
+  reconcileMcqOptionAnswer,
+} from "../../src/lib/mcqIntegrity.ts";
 
 export interface ValidationResult<T> {
   valid: boolean;
@@ -403,12 +409,7 @@ export function extractStudyChatFieldsFallback(raw: string): {
 }
 
 export function normalizeComparableAnswerServer(value: string): string {
-  return value
-    .replace(/^(?:[A-Da-d])[.)]\s+/, "")
-    .replace(/\\\(|\\\)/g, "$")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+  return normalizeMathExpressionForComparison(value);
 }
 
 export function isValidMermaidSyntax(code: string): boolean {
@@ -423,31 +424,7 @@ export function isValidMermaidSyntax(code: string): boolean {
 }
 
 export function reconcileMcqAnswer(options: string[], rawAnswer: string): string | null {
-  if (!Array.isArray(options) || options.length < 2) return null;
-  const trimmedAnswer = String(rawAnswer ?? "").trim();
-  if (!trimmedAnswer) return null;
-
-  // 1. Exact string match
-  const exact = options.find((opt) => opt === trimmedAnswer);
-  if (exact !== undefined) return exact;
-
-  // 2. Letter indicator ("A", "B.", "C)", "Option D")
-  const letterMatch = trimmedAnswer.match(/^(?:option\s+)?([A-Da-d])(?:[.)])?$/i);
-  if (letterMatch) {
-    const idx = letterMatch[1].toUpperCase().charCodeAt(0) - 65;
-    if (idx >= 0 && idx < options.length) {
-      return options[idx];
-    }
-  }
-
-  // 3. Prefixed form ("A. option text") or whitespace/LaTeX normalized equality
-  const normAns = normalizeComparableAnswerServer(trimmedAnswer);
-  if (normAns) {
-    const matched = options.find((opt) => normalizeComparableAnswerServer(opt) === normAns);
-    if (matched !== undefined) return matched;
-  }
-
-  return null;
+  return reconcileMcqOptionAnswer(options, rawAnswer);
 }
 
 function normalizeQuestionKey(text: string): string {
@@ -549,30 +526,52 @@ export function validateQuizOutput(raw: string): ValidationResult<QuizOutputItem
     const explanation = String(rawItem.explanation ?? "").trim();
     const rawCorrect = String(rawItem.correctAnswer ?? rawItem.answer ?? "").trim();
 
-    if (!question || hasAnswerLeakInQuestionText(question)) {
+    const normalizedBundle = normalizeMcqBundleNumerals({
+      text: question,
+      options: rawOptions,
+      answer: rawCorrect,
+      explanation,
+    });
+    const normQuestion = normalizedBundle.text;
+    const normOptions = normalizedBundle.options ?? rawOptions;
+    const normCorrect = normalizedBundle.answer;
+    const normExplanation = normalizedBundle.explanation ?? explanation;
+
+    if (!normQuestion || hasAnswerLeakInQuestionText(normQuestion)) {
       errors.push(`Question ${i + 1} is empty or leaks the answer in the question prompt.`);
       continue;
     }
-    if (rawOptions.length !== 4 || new Set(rawOptions.map(normalizeComparableAnswerServer)).size < 4) {
+    if (normOptions.length !== 4 || new Set(normOptions.map(normalizeComparableAnswerServer)).size < 4) {
       errors.push(`Question ${i + 1} must have 4 distinct non-empty options.`);
       continue;
     }
 
-    const resolvedAnswer = reconcileMcqAnswer(rawOptions, rawCorrect);
+    const resolvedAnswer = reconcileMcqAnswer(normOptions, normCorrect);
     if (!resolvedAnswer) {
-      errors.push(`Question ${i + 1} correctAnswer "${rawCorrect}" does not match any of the 4 options.`);
+      errors.push(`Question ${i + 1} correctAnswer "${normCorrect}" does not match any of the 4 options.`);
       continue;
     }
 
-    const key = normalizeQuestionKey(question);
+    const integrity = detectMcqExplanationIssues({
+      text: normQuestion,
+      options: normOptions,
+      answer: resolvedAnswer,
+      explanation: normExplanation,
+    });
+    if (!integrity.isValid) {
+      errors.push(`Question ${i + 1} failed integrity check: ${integrity.reason}`);
+      continue;
+    }
+
+    const key = normalizeQuestionKey(normQuestion);
     if (seen.has(key)) continue;
     seen.add(key);
 
     items.push({
-      question,
-      options: rawOptions,
+      question: normQuestion,
+      options: normOptions,
       correctAnswer: resolvedAnswer,
-      explanation: explanation || `The correct answer is ${resolvedAnswer}.`,
+      explanation: normExplanation || `The correct answer is ${resolvedAnswer}.`,
     });
   }
 
@@ -641,7 +640,34 @@ export function validateInteractiveStudyOutput(
         errors.push(`Quiz item ${i + 1} must have question, 4 options, valid correctIndex (0-3), and explanation.`);
         continue;
       }
-      quiz.push({ question, options, correctIndex: idx, explanation });
+      const normBundle = normalizeMcqBundleNumerals({
+        text: question,
+        options,
+        answer: options[idx],
+        explanation,
+      });
+      const normOptions = normBundle.options ?? options;
+      const normExplanation = normBundle.explanation ?? explanation;
+      if (new Set(normOptions.map(normalizeComparableAnswerServer)).size < 4) {
+        errors.push(`Quiz item ${i + 1} must have 4 distinct options.`);
+        continue;
+      }
+      const integrity = detectMcqExplanationIssues({
+        text: normBundle.text,
+        options: normOptions,
+        answer: normOptions[idx],
+        explanation: normExplanation,
+      });
+      if (!integrity.isValid) {
+        errors.push(`Quiz item ${i + 1} failed integrity check: ${integrity.reason}`);
+        continue;
+      }
+      quiz.push({
+        question: normBundle.text,
+        options: normOptions,
+        correctIndex: idx,
+        explanation: normExplanation,
+      });
     }
   }
   if (quiz.length === 0) {
@@ -729,36 +755,61 @@ export function validateStructuredQuestionSet(
       seenQuestions.add(normKey);
 
       const isMcq = isMcqCategory || rawOptions.length > 0;
+      let cleanText = text;
       let cleanOptions: string[] | undefined;
       let resolvedAnswer = answer;
+      let cleanExplanation = explanation;
 
       if (isMcq) {
-        if (rawOptions.length !== 4 || new Set(rawOptions.map(normalizeComparableAnswerServer)).size < 4) {
-          errors.push(`MCQ "${text.slice(0, 45)}..." must provide 4 distinct options.`);
+        const normalizedBundle = normalizeMcqBundleNumerals({
+          text,
+          options: rawOptions,
+          answer,
+          explanation,
+        });
+        cleanText = normalizedBundle.text;
+        const normOptions = normalizedBundle.options ?? rawOptions;
+        const normAnswer = normalizedBundle.answer;
+        cleanExplanation = normalizedBundle.explanation ?? explanation;
+
+        if (normOptions.length !== 4 || new Set(normOptions.map(normalizeComparableAnswerServer)).size < 4) {
+          errors.push(`MCQ "${cleanText.slice(0, 45)}..." must provide 4 distinct options.`);
           continue;
         }
-        const matched = reconcileMcqAnswer(rawOptions, answer);
+        const matched = reconcileMcqAnswer(normOptions, normAnswer);
         if (!matched) {
           errors.push(
-            `MCQ "${text.slice(0, 45)}..." answer "${answer}" does not match any of its 4 options.`
+            `MCQ "${cleanText.slice(0, 45)}..." answer "${normAnswer}" does not match any of its 4 options.`
           );
           continue;
         }
-        cleanOptions = rawOptions;
+        const integrity = detectMcqExplanationIssues({
+          text: cleanText,
+          options: normOptions,
+          answer: matched,
+          explanation: cleanExplanation,
+        });
+        if (!integrity.isValid) {
+          errors.push(
+            `MCQ "${cleanText.slice(0, 45)}..." failed integrity check: ${integrity.reason}`
+          );
+          continue;
+        }
+        cleanOptions = normOptions;
         resolvedAnswer = matched;
       }
 
-      if (!explanation && mode === "practice") {
-        errors.push(`Practice question "${text.slice(0, 45)}..." is missing an explanation.`);
+      if (!cleanExplanation && mode === "practice") {
+        errors.push(`Practice question "${cleanText.slice(0, 45)}..." is missing an explanation.`);
         continue;
       }
 
       validQuestions.push({
         id,
-        text,
+        text: cleanText,
         ...(cleanOptions ? { options: cleanOptions } : {}),
         answer: resolvedAnswer,
-        explanation: explanation || "Review the key concept behind this answer.",
+        explanation: cleanExplanation || "Review the key concept behind this answer.",
         difficulty,
         topic,
       });
@@ -839,16 +890,36 @@ export function validateEducationalContentOutput(
           const rawAns = String(q?.correctAnswer ?? "").trim();
           const explanation = typeof q?.explanation === "string" ? q.explanation.trim() : undefined;
           if (!question || opts.length < 2) return null;
-          const resolved = reconcileMcqAnswer(opts, rawAns);
+          const normBundle = normalizeMcqBundleNumerals({
+            text: question,
+            options: opts,
+            answer: rawAns,
+            explanation: explanation ?? "",
+          });
+          const normOpts = normBundle.options ?? opts;
+          const normExplanation = (normBundle.explanation ?? explanation ?? "").trim();
+          const resolved = reconcileMcqAnswer(normOpts, normBundle.answer);
           if (!resolved) {
             errors.push(`MCQ ${idx + 1} correctAnswer does not match options.`);
             return null;
           }
+          if (normOpts.length === 4) {
+            const integrity = detectMcqExplanationIssues({
+              text: normBundle.text,
+              options: normOpts,
+              answer: resolved,
+              explanation: normExplanation,
+            });
+            if (!integrity.isValid) {
+              errors.push(`MCQ ${idx + 1} failed integrity check: ${integrity.reason}`);
+              return null;
+            }
+          }
           return {
-            question,
-            options: opts,
+            question: normBundle.text,
+            options: normOpts,
             correctAnswer: resolved,
-            ...(explanation ? { explanation } : {}),
+            ...(normExplanation ? { explanation: normExplanation } : {}),
           };
         })
         .filter((x): x is MCQ => x !== null)

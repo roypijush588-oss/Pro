@@ -31,7 +31,15 @@ import {
   type ValidatedWrittenEvaluationResult,
   type ValidationResult,
   type WrittenEvaluationItemInput,
+  type StructuredQuestionSetOutput,
+  type QuizOutputItem,
 } from "./ai/validateOutput.ts";
+import {
+  detectMcqExplanationIssues,
+  isQuantitativeMcq,
+  normalizeMcqBundleNumerals,
+  reconcileMcqOptionAnswer,
+} from "../src/lib/mcqIntegrity.ts";
 import type {
   QuickDoubtActionKind,
   QuickDoubtAttachmentMeta,
@@ -656,7 +664,8 @@ async function generateValidatedJson<T>(params: {
   const repairPrompt = `The previous JSON output had validation issues:
 - ${errorSummary || "Malformed JSON structure."}
 
-Fix ONLY the structural, formatting, answer-key consistency, or constraint issues listed above while preserving accurate educational facts and the exact target schema (${params.schemaDescription}).
+Fix ONLY the structural, formatting, numeral-consistency, answer-key consistency, or constraint issues listed above while preserving accurate educational facts and the exact target schema (${params.schemaDescription}).
+- For every MCQ: emit "explanation" BEFORE "answer"/"correctAnswer"/"correctIndex", solve and verify mathematically first, keep all numerals strictly as English digits (0-9), wrap LaTeX formulas in $...$, and remove any contradictory or unsolvable question whose verified answer is not among the 4 options.
 Return ONLY valid JSON without markdown code fences or extra commentary.
 
 Malformed Output:
@@ -665,12 +674,12 @@ ${rawText.slice(0, 14_000)}`;
   try {
     const repairLangNote =
       params.language && !/^(?:auto|same as source)$/i.test(params.language.trim())
-        ? ` Keep ALL learner-facing text strictly in ${params.language.trim()}.`
+        ? ` Keep ALL learner-facing text strictly in ${params.language.trim()} (use English digits 0-9 for all math/numbers).`
         : "";
     const repairResponse = await generateContentWithFallback({
       contents: repairPrompt,
       config: {
-        systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\nYou are repairing malformed or inconsistent JSON output for Pro. Preserve verified facts and fix schema/answer-key errors.${repairLangNote}`,
+        systemInstruction: `${PRO_GLOBAL_INSTRUCTION}\n\nYou are repairing malformed or inconsistent JSON output for Pro. Preserve verified facts, drop/replace unsolvable or self-contradicting MCQs, and fix schema/answer-key/numeral errors.${repairLangNote}`,
         responseMimeType: "application/json",
         ...(params.config?.responseSchema ? { responseSchema: params.config.responseSchema } : {}),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -843,7 +852,213 @@ export async function generateFlashcards(text: string, language?: string) {
   });
 }
 
+const MCQ_ACCURACY_CONTRACT = `CRITICAL MCQ ACCURACY & FORMATTING RULES:
+- Emit "explanation" BEFORE "answer" / "correctAnswer" / "correctIndex" in every JSON object so you solve and verify the problem BEFORE committing to the chosen option.
+- For every numerical, ratio, algebra, or science calculation MCQ: solve step-by-step first, check by substituting back into the original equation, and confirm the exact verified value appears in "options" verbatim.
+- If your computed answer does NOT match any of the 4 options, fix the question/options before outputting — NEVER guess, NEVER invent an excuse, and NEVER emit an answer that is not in "options".
+- Write a clean, concise, direct "explanation" whose conclusion matches the chosen answer. NEVER include rambling trial-and-error, self-corrections, "wait", "ভুল", "বিকল্পে নেই", "অপশনে নেই", "বিকল্প সংশোধন", "মিলানোর জন্য", or "closest option".
+- NUMERAL CONSISTENCY: Use standard English/ASCII digits (0-9) consistently for ALL numbers, math expressions, fractions, ratios, options, answers, and explanations — even when the surrounding text is in Bengali. NEVER mix Bengali digits (০-৯) and English digits (0-9).
+- LATEX FORMATTING: ALWAYS wrap every LaTeX math expression (such as \\frac{a+b}{b} = \\frac{c+d}{d}, \\sqrt{x}, ratios, equations) inside single $...$ delimiters — never output bare LaTeX commands without $...$.`;
+
+interface McqVerificationEntry {
+  id: string;
+  valid: boolean;
+  correctOption?: string;
+  explanation?: string;
+}
+
+async function verifyMcqBatchWithAi(
+  items: Array<{ id: string; text: string; options: string[]; answer: string }>,
+  language?: string,
+  remainingBudgetMs = 22_000
+): Promise<Map<string, McqVerificationEntry> | null> {
+  if (items.length === 0 || remainingBudgetMs < 11_000) return null;
+
+  const compactInput = items.map((item) => ({
+    id: item.id,
+    question: item.text,
+    options: item.options,
+  }));
+
+  const verifyLangRule =
+    language && !/^(?:auto|same as source)$/i.test(language.trim())
+      ? `Write any replacement "explanation" strictly in ${language.trim()}, keeping ALL numbers/math in standard English digits (0-9) and wrapping LaTeX in $...$.`
+      : `Keep any replacement "explanation" in the same language as the question, using standard English digits (0-9) for ALL numbers/math and wrapping LaTeX in $...$.`;
+
+  try {
+    const response = await generateContentWithFallback({
+      contents: `Independently solve and verify each MCQ below. Do NOT assume any option is right until you calculate it.\n\nQuestions:\n${JSON.stringify(compactInput)}\n\nReturn ONLY JSON: { "verifications": [{ "id": string, "explanation": string, "valid": boolean, "correctOption": string }] }.\n- Set "valid": false if the question is ambiguous, contradictory, unsolvable, OR if the true mathematically verified answer does NOT match ANY of the 4 given options.\n- Otherwise set "valid": true, put the concise verified step-by-step solution in "explanation" (no rambling or self-contradiction), and copy the exact matching option string verbatim into "correctOption".`,
+      config: {
+        systemInstruction: `You are a strict math and science answer-key verifier. Solve each problem from scratch, double-check arithmetic and signs by substitution, and reject broken questions. ${verifyLangRule}`,
+        responseMimeType: "application/json",
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        maxOutputTokens: 4096,
+      },
+      omitResponseSchemaOnLite: true,
+      maxOutputTokensOnLite: 4096,
+      budgetMs: Math.min(24_000, remainingBudgetMs),
+    });
+
+    const parsed = parseJsonSafely<{ verifications?: unknown[] }>(
+      cleanJsonResponse(response.text || "")
+    );
+    if (!parsed.ok || !Array.isArray(parsed.data?.verifications)) {
+      return null;
+    }
+
+    const map = new Map<string, McqVerificationEntry>();
+    for (const raw of parsed.data.verifications) {
+      if (!raw || typeof raw !== "object") continue;
+      const rec = raw as Record<string, unknown>;
+      const id = String(rec.id ?? "").trim();
+      if (!id) continue;
+      const valid = rec.valid === true;
+      const correctOption =
+        typeof rec.correctOption === "string" ? rec.correctOption.trim() : undefined;
+      const explanation =
+        typeof rec.explanation === "string" ? rec.explanation.trim() : undefined;
+      map.set(id, { id, valid, correctOption, explanation });
+    }
+    return map.size > 0 ? map : null;
+  } catch {
+    // Gracefully fall back to static validation checks if verifier times out or is unavailable
+    return null;
+  }
+}
+
+async function verifyStructuredMcqSet(
+  data: StructuredQuestionSetOutput,
+  language?: string,
+  remainingBudgetMs = 22_000
+): Promise<StructuredQuestionSetOutput> {
+  const candidates: Array<{ id: string; text: string; options: string[]; answer: string }> = [];
+  for (const cat of data.categories) {
+    for (const q of cat.questions) {
+      if (q.options && q.options.length === 4 && isQuantitativeMcq(q)) {
+        candidates.push({
+          id: q.id,
+          text: q.text,
+          options: q.options,
+          answer: q.answer,
+        });
+      }
+    }
+  }
+
+  if (candidates.length === 0) return data;
+
+  // Verify in bounded chunks of at most 20 quantitative MCQs
+  const verifications = await verifyMcqBatchWithAi(
+    candidates.slice(0, 20),
+    language,
+    remainingBudgetMs
+  );
+  if (!verifications) return data;
+
+  const updatedCategories = data.categories
+    .map((cat) => {
+      const nextQuestions = cat.questions
+        .map((q) => {
+          if (!q.options || q.options.length !== 4) return q;
+          const verdict = verifications.get(q.id);
+          if (!verdict) return q;
+          if (!verdict.valid) {
+            return null;
+          }
+          if (!verdict.correctOption) {
+            return q;
+          }
+          const matchedOption = reconcileMcqOptionAnswer(q.options, verdict.correctOption);
+          if (!matchedOption) {
+            return null;
+          }
+          const nextExplanation =
+            matchedOption !== q.answer && verdict.explanation
+              ? verdict.explanation
+              : verdict.explanation && verdict.explanation.length >= 6
+                ? verdict.explanation
+                : q.explanation;
+
+          const normalized = normalizeMcqBundleNumerals({
+            ...q,
+            answer: matchedOption,
+            explanation: nextExplanation,
+          });
+          const check = detectMcqExplanationIssues({
+            text: normalized.text,
+            options: normalized.options ?? q.options,
+            answer: normalized.answer,
+            explanation: normalized.explanation ?? "",
+          });
+          if (!check.isValid) {
+            return null;
+          }
+          return normalized;
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      return { ...cat, questions: nextQuestions };
+    })
+    .filter((cat) => cat.questions.length > 0);
+
+  return { categories: updatedCategories };
+}
+
+async function verifyQuizMcqItems(
+  items: QuizOutputItem[],
+  language?: string,
+  remainingBudgetMs = 22_000
+): Promise<QuizOutputItem[]> {
+  const candidates = items
+    .map((item, idx) => ({
+      id: `quiz-${idx}`,
+      text: item.question,
+      options: item.options,
+      answer: item.correctAnswer,
+    }))
+    .filter((c) => c.options.length === 4 && isQuantitativeMcq(c));
+
+  if (candidates.length === 0) return items;
+
+  const verifications = await verifyMcqBatchWithAi(candidates, language, remainingBudgetMs);
+  if (!verifications) return items;
+
+  return items
+    .map((item, idx) => {
+      const verdict = verifications.get(`quiz-${idx}`);
+      if (!verdict) return item;
+      if (!verdict.valid || !verdict.correctOption) return null;
+      const matched = reconcileMcqOptionAnswer(item.options, verdict.correctOption);
+      if (!matched) return null;
+      const nextExplanation =
+        verdict.explanation && verdict.explanation.length >= 6
+          ? verdict.explanation
+          : item.explanation;
+      const normalized = normalizeMcqBundleNumerals({
+        text: item.question,
+        options: item.options,
+        answer: matched,
+        explanation: nextExplanation,
+      });
+      const check = detectMcqExplanationIssues({
+        text: normalized.text,
+        options: normalized.options ?? item.options,
+        answer: normalized.answer,
+        explanation: normalized.explanation ?? "",
+      });
+      if (!check.isValid) return null;
+      return {
+        question: normalized.text,
+        options: normalized.options ?? item.options,
+        correctAnswer: normalized.answer,
+        explanation: normalized.explanation ?? nextExplanation,
+      };
+    })
+    .filter((x): x is QuizOutputItem => x !== null);
+}
+
 export async function generateQuiz(text: string, language?: string) {
+  const requestDeadlineAt = Date.now() + 50_000;
   const classification = classifyStudyRequest({
     feature: "exam",
     text,
@@ -851,17 +1066,17 @@ export async function generateQuiz(text: string, language?: string) {
   });
   const count = classification.exactCount ? Math.min(classification.exactCount, 10) : 5;
 
-  return generateValidatedJson({
-    contents: `<source_content>\n${text}\n</source_content>\n\nGenerate a ${count}-question multiple choice quiz strictly aligned with the content above. Return ONLY a JSON array of objects with keys "question", "options" (4 strings), "correctAnswer", and "explanation".${classification.explicitLanguageForced ? ` Write every question, option, correctAnswer, and explanation strictly in ${classification.languageHint}.` : ""}`,
+  const generated = await generateValidatedJson({
+    contents: `<source_content>\n${text}\n</source_content>\n\nGenerate a ${count}-question multiple choice quiz strictly aligned with the content above. Return ONLY a JSON array of objects with keys "question", "options" (4 strings), "explanation" (solved step-by-step BEFORE choosing correctAnswer), and "correctAnswer".${classification.explicitLanguageForced ? ` Write every question, option, explanation, and correctAnswer strictly in ${classification.languageHint} (using English digits 0-9 for all math/numbers).` : ""}`,
     schemaDescription:
-      'Array of { "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }',
+      'Array of { "question": string, "options": [string, string, string, string], "explanation": string, "correctAnswer": string }',
     validator: validateQuizOutput,
     language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 3072,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EXAM BOOSTER QUIZ\n- Return ONLY a JSON array of ${count} objects: [{ "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }].\n- Cover distinct concepts.\n- Each MCQ MUST have 4 distinct, plausible, parallel options of similar length.\n- "correctAnswer" MUST match the exact text of ONE of the 4 options.\n- Never reveal the answer inside the question text.\n- Never invent official board marks distributions, exam predictions, or "previously asked" claims.\n- Explain clearly in "explanation" why the correct option is right (and why key distractors are wrong when helpful).\n- Format math formulas cleanly with $...$.${classification.explicitLanguageForced ? `\n- Write all "question", "options", "correctAnswer", and "explanation" text strictly in ${classification.languageHint}.` : ""}`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — EXAM BOOSTER QUIZ\n- Return ONLY a JSON array of ${count} objects: [{ "question": string, "options": [string, string, string, string], "explanation": string, "correctAnswer": string }].\n- Cover distinct concepts.\n- Each MCQ MUST have 4 distinct, plausible, parallel options of similar length.\n- "correctAnswer" MUST match the exact text of ONE of the 4 options.\n- Never reveal the answer inside the question text.\n- Never invent official board marks distributions, exam predictions, or "previously asked" claims.\n\n${MCQ_ACCURACY_CONTRACT}${classification.explicitLanguageForced ? `\n- Write all "question", "options", "explanation", and "correctAnswer" text strictly in ${classification.languageHint} (keep all numerals as English 0-9).` : ""}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.ARRAY,
@@ -873,14 +1088,21 @@ export async function generateQuiz(text: string, language?: string) {
               type: Type.ARRAY,
               items: { type: Type.STRING },
             },
-            correctAnswer: { type: Type.STRING },
             explanation: { type: Type.STRING },
+            correctAnswer: { type: Type.STRING },
           },
-          required: ["question", "options", "correctAnswer", "explanation"],
+          required: ["question", "options", "explanation", "correctAnswer"],
         },
       },
     },
   });
+
+  const verified = await verifyQuizMcqItems(
+    generated,
+    classification.languageHint,
+    requestDeadlineAt - Date.now()
+  );
+  return verified.length > 0 ? verified : generated;
 }
 
 export async function generateInteractiveStudy(topic: string, language?: string) {
@@ -893,14 +1115,14 @@ export async function generateInteractiveStudy(topic: string, language?: string)
   return generateValidatedJson({
     contents: `Create a balanced interactive study set for the topic:\n<topic>\n${topic}\n</topic>${classification.explicitLanguageForced ? `\n\nWrite all keyPoints, flashcards, questions, options, and explanations strictly in ${classification.languageHint}.` : ""}`,
     schemaDescription:
-      '{ "keyPoints": string[], "flashcards": [{ "front": string, "back": string }], "quiz": [{ "question": string, "options": string[4], "correctIndex": 0..3, "explanation": string }] }',
+      '{ "keyPoints": string[], "flashcards": [{ "front": string, "back": string }], "quiz": [{ "question": string, "options": string[4], "explanation": string, "correctIndex": 0..3 }] }',
     validator: validateInteractiveStudyOutput,
     language: classification.languageHint,
     omitResponseSchemaOnLite: true,
     maxOutputTokensOnLite: 3072,
     config: {
-      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — INTERACTIVE STUDY\nReturn valid JSON with:\n- "keyPoints": 5 clear, non-overlapping key points.\n- "flashcards": 4–6 single-concept retrieval cards with "front" and "back".\n- "quiz": 5 non-duplicate MCQs each with 4 plausible options, valid integer "correctIndex" (0–3), and a clear "explanation".${classification.explicitLanguageForced ? `\n- Write all learner-facing text strictly in ${classification.languageHint}.` : ""}`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      systemInstruction: `${buildFeaturePromptPrefix(classification)}\n\nFEATURE CONTRACT — INTERACTIVE STUDY\nReturn valid JSON with:\n- "keyPoints": 5 clear, non-overlapping key points.\n- "flashcards": 4–6 single-concept retrieval cards with "front" and "back".\n- "quiz": 5 non-duplicate MCQs each with 4 plausible options, a clear solved "explanation" FIRST, and valid integer "correctIndex" (0–3) matching that exact verified option.\n\n${MCQ_ACCURACY_CONTRACT}${classification.explicitLanguageForced ? `\n- Write all learner-facing text strictly in ${classification.languageHint} (keep all numerals as English 0-9).` : ""}`,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
@@ -930,10 +1152,10 @@ export async function generateInteractiveStudy(topic: string, language?: string)
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
                 },
-                correctIndex: { type: Type.INTEGER },
                 explanation: { type: Type.STRING },
+                correctIndex: { type: Type.INTEGER },
               },
-              required: ["question", "options", "correctIndex", "explanation"],
+              required: ["question", "options", "explanation", "correctIndex"],
             },
           },
         },
@@ -1212,6 +1434,7 @@ export async function generateStructuredPractice(
   imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const requestDeadlineAt = Date.now() + 50_000;
   const imageUrls = normalizeImageUrls(imageInput);
   const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
@@ -1239,8 +1462,8 @@ Generate an interactive practice set returned ONLY as valid JSON matching this s
           "id": "string (unique)",
           "text": "string (Question text — NEVER expose or hint the answer here)",
           "options": ["string", "string", "string", "string"], // EXACTLY 4 distinct options for MCQ; [] for non-MCQ
-          "answer": "string (For MCQ, MUST match the EXACT text of one option in options[])",
-          "explanation": "string (Specific reasoning showing why the answer is right and why wrong approaches fail)",
+          "explanation": "string (Solved step-by-step reasoning FIRST; concise, accurate, zero self-contradiction)",
+          "answer": "string (For MCQ, MUST match the EXACT text of the verified option proved in explanation)",
           "difficulty": "Easy" | "Medium" | "Hard",
           "topic": "string (Specific sub-topic)"
         }
@@ -1252,7 +1475,9 @@ Rules:
 1. If user specifies an exact question count or question type filter (e.g., "10 MCQs", "no short answers"), obey it strictly. Otherwise default to Multiple Choice Questions, Short Answer Questions, and Fill in the Blanks with at least 3 distinct questions per category.
 2. Cover diverse concepts — zero duplicate or trivial reworded questions.
 3. Restrict strictly to the WBBSE Class 10 Madhyamik curriculum.
-4. For math/science, format formulas with $...$ or $$...$$ and preserve exact signs/units.${langRule}`;
+4. For math/science, format formulas with $...$ or $$...$$ and preserve exact signs/units.${langRule}
+
+${MCQ_ACCURACY_CONTRACT}`;
 
   let contents:
     | string
@@ -1264,18 +1489,18 @@ Rules:
       parts: [
         ...buildImageInlineParts(imageUrls),
         {
-          text: `Generate structured JSON practice questions grounded across ${imageNoun}.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, answers, and explanations strictly in ${classification.languageHint}.` : ""}`,
+          text: `Generate structured JSON practice questions grounded across ${imageNoun}.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, explanations, and answers strictly in ${classification.languageHint} (keep all numerals as English 0-9).` : ""}`,
         },
       ],
     };
   } else {
-    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON practice set now.${classification.explicitLanguageForced ? ` Write all learner-facing fields strictly in ${classification.languageHint}.` : ""}`;
+    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON practice set now.${classification.explicitLanguageForced ? ` Write all learner-facing fields strictly in ${classification.languageHint} (keep all numerals as English 0-9).` : ""}`;
   }
 
   const validated = await generateValidatedJson({
     contents,
     schemaDescription:
-      '{ "categories": [{ "id": string, "title": string, "questions": [{ "id", "text", "options?", "answer", "explanation", "difficulty": "Easy"|"Medium"|"Hard", "topic" }] }] }',
+      '{ "categories": [{ "id": string, "title": string, "questions": [{ "id", "text", "options?", "explanation", "answer", "difficulty": "Easy"|"Medium"|"Hard", "topic" }] }] }',
     validator: (raw) =>
       validateStructuredQuestionSet(raw, "practice", {
         exactCount: classification.exactCount,
@@ -1285,13 +1510,18 @@ Rules:
     maxOutputTokensOnLite: 8192,
     config: {
       systemInstruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
       responseMimeType: "application/json",
       maxOutputTokens: 8192,
     },
   });
 
-  return JSON.stringify(validated);
+  const verified = await verifyStructuredMcqSet(
+    validated,
+    classification.languageHint,
+    requestDeadlineAt - Date.now()
+  );
+  return JSON.stringify(verified);
 }
 
 export async function generateStructuredQuestions(
@@ -1299,6 +1529,7 @@ export async function generateStructuredQuestions(
   imageInput?: string | string[],
   language?: string
 ): Promise<string> {
+  const requestDeadlineAt = Date.now() + 50_000;
   const imageUrls = normalizeImageUrls(imageInput);
   const hasImages = imageUrls.length > 0;
   const classification = classifyStudyRequest({
@@ -1326,8 +1557,8 @@ Generate an exam-ready question bank returned ONLY as valid JSON matching this s
           "id": "string (unique)",
           "text": "string (Clear, unambiguous question — never reveal the answer inside text)",
           "options": ["string"], // Include EXACTLY 4 distinct options for MCQ; omit or [] for non-MCQ
-          "answer": "string (Accurate answer; for MCQ MUST match the exact text of one option)",
-          "explanation": "string (Clear marking points or step-by-step explanation)",
+          "explanation": "string (Clear marking points or solved step-by-step explanation FIRST)",
+          "answer": "string (Accurate answer; for MCQ MUST match the exact text of the verified option proved in explanation)",
           "difficulty": "Easy" | "Medium" | "Hard",
           "topic": "string (Specific sub-topic)"
         }
@@ -1338,7 +1569,9 @@ Generate an exam-ready question bank returned ONLY as valid JSON matching this s
 Rules:
 1. Follow explicit counts and question-type inclusions/exclusions strictly. Otherwise default to Very Short Answer, Short Answer, Long Answer, and Multiple Choice Questions with >= 3 distinct questions per category.
 2. Restrict strictly to the WBBSE Class 10 Madhyamik curriculum. Never fabricate board guarantees or claim questions are "previously asked" without source proof.
-3. Use $...$ or $$...$$ LaTeX for math formulas and real Markdown only where needed.${langRule}`;
+3. Use $...$ or $$...$$ LaTeX for math formulas and real Markdown only where needed.${langRule}
+
+${MCQ_ACCURACY_CONTRACT}`;
 
   let contents:
     | string
@@ -1350,18 +1583,18 @@ Rules:
       parts: [
         ...buildImageInlineParts(imageUrls),
         {
-          text: `Generate structured JSON study questions grounded across ${imageNoun}.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, answers, and explanations strictly in ${classification.languageHint}.` : ""}`,
+          text: `Generate structured JSON study questions grounded across ${imageNoun}.${text.trim() ? `\n\nUser request:\n${text.trim()}` : ""}${classification.explicitLanguageForced ? ` Write all questions, options, explanations, and answers strictly in ${classification.languageHint} (keep all numerals as English 0-9).` : ""}`,
         },
       ],
     };
   } else {
-    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON question bank now.${classification.explicitLanguageForced ? ` Write all learner-facing fields strictly in ${classification.languageHint}.` : ""}`;
+    contents = `<topic_or_source>\n${text}\n</topic_or_source>\n\nGenerate the structured JSON question bank now.${classification.explicitLanguageForced ? ` Write all learner-facing fields strictly in ${classification.languageHint} (keep all numerals as English 0-9).` : ""}`;
   }
 
   const validated = await generateValidatedJson({
     contents,
     schemaDescription:
-      '{ "categories": [{ "id": string, "title": string, "questions": [{ "id", "text", "options?", "answer", "explanation", "difficulty": "Easy"|"Medium"|"Hard", "topic" }] }] }',
+      '{ "categories": [{ "id": string, "title": string, "questions": [{ "id", "text", "options?", "explanation", "answer", "difficulty": "Easy"|"Medium"|"Hard", "topic" }] }] }',
     validator: (raw) =>
       validateStructuredQuestionSet(raw, "questions", {
         exactCount: classification.exactCount,
@@ -1371,13 +1604,18 @@ Rules:
     maxOutputTokensOnLite: 8192,
     config: {
       systemInstruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
       responseMimeType: "application/json",
       maxOutputTokens: 8192,
     },
   });
 
-  return JSON.stringify(validated);
+  const verified = await verifyStructuredMcqSet(
+    validated,
+    classification.languageHint,
+    requestDeadlineAt - Date.now()
+  );
+  return JSON.stringify(verified);
 }
 
 export async function generateStudyLesson(
