@@ -54,7 +54,7 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { exportElementToPdf } from '../lib/pdfExport';
 import { MathContent } from './MathContent';
 import { PageHeader, SectionHeader } from './ui/Typography';
 import { SelectField, InputField } from './ui/InputField';
@@ -93,6 +93,7 @@ const EXAM_MODE_OPTIONS: Array<{
 ];
 
 function loadSavedScores(): ExamScoreRecord[] {
+  if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(EXAM_SCORES_KEY);
     if (!raw) return [];
@@ -126,10 +127,13 @@ export function ExamBoosterView() {
   const {
     notes,
     quizSets,
+    examDrafts,
     activeQuizSetId,
     setActiveQuizSetId,
     addQuizSet,
     deleteQuizSet,
+    saveExamDraft,
+    clearExamDraft,
     recordStudyActivity,
   } = useStore();
 
@@ -226,7 +230,11 @@ export function ExamBoosterView() {
   }, []);
 
   useEffect(() => {
-    if (activeQuizSetId && quizSets.some((q) => q.id === activeQuizSetId)) {
+    if (
+      activeQuizSetId &&
+      activeQuizSetId !== currentSetId &&
+      quizSets.some((q) => q.id === activeQuizSetId)
+    ) {
       const found = quizSets.find((q) => q.id === activeQuizSetId);
       setCurrentSetId(activeQuizSetId);
       if (found?.durationMinutes) {
@@ -234,7 +242,7 @@ export function ExamBoosterView() {
       }
       setPhase('instructions');
     }
-  }, [activeQuizSetId, quizSets]);
+  }, [activeQuizSetId, currentSetId, quizSets]);
 
   // Cancel active mic recording if user switches questions or leaves taking phase
   useEffect(() => {
@@ -380,6 +388,7 @@ export function ExamBoosterView() {
       }
     }
 
+    clearExamDraft(activeSet.id);
     setPhase('results');
     setReviewFilter('all');
     recordStudyActivity(Math.max(1, activeSet.questions.length));
@@ -415,21 +424,88 @@ export function ExamBoosterView() {
   const submitExamRef = useRef(handleFinishExam);
   submitExamRef.current = handleFinishExam;
 
+  const draftSnapshotRef = useRef({
+    quizId: activeSet?.id ?? null,
+    phase,
+    answers,
+    flaggedIndices,
+    currentQIndex,
+    secondsRemaining,
+    elapsedSeconds,
+    durationMinutes,
+  });
+  draftSnapshotRef.current = {
+    quizId: activeSet?.id ?? null,
+    phase,
+    answers,
+    flaggedIndices,
+    currentQIndex,
+    secondsRemaining,
+    elapsedSeconds,
+    durationMinutes,
+  };
+
+  const flushExamDraft = (snapshot = draftSnapshotRef.current) => {
+    if (!snapshot.quizId || snapshot.phase !== 'taking') return;
+    const hasProgress =
+      Object.values(snapshot.answers).some((v) => v.trim().length > 0) ||
+      snapshot.flaggedIndices.length > 0 ||
+      snapshot.currentQIndex > 0 ||
+      snapshot.elapsedSeconds >= 5;
+    if (!hasProgress) return;
+    saveExamDraft(snapshot.quizId, {
+      answers: snapshot.answers,
+      flaggedIndices: snapshot.flaggedIndices,
+      currentQIndex: snapshot.currentQIndex,
+      secondsRemaining: snapshot.secondsRemaining,
+      elapsedSeconds: snapshot.elapsedSeconds,
+      durationMinutes: snapshot.durationMinutes,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const flushExamDraftRef = useRef(flushExamDraft);
+  flushExamDraftRef.current = flushExamDraft;
+
+  // Save draft whenever answers, flags, or active question change during an exam
+  useEffect(() => {
+    if (phase !== 'taking' || !activeSet?.id) return;
+    flushExamDraftRef.current();
+  }, [phase, activeSet?.id, answers, flaggedIndices, currentQIndex]);
+
+  // Flush timer progress every 5s, on tab hide, and on unmount
+  useEffect(() => {
+    if (phase !== 'taking') return;
+    const flushTimer = window.setInterval(() => {
+      flushExamDraftRef.current();
+    }, 5000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushExamDraftRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(flushTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      flushExamDraftRef.current();
+    };
+  }, [phase]);
+
   useEffect(() => {
     if (phase !== 'taking') return;
     const timer = window.setInterval(() => {
       setElapsedSeconds((prev) => prev + 1);
-      setSecondsRemaining((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(timer);
-          submitExamRef.current();
-          return 0;
-        }
-        return prev - 1;
-      });
+      setSecondsRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(timer);
   }, [phase]);
+
+  useEffect(() => {
+    if (phase === 'taking' && secondsRemaining === 0) {
+      submitExamRef.current();
+    }
+  }, [phase, secondsRemaining]);
 
   const formatTimer = (totalSecs: number) => {
     const mins = Math.floor(totalSecs / 60);
@@ -438,17 +514,14 @@ export function ExamBoosterView() {
   };
 
   const downloadPDF = () => {
-    if (!contentRef.current) return;
-    html2pdf()
-      .set({
-        margin: 0.65,
-        filename: `${activeSet?.title || 'mock_exam'}_results.pdf`,
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2 },
-        jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
-      })
-      .from(contentRef.current)
-      .save();
+    exportElementToPdf({
+      element: contentRef.current,
+      filename: `${activeSet?.title || 'mock_exam'}_results`,
+      margin: 0.65,
+      onError: () => {
+        setErrorMessage('Could not export PDF right now. Please try again.');
+      },
+    });
   };
 
   const handleGenerate = async () => {
@@ -550,6 +623,9 @@ export function ExamBoosterView() {
   };
 
   const startTimedExam = () => {
+    if (activeSet?.id) {
+      clearExamDraft(activeSet.id);
+    }
     submittingRef.current = false;
     setAnswers({});
     setFlaggedIndices([]);
@@ -559,6 +635,27 @@ export function ExamBoosterView() {
     setCurrentQIndex(0);
     setElapsedSeconds(0);
     setSecondsRemaining(durationMinutes * 60);
+    setPhase('taking');
+  };
+
+  const resumeSavedExam = () => {
+    if (!activeSet) return;
+    const draft = examDrafts[activeSet.id];
+    if (!draft) {
+      startTimedExam();
+      return;
+    }
+    const maxIndex = Math.max(0, activeSet.questions.length - 1);
+    submittingRef.current = false;
+    setAnswers({ ...draft.answers });
+    setFlaggedIndices(draft.flaggedIndices.filter((i) => i <= maxIndex));
+    setWrittenEvaluations({});
+    setWrittenEvalError(null);
+    setReviewFilter('all');
+    setCurrentQIndex(Math.min(Math.max(0, draft.currentQIndex), maxIndex));
+    setDurationMinutes(draft.durationMinutes || activeSet.durationMinutes || 30);
+    setElapsedSeconds(draft.elapsedSeconds);
+    setSecondsRemaining(Math.max(10, draft.secondsRemaining));
     setPhase('taking');
   };
 
@@ -667,16 +764,17 @@ export function ExamBoosterView() {
       setIsRecordingVoice(true);
       setRecordingSeconds(0);
 
+      let elapsedSecs = 0;
       recordingTimerRef.current = window.setInterval(() => {
-        setRecordingSeconds((prev) => {
-          if (prev + 1 >= MAX_RECORDING_SECONDS) {
-            if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-              mediaRecorderRef.current.stop();
-            }
-            return MAX_RECORDING_SECONDS;
+        elapsedSecs += 1;
+        if (elapsedSecs >= MAX_RECORDING_SECONDS) {
+          setRecordingSeconds(MAX_RECORDING_SECONDS);
+          if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+            mediaRecorderRef.current.stop();
           }
-          return prev + 1;
-        });
+          return;
+        }
+        setRecordingSeconds(elapsedSecs);
       }, 1000);
     } catch {
       cleanupRecordingResources();
@@ -1163,6 +1261,10 @@ export function ExamBoosterView() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
               {quizSets.map((set) => {
                 const previousScore = savedScores.find((s) => s.quizId === set.id);
+                const draft = examDrafts[set.id];
+                const draftAnsweredCount = draft
+                  ? Object.values(draft.answers).filter((v) => v.trim().length > 0).length
+                  : 0;
                 const paperTotalMarks =
                   set.totalMarks ??
                   set.questions.reduce((acc, q) => acc + getQuestionMarks(q), 0);
@@ -1190,18 +1292,24 @@ export function ExamBoosterView() {
                         <h4 className="font-display font-bold text-sm text-[#172033] dark:text-slate-100 line-clamp-2">
                           {set.title}
                         </h4>
-                        {previousScore && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-300 shrink-0 tabular-nums">
-                            {previousScore.pendingWrittenCount && previousScore.pendingWrittenCount > 0
-                              ? 'Pending'
-                              : `${previousScore.pct}%`}
+                        {draft ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#EDF2FF] dark:bg-blue-500/20 text-[#315FE8] dark:text-blue-300 shrink-0 tabular-nums">
+                            Resume
                           </span>
+                        ) : (
+                          previousScore && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-300 shrink-0 tabular-nums">
+                              {previousScore.pendingWrittenCount && previousScore.pendingWrittenCount > 0
+                                ? 'Pending'
+                                : `${previousScore.pct}%`}
+                            </span>
+                          )
                         )}
                       </div>
                       <p className="text-xs text-[#748097] dark:text-slate-400 tabular-nums">
-                        {set.questions.length} question{set.questions.length === 1 ? '' : 's'} ·{' '}
-                        {formatMarksNumber(paperTotalMarks)} marks
-                        {set.examMode ? ` · ${set.examMode.toUpperCase()}` : ''}
+                        {draft
+                          ? `${draftAnsweredCount}/${set.questions.length} answered · ${formatTimer(Math.max(0, draft.secondsRemaining))} left`
+                          : `${set.questions.length} question${set.questions.length === 1 ? '' : 's'} · ${formatMarksNumber(paperTotalMarks)} marks${set.examMode ? ` · ${set.examMode.toUpperCase()}` : ''}`}
                       </p>
                     </button>
                     <button
@@ -1327,32 +1435,72 @@ export function ExamBoosterView() {
             <li>The paper submits automatically when the timer reaches 00:00.</li>
           </ul>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#E7EBF3] dark:border-[#24324D]">
-            <div className="w-full sm:w-52">
-              <SelectField
-                label="Adjust duration"
-                value={String(durationMinutes)}
-                onChange={(e) => setDurationMinutes(Number(e.target.value))}
-              >
-                <option value="10">10 minutes</option>
-                <option value="15">15 minutes</option>
-                <option value="20">20 minutes</option>
-                <option value="30">30 minutes</option>
-                <option value="45">45 minutes</option>
-                <option value="60">60 minutes</option>
-                <option value="90">90 minutes</option>
-                <option value="120">120 minutes</option>
-                <option value="180">180 minutes</option>
-              </SelectField>
-            </div>
-            <PrimaryButton
-              variant="brand"
-              onClick={startTimedExam}
-              className="w-full sm:w-auto !bg-[#315FE8] hover:!bg-[#2448C7] !rounded-[10px]"
-            >
-              Begin timed exam →
-            </PrimaryButton>
-          </div>
+          {(() => {
+            const activeDraft = examDrafts[activeSet.id];
+            const draftAnswered = activeDraft
+              ? Object.values(activeDraft.answers).filter((v) => v.trim().length > 0).length
+              : 0;
+
+            return (
+              <div className="space-y-4 pt-2 border-t border-[#E7EBF3] dark:border-[#24324D]">
+                {activeDraft && (
+                  <div className="rounded-[12px] bg-[#F1F5FF] dark:bg-blue-500/15 border border-[#8AA4F1]/50 dark:border-blue-500/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="text-xs text-[#294DBD] dark:text-blue-200 space-y-0.5">
+                      <p className="font-extrabold">In-progress attempt saved</p>
+                      <p className="opacity-90 tabular-nums">
+                        {draftAnswered} of {activeSet.questions.length} answered ·{' '}
+                        {formatTimer(Math.max(10, activeDraft.secondsRemaining))} remaining
+                      </p>
+                    </div>
+                    <PrimaryButton
+                      variant="brand"
+                      onClick={resumeSavedExam}
+                      className="w-full sm:w-auto !bg-[#315FE8] hover:!bg-[#2448C7] !rounded-[10px]"
+                    >
+                      Resume exam →
+                    </PrimaryButton>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="w-full sm:w-52">
+                    <SelectField
+                      label={activeDraft ? 'Duration (for fresh start)' : 'Adjust duration'}
+                      value={String(durationMinutes)}
+                      onChange={(e) => setDurationMinutes(Number(e.target.value))}
+                    >
+                      <option value="10">10 minutes</option>
+                      <option value="15">15 minutes</option>
+                      <option value="20">20 minutes</option>
+                      <option value="30">30 minutes</option>
+                      <option value="45">45 minutes</option>
+                      <option value="60">60 minutes</option>
+                      <option value="90">90 minutes</option>
+                      <option value="120">120 minutes</option>
+                      <option value="180">180 minutes</option>
+                    </SelectField>
+                  </div>
+                  {activeDraft ? (
+                    <SecondaryButton
+                      leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+                      onClick={startTimedExam}
+                      className="w-full sm:w-auto !rounded-[10px]"
+                    >
+                      Start fresh
+                    </SecondaryButton>
+                  ) : (
+                    <PrimaryButton
+                      variant="brand"
+                      onClick={startTimedExam}
+                      className="w-full sm:w-auto !bg-[#315FE8] hover:!bg-[#2448C7] !rounded-[10px]"
+                    >
+                      Begin timed exam →
+                    </PrimaryButton>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     );

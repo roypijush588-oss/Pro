@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowRight, Download, ImagePlus, Sparkles, Trash2, WifiOff, X } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { ArrowRight, Check, Copy, Download, ImagePlus, Sparkles, Trash2, WifiOff, X } from 'lucide-react';
+import { exportElementToPdf } from '../lib/pdfExport';
 import { solveHomework, formatGeminiErrorMessage } from '../lib/gemini';
 import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -27,6 +27,7 @@ export function HomeworkSolver() {
   const [solution, setSolution] = useState<string | null>(null);
   const [solutionTitle, setSolutionTitle] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [copiedSolution, setCopiedSolution] = useState(false);
 
   const isOnline = useOnlineStatus();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -66,6 +67,18 @@ export function HomeworkSolver() {
     setSolution(null);
     setSolutionTitle('');
     setErrorMessage(null);
+    setCopiedSolution(false);
+  };
+
+  const handleCopySolution = async () => {
+    if (!solution) return;
+    try {
+      await navigator.clipboard.writeText(solution);
+      setCopiedSolution(true);
+      window.setTimeout(() => setCopiedSolution(false), 2000);
+    } catch {
+      // Clipboard API unavailable in restricted context
+    }
   };
 
   const handleSolve = async () => {
@@ -130,17 +143,14 @@ export function HomeworkSolver() {
   };
 
   const downloadPDF = () => {
-    if (!contentRef.current) return;
-    html2pdf()
-      .set({
-        margin: 0.75,
-        filename: 'homework_solution.pdf',
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2 },
-        jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
-      })
-      .from(contentRef.current)
-      .save();
+    exportElementToPdf({
+      element: contentRef.current,
+      filename: `${subject}_homework_solution`,
+      margin: 0.75,
+      onError: () => {
+        setErrorMessage('Could not export PDF right now. Please try again.');
+      },
+    });
   };
 
   const canSolve = Boolean(text.trim() || imageUrls.length > 0);
@@ -197,6 +207,12 @@ export function HomeworkSolver() {
               id="homework-question-input"
               value={text}
               onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && canSolve && isOnline && !isProcessing) {
+                  e.preventDefault();
+                  void handleSolve();
+                }
+              }}
               placeholder="Write or paste your homework question here (e.g. Find the roots of 2x² - 5x + 3 = 0)..."
               className="w-full min-h-[145px] p-3 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#0E1628] text-[12px] leading-relaxed text-[#172033] dark:text-slate-100 placeholder:text-[#9AA4B5] resize-y outline-none focus:border-[#315FE8] focus:ring-2 focus:ring-[#B9CAFF]/60"
             />
@@ -335,13 +351,28 @@ export function HomeworkSolver() {
                     </h3>
                   )}
                 </div>
-                <SecondaryButton
-                  leftIcon={<Download className="w-3.5 h-3.5" />}
-                  onClick={downloadPDF}
-                  className="!min-h-[32px] !px-2.5 !py-1 !text-[11px] !rounded-[9px] print:hidden"
-                >
-                  PDF
-                </SecondaryButton>
+                <div className="flex items-center gap-1.5 shrink-0 print:hidden">
+                  <SecondaryButton
+                    leftIcon={
+                      copiedSolution ? (
+                        <Check className="w-3.5 h-3.5 text-[#187B62] dark:text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )
+                    }
+                    onClick={() => void handleCopySolution()}
+                    className="!min-h-[32px] !px-2.5 !py-1 !text-[11px] !rounded-[9px]"
+                  >
+                    {copiedSolution ? 'Copied' : 'Copy'}
+                  </SecondaryButton>
+                  <SecondaryButton
+                    leftIcon={<Download className="w-3.5 h-3.5" />}
+                    onClick={downloadPDF}
+                    className="!min-h-[32px] !px-2.5 !py-1 !text-[11px] !rounded-[9px]"
+                  >
+                    PDF
+                  </SecondaryButton>
+                </div>
               </div>
               <div
                 ref={contentRef}

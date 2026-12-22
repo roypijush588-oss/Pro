@@ -55,7 +55,6 @@ import {
 import { useStore, type StudyChatMessage } from '../store/useStore';
 import { RoadmapProgress } from './RoadmapProgress';
 import { LiveVoiceStage } from './liveTutor/LiveVoiceStage';
-import { VisualExplanationCard } from './liveTutor/VisualExplanationCard';
 
 interface StudyToolOption {
   id: StudyToolMode;
@@ -527,7 +526,7 @@ export function StudyMode(_props: StudyModeProps) {
     const roadmapSig = roadmap
       ? `${roadmap.topic}:${roadmap.currentStepIndex}:${roadmap.steps.map((s) => s.status).join(',')}`
       : '';
-    const sig = `${sessionId}|${messages.length}|${lastMsg?.id ?? ''}|${lastMsg?.text.length ?? 0}|${roadmapSig}|${Boolean(lastMsg?.visualRectify)}`;
+    const sig = `${sessionId}|${messages.length}|${lastMsg?.id ?? ''}|${lastMsg?.text.length ?? 0}|${roadmapSig}`;
     if (sig === lastPersistedSignatureRef.current) return;
     lastPersistedSignatureRef.current = sig;
 
@@ -680,6 +679,8 @@ export function StudyMode(_props: StudyModeProps) {
 
       const nextPrefetch =
         index + 1 < chunks.length ? generateSpeech(chunks[index + 1], 'Kore') : undefined;
+      // Avoid unhandled rejection if playback stops or unmounts before the next chunk plays.
+      nextPrefetch?.catch(() => {});
 
       audio.onended = () => {
         if (playbackSessionRef.current !== sessionId) return;
@@ -1077,14 +1078,17 @@ export function StudyMode(_props: StudyModeProps) {
       recorder.start(250);
       setIsRecording(true);
       setRecordingSeconds(0);
+      let elapsedSeconds = 0;
       recordingTimerRef.current = window.setInterval(() => {
-        setRecordingSeconds((prev) => {
-          if (prev >= 119) {
+        elapsedSeconds += 1;
+        if (elapsedSeconds >= 120) {
+          setRecordingSeconds(119);
+          if (recorder.state !== 'inactive') {
             recorder.stop();
-            return prev;
           }
-          return prev + 1;
-        });
+          return;
+        }
+        setRecordingSeconds(elapsedSeconds);
       }, 1000);
     } catch {
       cleanupRecordingResources();
@@ -1203,7 +1207,7 @@ export function StudyMode(_props: StudyModeProps) {
         {/* Main Conversational Chat / Full-Focus Gemini Live Voice Surface */}
         <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-[#0D1425] lg:dark:bg-[#131C31] lg:border lg:border-[#E7EBF3] lg:dark:border-[#24324D] lg:rounded-[20px] lg:shadow-[0_4px_18px_rgba(25,41,74,0.04)] overflow-hidden">
           {isLiveActiveOrConnecting ? (
-            <LiveVoiceStage subjectHint={chapterTopic || subject} />
+            <LiveVoiceStage />
           ) : (
             <>
           {/* Mobile/Tablet Session Setup Drawer */}
@@ -1491,13 +1495,6 @@ export function StudyMode(_props: StudyModeProps) {
                             onZoom={(preview) => setPreviewImage(preview)}
                           />
 
-                          {msg.visualRectify && (
-                            <VisualExplanationCard
-                              result={msg.visualRectify}
-                              snapshotPreviewUrl={msg.snapshotPreviewUrl}
-                            />
-                          )}
-
                           <div className="flex items-center justify-start gap-2 pt-0.5 overflow-x-auto hide-scrollbar">
                             <button
                               type="button"
@@ -1663,13 +1660,6 @@ export function StudyMode(_props: StudyModeProps) {
                           <div className="text-[13px] sm:text-sm text-[#38465F] dark:text-slate-200 leading-relaxed">
                             <MathContent variant="prose">{lmsg.text}</MathContent>
                           </div>
-                        )}
-
-                        {lmsg.visualRectify && (
-                          <VisualExplanationCard
-                            result={lmsg.visualRectify}
-                            snapshotPreviewUrl={lmsg.snapshotPreviewUrl}
-                          />
                         )}
                       </div>
                     </div>

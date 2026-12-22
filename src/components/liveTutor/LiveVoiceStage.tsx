@@ -6,7 +6,6 @@ import {
   Copy,
   Eye,
   EyeOff,
-  Layers,
   Loader2,
   MessageSquare,
   Mic,
@@ -18,21 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { useLiveTutor } from '../../contexts/LiveTutorContext';
-import { useOnlineStatus } from '../../hooks/useOnlineStatus';
-import { formatGeminiErrorMessage, generateVisualRectify as generateVisualRectifyApi } from '../../lib/gemini';
-import { captureProAppViewport } from '../../services/screenContextService';
-import {
-  extractAttachmentMeta,
-  normalizeQuickDoubtAttachments,
-} from '../../lib/liveTutorHelpers';
 import { useStore } from '../../store/useStore';
-import type { LiveTranscriptMessage, VisualRectifyMode } from '../../types/liveTutor';
 import { MathContent } from '../MathContent';
-import { VisualExplanationCard } from './VisualExplanationCard';
-
-interface LiveVoiceStageProps {
-  subjectHint?: string;
-}
 
 function getStageStatusText(
   state: ReturnType<typeof useLiveTutor>['tutorActivityState'],
@@ -65,13 +51,9 @@ function getStageStatusText(
   }
 }
 
-export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
-  const isOnline = useOnlineStatus();
+export function LiveVoiceStage() {
   const liveTutorSettings = useStore((s) => s.liveTutorSettings);
   const liveTranscript = useStore((s) => s.liveTranscript);
-  const activeQuickDoubt = useStore((s) => s.activeQuickDoubt);
-  const updateLiveTranscriptMessage = useStore((s) => s.updateLiveTranscriptMessage);
-  const addToast = useStore((s) => s.addToast);
 
   const {
     connectionState,
@@ -82,9 +64,6 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
     isMicMuted,
     isSpeakerMuted,
     isTutorSpeaking,
-    visualProgressStage,
-    visualError,
-    clearVisualError,
     micLevel,
     outputLevel,
     micPermissionDenied,
@@ -103,7 +82,6 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [visualLoadingId, setVisualLoadingId] = useState<string | null>(null);
   const drawerScrollRef = useRef<HTMLDivElement>(null);
 
   const shouldRender = isConnected || isConnecting || connectionState === 'error';
@@ -149,9 +127,6 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
 
   const latestMessage =
     liveTranscript.length > 0 ? liveTranscript[liveTranscript.length - 1] : null;
-  const latestTutorVisual = [...liveTranscript]
-    .reverse()
-    .find((msg) => msg.role === 'model' && msg.visualRectify);
 
   const subHint =
     goAwayNotice ||
@@ -185,190 +160,6 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
       window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } catch {
       // ignore clipboard errors
-    }
-  };
-
-  const handleRetryVisual = async (targetMsg?: LiveTranscriptMessage) => {
-    if (!liveTutorSettings.visualExplanations || !isOnline) return;
-    const retryPayload = targetMsg?.visualError ?? visualError;
-    const rawMode = retryPayload?.mode;
-    const mode: VisualRectifyMode | undefined =
-      rawMode === 'highlight' ||
-      rawMode === 'math_rectify' ||
-      rawMode === 'diagram' ||
-      rawMode === 'compare'
-        ? rawMode
-        : undefined;
-    const retryPrompt =
-      retryPayload?.prompt ||
-      targetMsg?.text?.slice(0, 800) ||
-      activeQuickDoubt?.selectedText ||
-      'Explain the active problem visually.';
-    const selectedTextToUse = retryPayload?.selectedText ?? activeQuickDoubt?.selectedText;
-    const pageTitleToUse = retryPayload?.pageTitle || activeQuickDoubt?.pageTitle || 'AI Study';
-    const sectionTitleToUse =
-      retryPayload?.sectionTitle || activeQuickDoubt?.sectionTitle || subjectHint || 'Study Mode';
-    const nearbyContextToUse = retryPayload?.nearbyContext ?? activeQuickDoubt?.nearbyContext;
-
-    clearVisualError();
-    if (targetMsg) {
-      setVisualLoadingId(targetMsg.id);
-    }
-    try {
-      const activeAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
-      let imageUrls: string[] = [];
-      let attachmentsMeta = retryPayload?.attachmentsMeta ?? [];
-      let attachmentIds = retryPayload?.attachmentIds ?? [];
-
-      if (retryPayload?.imageUrls && retryPayload.imageUrls.length > 0) {
-        imageUrls = retryPayload.imageUrls;
-      } else if (retryPayload?.attachmentIds && retryPayload.attachmentIds.length > 0) {
-        const matched = activeAttachments.filter((a) => retryPayload.attachmentIds!.includes(a.id));
-        if (matched.length > 0) {
-          imageUrls = matched.map((a) => a.dataUrl);
-          attachmentsMeta = extractAttachmentMeta(matched);
-          attachmentIds = matched.map((a) => a.id);
-        }
-      } else if (targetMsg?.snapshotPreviewUrls && targetMsg.snapshotPreviewUrls.length > 0) {
-        imageUrls = targetMsg.snapshotPreviewUrls;
-        attachmentsMeta = targetMsg.attachmentsMeta ?? [];
-        attachmentIds = targetMsg.attachmentIds ?? [];
-      } else if (activeAttachments.length > 0) {
-        imageUrls = activeAttachments.map((a) => a.dataUrl);
-        attachmentsMeta = extractAttachmentMeta(activeAttachments);
-        attachmentIds = activeAttachments.map((a) => a.id);
-      }
-
-      if (
-        imageUrls.length === 0 &&
-        liveTutorSettings.screenAwareness &&
-        liveTutorSettings.screenConsentGranted
-      ) {
-        const snap =
-          screenAwareness.lastSnapshot ||
-          (await captureProAppViewport({
-            pageRoute: 'study',
-            pageTitle: pageTitleToUse,
-          }).catch(() => null));
-        if (snap) {
-          imageUrls = [snap.imageDataUrl];
-          attachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
-        }
-      }
-
-      const result = await generateVisualRectifyApi({
-        prompt: retryPrompt,
-        selectedText: selectedTextToUse,
-        pageTitle: pageTitleToUse,
-        sectionTitle: sectionTitleToUse,
-        nearbyContext: nearbyContextToUse,
-        imageUrl: imageUrls[0],
-        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
-        attachmentsMeta: attachmentsMeta.length > 0 ? attachmentsMeta : undefined,
-        mode,
-      });
-
-      if (targetMsg) {
-        updateLiveTranscriptMessage(targetMsg.id, {
-          visualRectify: result,
-          visualError: undefined,
-          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-          ...(attachmentsMeta.length > 0 ? { attachmentsMeta } : {}),
-          ...(imageUrls.length > 0 ? { snapshotPreviewUrls: imageUrls } : {}),
-          ...(imageUrls[0] && result.highlights.length > 0
-            ? { snapshotPreviewUrl: imageUrls[0] }
-            : {}),
-        });
-      }
-    } catch (err) {
-      const message = formatGeminiErrorMessage(err, 'Could not generate visual card right now.');
-      if (targetMsg) {
-        updateLiveTranscriptMessage(targetMsg.id, {
-          visualError: {
-            message,
-            prompt: retryPrompt,
-            ...(mode ? { mode } : {}),
-            messageId: targetMsg.id,
-            ...(retryPayload?.attachmentIds ? { attachmentIds: retryPayload.attachmentIds } : {}),
-            ...(retryPayload?.attachmentsMeta ? { attachmentsMeta: retryPayload.attachmentsMeta } : {}),
-            ...(retryPayload?.imageUrls ? { imageUrls: retryPayload.imageUrls } : {}),
-            ...(selectedTextToUse ? { selectedText: selectedTextToUse } : {}),
-            ...(pageTitleToUse ? { pageTitle: pageTitleToUse } : {}),
-            ...(sectionTitleToUse ? { sectionTitle: sectionTitleToUse } : {}),
-            ...(nearbyContextToUse ? { nearbyContext: nearbyContextToUse } : {}),
-            stage: 'retry_required',
-          },
-        });
-      }
-      addToast({
-        title: 'Retry required',
-        description: message,
-        tone: 'warning',
-      });
-    } finally {
-      if (targetMsg) {
-        setVisualLoadingId(null);
-      }
-    }
-  };
-
-  const handleVisualizeLiveMessage = async (msg: LiveTranscriptMessage) => {
-    if (!liveTutorSettings.visualExplanations || !isOnline) return;
-    setVisualLoadingId(msg.id);
-    try {
-      const activeAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
-      let imageUrls = activeAttachments.map((a) => a.dataUrl);
-      let attachmentsMeta = extractAttachmentMeta(activeAttachments);
-      if (
-        imageUrls.length === 0 &&
-        liveTutorSettings.screenAwareness &&
-        liveTutorSettings.screenConsentGranted
-      ) {
-        const snap =
-          screenAwareness.lastSnapshot ||
-          (await captureProAppViewport({
-            pageRoute: 'study',
-            pageTitle: 'AI Study',
-          }).catch(() => null));
-        if (snap) {
-          imageUrls = [snap.imageDataUrl];
-          attachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
-        }
-      }
-
-      const result = await generateVisualRectifyApi({
-        prompt: `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`,
-        selectedText: activeQuickDoubt?.selectedText,
-        pageTitle: activeQuickDoubt?.pageTitle || 'AI Study',
-        sectionTitle: activeQuickDoubt?.sectionTitle || subjectHint || 'Study Mode',
-        nearbyContext: activeQuickDoubt?.nearbyContext,
-        imageUrl: imageUrls[0],
-        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
-        attachmentsMeta: attachmentsMeta.length > 0 ? attachmentsMeta : undefined,
-      });
-
-      updateLiveTranscriptMessage(msg.id, {
-        visualRectify: result,
-        visualError: undefined,
-        ...(activeAttachments.length > 0
-          ? {
-              attachmentIds: activeAttachments.map((a) => a.id),
-              attachmentsMeta: extractAttachmentMeta(activeAttachments),
-              snapshotPreviewUrls: activeAttachments.map((a) => a.dataUrl),
-            }
-          : {}),
-        ...(imageUrls[0] && result.highlights.length > 0
-          ? { snapshotPreviewUrl: imageUrls[0] }
-          : {}),
-      });
-    } catch (err) {
-      addToast({
-        title: 'Visual explanation unavailable',
-        description: formatGeminiErrorMessage(err, 'Could not generate visual card right now.'),
-        tone: 'warning',
-      });
-    } finally {
-      setVisualLoadingId(null);
     }
   };
 
@@ -538,29 +329,6 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
             </button>
           )}
 
-          {visualProgressStage && (
-            <div className="mx-auto inline-flex items-center gap-2 rounded-full border border-[#C7D6FA] dark:border-[#2C457A] bg-[#EDF2FF]/90 dark:bg-[#131E38] px-3.5 py-1.5 text-xs font-semibold text-[#192D5A] dark:text-blue-200 animate-pro-visual-enter">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#315FE8] dark:text-[#60A5FA]" />
-              <span>
-                {visualProgressStage === 'generating_diagram'
-                  ? 'Generating diagram...'
-                  : 'Preparing your visual explanation...'}
-              </span>
-            </div>
-          )}
-
-          {latestTutorVisual && !visualProgressStage && (
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => setIsDrawerOpen(true)}
-                className="min-h-[38px] px-3.5 rounded-full bg-[#EDF2FF] dark:bg-[#1D325E] text-[#315FE8] dark:text-blue-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors hover:bg-[#DFE8FF] dark:hover:bg-[#243D73]"
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>View visual explanation</span>
-              </button>
-            </div>
-          )}
         </div>
       </div>
 
@@ -669,49 +437,7 @@ export function LiveVoiceStage({ subjectHint }: LiveVoiceStageProps) {
                         </div>
                       )}
 
-                      {lmsg.visualRectify && (
-                        <VisualExplanationCard
-                          result={lmsg.visualRectify}
-                          snapshotPreviewUrl={lmsg.snapshotPreviewUrl}
-                        />
-                      )}
-
-                      {lmsg.visualError && !lmsg.visualRectify && (
-                        <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
-                          <span>{lmsg.visualError.message}</span>
-                          <button
-                            type="button"
-                            disabled={visualLoadingId === lmsg.id}
-                            onClick={() => void handleRetryVisual(lmsg)}
-                            className="min-h-[30px] px-2.5 rounded-lg bg-rose-700 text-white font-semibold inline-flex items-center gap-1 disabled:opacity-50"
-                          >
-                            <RefreshCw className="w-3 h-3" />
-                            <span>Retry</span>
-                          </button>
-                        </div>
-                      )}
-
                       <div className="flex items-center gap-2 pt-1">
-                        {liveTutorSettings.visualExplanations &&
-                          !lmsg.visualRectify &&
-                          !lmsg.isPartial &&
-                          lmsg.text &&
-                          isOnline && (
-                            <button
-                              type="button"
-                              disabled={visualLoadingId === lmsg.id}
-                              onClick={() => void handleVisualizeLiveMessage(lmsg)}
-                              className="min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] inline-flex items-center gap-1.5 disabled:opacity-50"
-                            >
-                              {visualLoadingId === lmsg.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Layers className="w-3.5 h-3.5" />
-                              )}
-                              <span>Visualize</span>
-                            </button>
-                          )}
-
                         <button
                           type="button"
                           onClick={() => void handleCopy(lmsg.id, lmsg.text)}

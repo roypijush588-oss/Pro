@@ -1,11 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Download, ExternalLink, Plus, Trash2, Zap } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { Check, Copy, Download, ExternalLink, Plus, Trash2, Zap } from 'lucide-react';
+import { exportElementToPdf } from '../lib/pdfExport';
 import { generateRevisionContent, formatGeminiErrorMessage } from '../lib/gemini';
 import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { useStore } from '../store/useStore';
+import { getEffectiveStudyActivity, useStore } from '../store/useStore';
 import { deriveHistoryTitle, formatHistoryTimestamp } from '../lib/historyUtils';
 import { MathContent } from './MathContent';
 import { PageHeader } from './ui/Typography';
@@ -93,8 +93,14 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [revisionContent, setRevisionContent] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [copiedRevision, setCopiedRevision] = useState(false);
   const isOnline = useOnlineStatus();
   const contentRef = useRef<HTMLDivElement>(null);
+
+  const effectiveActivity = useMemo(
+    () => getEffectiveStudyActivity(studyActivity),
+    [studyActivity]
+  );
 
   const weekDays = useMemo(() => {
     const now = new Date();
@@ -107,12 +113,16 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
       const d = new Date(monday);
       d.setDate(monday.getDate() + i);
       const isToday = d.toDateString() === now.toDateString();
-      const isPastDone = i < dayIdx && studyActivity.streakDays > dayIdx - i - 1;
+      const isPastDone =
+        i < dayIdx &&
+        (effectiveActivity.todayCount > 0
+          ? effectiveActivity.streakDays > dayIdx - i
+          : effectiveActivity.streakDays > dayIdx - i - 1);
       days.push({
         label: d.toLocaleDateString('en-US', { weekday: 'short' }),
         dateNum: String(d.getDate()).padStart(2, '0'),
         isToday,
-        done: isPastDone || (isToday && studyActivity.todayCount > 0),
+        done: isPastDone || (isToday && effectiveActivity.todayCount > 0),
       });
     }
     const startLabel = monday.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
@@ -120,7 +130,7 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
     sunday.setDate(monday.getDate() + 6);
     const endLabel = sunday.toLocaleDateString('en-US', { day: 'numeric' });
     return { days, rangeLabel: `${startLabel} – ${endLabel}` };
-  }, [studyActivity.streakDays, studyActivity.todayCount]);
+  }, [effectiveActivity]);
 
   const completedCount = tasks.filter((t) => t.completed).length;
   const completionPct = tasks.length > 0 ? Math.round((completedCount / tasks.length) * 100) : 0;
@@ -138,6 +148,42 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
   const updateTasks = (next: RevisionTask[]) => {
     setTasks(next);
     saveTasks(next);
+  };
+
+  const removeTaskWithUndo = (target: RevisionTask) => {
+    const previous = tasks;
+    updateTasks(tasks.filter((t) => t.id !== target.id));
+    addToast({
+      title: 'Task removed',
+      description: target.title,
+      tone: 'info',
+      actionLabel: 'Undo',
+      onAction: () => updateTasks(previous),
+    });
+  };
+
+  const clearCompletedWithUndo = () => {
+    const previous = tasks;
+    const removedCount = tasks.filter((t) => t.completed).length;
+    if (removedCount === 0) return;
+    updateTasks(tasks.filter((t) => !t.completed));
+    addToast({
+      title: `Cleared ${removedCount} completed ${removedCount === 1 ? 'task' : 'tasks'}`,
+      tone: 'info',
+      actionLabel: 'Undo',
+      onAction: () => updateTasks(previous),
+    });
+  };
+
+  const handleCopyRevision = async () => {
+    if (!revisionContent) return;
+    try {
+      await navigator.clipboard.writeText(revisionContent);
+      setCopiedRevision(true);
+      window.setTimeout(() => setCopiedRevision(false), 2000);
+    } catch {
+      // Clipboard API unavailable in restricted context
+    }
   };
 
   const toggleTask = (id: string) => {
@@ -249,17 +295,14 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
   };
 
   const downloadPDF = () => {
-    if (!contentRef.current) return;
-    html2pdf()
-      .set({
-        margin: 0.75,
-        filename: 'quick_revision.pdf',
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2 },
-        jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
-      })
-      .from(contentRef.current)
-      .save();
+    exportElementToPdf({
+      element: contentRef.current,
+      filename: 'quick_revision',
+      margin: 0.75,
+      onError: () => {
+        addToast({ title: 'Could not export PDF. Please try again.', tone: 'warning' });
+      },
+    });
   };
 
   const todayFormatted = useMemo(
@@ -480,7 +523,7 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
             {completedCount > 0 && (
               <button
                 type="button"
-                onClick={() => updateTasks(tasks.filter((t) => !t.completed))}
+                onClick={clearCompletedWithUndo}
                 className="px-2.5 py-1 rounded-[7px] text-[10px] font-bold text-[#C94D5B] hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
               >
                 Clear completed
@@ -536,7 +579,7 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
                 </span>
                 <button
                   type="button"
-                  onClick={() => updateTasks(tasks.filter((t) => t.id !== task.id))}
+                  onClick={() => removeTaskWithUndo(task)}
                   aria-label={`Remove ${task.title}`}
                   className="p-1 text-[#94A3B8] hover:text-[#C94D5B] rounded shrink-0"
                 >
@@ -597,13 +640,28 @@ export function RevisionAssistant({ onOpenNote }: RevisionAssistantProps) {
                 <h3 className="font-display text-sm font-extrabold text-[#172033] dark:text-white">
                   Quick Revision Sheet
                 </h3>
-                <SecondaryButton
-                  leftIcon={<Download className="w-3.5 h-3.5" />}
-                  onClick={downloadPDF}
-                  className="!min-h-[34px] !px-2.5 !py-1 !text-[11px] !rounded-[9px] print:hidden"
-                >
-                  PDF
-                </SecondaryButton>
+                <div className="flex items-center gap-1.5 shrink-0 print:hidden">
+                  <SecondaryButton
+                    leftIcon={
+                      copiedRevision ? (
+                        <Check className="w-3.5 h-3.5 text-[#187B62] dark:text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )
+                    }
+                    onClick={() => void handleCopyRevision()}
+                    className="!min-h-[34px] !px-2.5 !py-1 !text-[11px] !rounded-[9px]"
+                  >
+                    {copiedRevision ? 'Copied' : 'Copy'}
+                  </SecondaryButton>
+                  <SecondaryButton
+                    leftIcon={<Download className="w-3.5 h-3.5" />}
+                    onClick={downloadPDF}
+                    className="!min-h-[34px] !px-2.5 !py-1 !text-[11px] !rounded-[9px]"
+                  >
+                    PDF
+                  </SecondaryButton>
+                </div>
               </div>
               <div
                 ref={contentRef}

@@ -101,9 +101,7 @@ function App() {
   useEffect(() => {
     const handlePopState = () => {
       const param = normalizeTab(new URLSearchParams(window.location.search).get('tab'));
-      if (param) {
-        setActiveTab(param);
-      }
+      setActiveTab(param ?? 'home');
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -218,15 +216,26 @@ function App() {
             focusSearchSignal={historySearchFocusKey}
           />
         )}
-        {activeTab === 'note-view' && selectedNoteId && (
-          <NoteView
-            noteId={selectedNoteId}
-            onBack={() => handleTabChange('notes')}
-            onResumeChat={handleOpenHistoryItem}
-            onOpenFlashcards={() => handleTabChange('flashcards')}
-            onOpenQuiz={() => handleTabChange('exam')}
-          />
-        )}
+        {activeTab === 'note-view' &&
+          (selectedNoteId ? (
+            <NoteView
+              noteId={selectedNoteId}
+              onBack={() => handleTabChange('notes')}
+              onResumeChat={handleOpenHistoryItem}
+              onOpenFlashcards={() => handleTabChange('flashcards')}
+              onOpenQuiz={() => handleTabChange('exam')}
+            />
+          ) : (
+            <HistoryView
+              onSelectNote={handleOpenHistoryItem}
+              onResumeChat={handleOpenHistoryItem}
+              onCreateNew={() => handleTabChange('new')}
+              onStartChat={() => handleTabChange('study')}
+              onOpenFlashcards={() => handleTabChange('flashcards')}
+              onOpenQuiz={() => handleTabChange('exam')}
+              focusSearchSignal={historySearchFocusKey}
+            />
+          ))}
       </AppShell>
 
       <AskProSelection

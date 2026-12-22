@@ -18,7 +18,11 @@ import {
   isMcqAnswerCorrect,
   runPostSubmitWrittenEvaluation,
 } from '../src/lib/examEvaluation.ts';
-import { sanitizePersistedQuizSets } from '../src/store/useStore.ts';
+import {
+  sanitizeExamDraftsMap,
+  sanitizePersistedQuizSets,
+  sanitizePracticeProgressMap,
+} from '../src/store/useStore.ts';
 import { normalizeMathText } from '../src/lib/mathText.ts';
 import {
   detectMcqExplanationIssues,
@@ -458,4 +462,96 @@ test('MCQ integrity regressions: numeral consistency, bare LaTeX wrapping, contr
   });
   assert.equal(valid.isValid, true);
 });
+
+test('normalizeMathText enforces strict 0-9 numerals inside math spans while keeping Bengali prose intact', () => {
+  assert.equal(
+    normalizeMathText('সমাধান: $২x + ৩ = ৭$ এবং \\( x = ২ \\)'),
+    'সমাধান: $2x + 3 = 7$ এবং $x = 2$'
+  );
+  assert.equal(
+    normalizeMathText('\\[ \\frac{৫}{৪} + \\frac{৩}{২} = \\frac{১১}{৪} \\]'),
+    '\n$$\n\\frac{5}{4} + \\frac{3}{2} = \\frac{11}{4}\n$$\n'
+  );
+  assert.equal(normalizeMathText('\\frac{২}{৩}'), '$\\frac{2}{3}$');
+  // Non-math Bengali text remains untouched (e.g. Bengali ordinal/prose sentence)
+  assert.equal(normalizeMathText('অধ্যায় ২: অনুপাত ও সমানুপাত'), 'অধ্যায় ২: অনুপাত ও সমানুপাত');
+  // Inline code stays untouched
+  assert.equal(normalizeMathText('Keep `$২ + ৩$` verbatim'), 'Keep `$২ + ৩$` verbatim');
+});
+
+test('sanitizePracticeProgressMap: validates shape, deduplicates IDs, and caps stored sessions to 40', () => {
+  const input: Record<string, unknown> = {
+    bad: null,
+    '': { currentIndex: 1 },
+    'session-keep': {
+      currentIndex: -5,
+      answers: { q1: 'A', q2: 42 },
+      submittedIds: ['q1', 'q1', '', 'q2'],
+      flaggedIds: ['q2', 'q2'],
+      isFinished: false,
+      updatedAt: '2026-12-22T12:00:00.000Z',
+    },
+  };
+  for (let i = 0; i < 45; i += 1) {
+    input[`old-${i}`] = {
+      currentIndex: i,
+      answers: {},
+      submittedIds: [],
+      flaggedIds: [],
+      isFinished: false,
+      updatedAt: `2026-11-${String((i % 28) + 1).padStart(2, '0')}T00:${String(i % 60).padStart(2, '0')}:00.000Z`,
+    };
+  }
+
+  const sanitized = sanitizePracticeProgressMap(input);
+  assert.equal(Object.keys(sanitized).length, 40);
+  assert.ok(sanitized['session-keep']);
+  assert.equal(sanitized['session-keep'].currentIndex, 0);
+  assert.deepEqual(sanitized['session-keep'].answers, { q1: 'A' });
+  assert.deepEqual(sanitized['session-keep'].submittedIds, ['q1', 'q2']);
+  assert.deepEqual(sanitized['session-keep'].flaggedIds, ['q2']);
+  assert.equal(sanitized.bad, undefined);
+  assert.equal(sanitized[''], undefined);
+});
+
+test('sanitizeExamDraftsMap: validates numeric keys, clamps timers/indices, deduplicates flags, and caps drafts to 20', () => {
+  const input: Record<string, unknown> = {
+    bad: 'invalid',
+    '': { currentQIndex: 0 },
+    'exam-latest': {
+      answers: { 0: 'Ohm', '-1': 'bad', foo: 'bad', 2: 99 },
+      flaggedIndices: [1, 1, -2, '3', 4],
+      currentQIndex: -3,
+      secondsRemaining: -10,
+      elapsedSeconds: 42.9,
+      durationMinutes: 0,
+      updatedAt: '2026-12-22T14:00:00.000Z',
+    },
+  };
+  for (let i = 0; i < 25; i += 1) {
+    input[`old-exam-${i}`] = {
+      answers: {},
+      flaggedIndices: [],
+      currentQIndex: 0,
+      secondsRemaining: 100,
+      elapsedSeconds: 5,
+      durationMinutes: 30,
+      updatedAt: `2026-11-${String((i % 28) + 1).padStart(2, '0')}T00:00:00.000Z`,
+    };
+  }
+
+  const sanitized = sanitizeExamDraftsMap(input);
+  assert.equal(Object.keys(sanitized).length, 20);
+  assert.ok(sanitized['exam-latest']);
+  assert.deepEqual(sanitized['exam-latest'].answers, { 0: 'Ohm' });
+  assert.deepEqual(sanitized['exam-latest'].flaggedIndices, [1, 4]);
+  assert.equal(sanitized['exam-latest'].currentQIndex, 0);
+  assert.equal(sanitized['exam-latest'].secondsRemaining, 0);
+  assert.equal(sanitized['exam-latest'].elapsedSeconds, 42);
+  assert.equal(sanitized['exam-latest'].durationMinutes, 30);
+  assert.equal(sanitized.bad, undefined);
+  assert.equal(sanitized[''], undefined);
+});
+
+
 

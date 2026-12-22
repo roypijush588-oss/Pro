@@ -1,8 +1,10 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { RefreshCw, CheckCircle2, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
 export const PWAUpdatePrompt: React.FC = () => {
+  const swCheckIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
   const {
     offlineReady: [offlineReady, setOfflineReady],
     needRefresh: [needRefresh, setNeedRefresh],
@@ -10,18 +12,29 @@ export const PWAUpdatePrompt: React.FC = () => {
   } = useRegisterSW({
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
+      if (swCheckIntervalRef.current) {
+        clearInterval(swCheckIntervalRef.current);
+      }
       // Check for SW updates periodically while app stays open
-      const interval = setInterval(() => {
+      swCheckIntervalRef.current = setInterval(() => {
         registration.update().catch(() => {
           // Ignore update check failures when offline
         });
       }, 60 * 60 * 1000);
-      return () => clearInterval(interval);
     },
     onRegisterError(error) {
       console.error('Service worker registration error:', error);
     },
   });
+
+  useEffect(() => {
+    return () => {
+      if (swCheckIntervalRef.current) {
+        clearInterval(swCheckIntervalRef.current);
+        swCheckIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!offlineReady) return;

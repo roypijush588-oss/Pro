@@ -1,37 +1,27 @@
 import React, { useEffect, useRef } from 'react';
 import {
-  AlertCircle,
   Brain,
   Check,
   Copy,
-  Layers,
   Loader2,
   Mic,
-  RefreshCw,
   Sparkles,
   X,
 } from 'lucide-react';
 import type {
   LearningMemoryItem,
   LiveTranscriptMessage,
-  VisualRectifyProgressStage,
 } from '../../types/liveTutor';
 import { MathContent } from '../MathContent';
-import { VisualExplanationCard } from './VisualExplanationCard';
 
 interface LiveTutorChatProps {
   messages: LiveTranscriptMessage[];
   isSolvingText?: boolean;
   isTutorSpeaking?: boolean;
-  visualProgressStage?: VisualRectifyProgressStage | null;
-  visualExplanationsEnabled: boolean;
   persistentMemoryEnabled: boolean;
   pendingSuggestions: LearningMemoryItem[];
   isExtractingMemories?: boolean;
   hasUnextractedMemories?: boolean;
-  visualLoadingId?: string | null;
-  onVisualizeMessage: (message: LiveTranscriptMessage) => void;
-  onRetryVisual?: (message: LiveTranscriptMessage) => void;
   onSelectFollowUp?: (question: string) => void;
   onExtractMemories: () => void;
   onApproveMemory: (id: string) => void;
@@ -42,15 +32,10 @@ export function LiveTutorChat({
   messages,
   isSolvingText = false,
   isTutorSpeaking = false,
-  visualProgressStage = null,
-  visualExplanationsEnabled,
   persistentMemoryEnabled,
   pendingSuggestions,
   isExtractingMemories = false,
   hasUnextractedMemories = true,
-  visualLoadingId,
-  onVisualizeMessage,
-  onRetryVisual,
   onSelectFollowUp,
   onExtractMemories,
   onApproveMemory,
@@ -61,7 +46,7 @@ export function LiveTutorChat({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, isSolvingText, visualProgressStage]);
+  }, [messages.length, isSolvingText]);
 
   const handleCopy = async (id: string, text: string) => {
     try {
@@ -130,21 +115,6 @@ export function LiveTutorChat({
                 </div>
 
                 <div className="flex items-center gap-1">
-                  {visualExplanationsEnabled && !msg.visualRectify && !msg.isPartial && msg.text && (
-                    <button
-                      type="button"
-                      disabled={visualLoadingId === msg.id}
-                      onClick={() => onVisualizeMessage(msg)}
-                      className="min-h-[30px] px-2.5 rounded-lg border border-[#DCE3F0] dark:border-[#24324D] text-[11px] font-semibold text-[#315FE8] dark:text-[#60A5FA] hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] inline-flex items-center gap-1 disabled:opacity-50"
-                    >
-                      {visualLoadingId === msg.id ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Layers className="w-3 h-3" />
-                      )}
-                      <span>Visualize</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => void handleCopy(msg.id, msg.text)}
@@ -166,33 +136,6 @@ export function LiveTutorChat({
                 </div>
               )}
 
-              {msg.visualRectify && (
-                <VisualExplanationCard
-                  result={msg.visualRectify}
-                  snapshotPreviewUrl={msg.snapshotPreviewUrl}
-                />
-              )}
-
-              {msg.visualError && !msg.visualRectify && (
-                <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{msg.visualError.message}</span>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={visualLoadingId === msg.id}
-                    onClick={() =>
-                      onRetryVisual ? onRetryVisual(msg) : onVisualizeMessage(msg)
-                    }
-                    className="min-h-[30px] px-2.5 rounded-lg bg-rose-700 text-white font-semibold inline-flex items-center gap-1 disabled:opacity-50"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>Retry</span>
-                  </button>
-                </div>
-              )}
-
               {Array.isArray(msg.followUps) && msg.followUps.length > 0 && onSelectFollowUp && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {msg.followUps.map((q, idx) => (
@@ -211,19 +154,6 @@ export function LiveTutorChat({
           </div>
         );
       })}
-
-      {visualProgressStage && (
-        <div className="flex justify-start animate-pro-visual-enter">
-          <div className="rounded-2xl border border-[#C7D6FA] dark:border-[#2C457A] bg-[#F3F6FF] dark:bg-[#131E38] px-4 py-3 flex items-center gap-2.5 text-xs sm:text-sm font-medium text-[#192D5A] dark:text-blue-200">
-            <Loader2 className="w-4 h-4 animate-spin text-[#315FE8] dark:text-[#60A5FA]" />
-            <span>
-              {visualProgressStage === 'generating_diagram'
-                ? 'Generating diagram...'
-                : 'Preparing your visual explanation...'}
-            </span>
-          </div>
-        </div>
-      )}
 
       {isSolvingText && (
         <div className="flex justify-start">

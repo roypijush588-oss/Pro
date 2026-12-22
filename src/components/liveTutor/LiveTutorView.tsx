@@ -14,7 +14,6 @@ import {
 } from '../../contexts/LiveTutorContext';
 import {
   formatGeminiErrorMessage,
-  generateVisualRectify as generateVisualRectifyApi,
   solveLiveDoubt,
 } from '../../lib/gemini';
 import {
@@ -28,9 +27,7 @@ import {
   normalizeQuickDoubtAttachments,
 } from '../../lib/liveTutorHelpers';
 import type {
-  LiveTranscriptMessage,
   QuickDoubtActionKind,
-  VisualRectifyMode,
 } from '../../types/liveTutor';
 import { LiveContextCard } from './LiveContextCard';
 import { LiveTutorChat } from './LiveTutorChat';
@@ -57,7 +54,6 @@ export function LiveTutorView({
   const setActiveQuickDoubt = useStore((s) => s.setActiveQuickDoubt);
   const liveTranscript = useStore((s) => s.liveTranscript);
   const addLiveTranscriptMessage = useStore((s) => s.addLiveTranscriptMessage);
-  const updateLiveTranscriptMessage = useStore((s) => s.updateLiveTranscriptMessage);
   const clearLiveTranscript = useStore((s) => s.clearLiveTranscript);
   const memories = useStore((s) => s.memories);
   const pendingMemorySuggestions = useStore((s) => s.pendingMemorySuggestions);
@@ -70,7 +66,6 @@ export function LiveTutorView({
 
   const [activeSubTab, setActiveSubTab] = useState<'chat' | 'memory'>('chat');
   const [isSolvingText, setIsSolvingText] = useState(false);
-  const [visualLoadingId, setVisualLoadingId] = useState<string | null>(null);
 
   const {
     connectionState,
@@ -79,8 +74,6 @@ export function LiveTutorView({
     isMicMuted,
     isSpeakerMuted,
     isTutorSpeaking,
-    visualProgressStage,
-    clearVisualError,
     micLevel,
     micPermissionDenied,
     errorMessage,
@@ -188,7 +181,7 @@ export function LiveTutorView({
         imageUrls: contextImageUrls.length > 0 ? contextImageUrls : undefined,
         attachmentsMeta: contextAttachmentsMeta.length > 0 ? contextAttachmentsMeta : undefined,
         memoriesText: formatMemoriesForPrompt(relevant) || undefined,
-        includeVisual: liveTutorSettings.visualExplanations,
+        includeVisual: false,
       });
 
       addLiveTranscriptMessage({
@@ -197,16 +190,12 @@ export function LiveTutorView({
         text: res.reply,
         timestamp: Date.now(),
         source: params.source,
-        ...(res.visualRectify ? { visualRectify: res.visualRectify } : {}),
         ...(userAttachments.length > 0
           ? {
               attachmentIds: userAttachments.map((a) => a.id),
               attachmentsMeta: extractAttachmentMeta(userAttachments),
               snapshotPreviewUrls: userAttachments.map((a) => a.dataUrl),
             }
-          : {}),
-        ...(contextImageUrls[0] && res.visualRectify?.highlights.length
-          ? { snapshotPreviewUrl: contextImageUrls[0] }
           : {}),
       });
       recordStudyActivity(1);
@@ -227,119 +216,6 @@ export function LiveTutorView({
       action,
       source: 'quick_doubt',
     });
-  };
-
-  const handleVisualizeMessage = async (msg: LiveTranscriptMessage) => {
-    if (!liveTutorSettings.visualExplanations) return;
-    clearVisualError();
-    setVisualLoadingId(msg.id);
-    const retryPayload = msg.visualError;
-    const rawMode = retryPayload?.mode;
-    const mode: VisualRectifyMode | undefined =
-      rawMode === 'highlight' ||
-      rawMode === 'math_rectify' ||
-      rawMode === 'diagram' ||
-      rawMode === 'compare'
-        ? rawMode
-        : undefined;
-    const promptToUse =
-      retryPayload?.prompt ||
-      `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`;
-    const selectedTextToUse = retryPayload?.selectedText ?? activeQuickDoubt?.selectedText;
-    const pageTitleToUse = retryPayload?.pageTitle || activeQuickDoubt?.pageTitle || currentPageTitle;
-    const sectionTitleToUse = retryPayload?.sectionTitle ?? activeQuickDoubt?.sectionTitle;
-    const nearbyContextToUse = retryPayload?.nearbyContext ?? activeQuickDoubt?.nearbyContext;
-
-    try {
-      const userAttachments = normalizeQuickDoubtAttachments(activeQuickDoubt);
-      let imageUrls: string[] = [];
-      let attachmentsMeta = retryPayload?.attachmentsMeta ?? [];
-      let attachmentIds = retryPayload?.attachmentIds ?? [];
-
-      if (retryPayload?.imageUrls && retryPayload.imageUrls.length > 0) {
-        imageUrls = retryPayload.imageUrls;
-      } else if (retryPayload?.attachmentIds && retryPayload.attachmentIds.length > 0) {
-        const matched = userAttachments.filter((a) => retryPayload.attachmentIds!.includes(a.id));
-        if (matched.length > 0) {
-          imageUrls = matched.map((a) => a.dataUrl);
-          attachmentsMeta = extractAttachmentMeta(matched);
-          attachmentIds = matched.map((a) => a.id);
-        }
-      } else if (msg.snapshotPreviewUrls && msg.snapshotPreviewUrls.length > 0) {
-        imageUrls = msg.snapshotPreviewUrls;
-        attachmentsMeta = msg.attachmentsMeta ?? [];
-        attachmentIds = msg.attachmentIds ?? [];
-      } else if (userAttachments.length > 0) {
-        imageUrls = userAttachments.map((a) => a.dataUrl);
-        attachmentsMeta = extractAttachmentMeta(userAttachments);
-        attachmentIds = userAttachments.map((a) => a.id);
-      }
-
-      if (
-        imageUrls.length === 0 &&
-        liveTutorSettings.screenAwareness &&
-        liveTutorSettings.screenConsentGranted
-      ) {
-        const snap =
-          screenAwareness.lastSnapshot ||
-          (await captureProAppViewport({
-            pageRoute: currentRoute,
-            pageTitle: pageTitleToUse,
-          }).catch(() => null));
-        if (snap) {
-          imageUrls = [snap.imageDataUrl];
-          attachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
-        }
-      }
-
-      const result = await generateVisualRectifyApi({
-        prompt: promptToUse,
-        selectedText: selectedTextToUse,
-        pageTitle: pageTitleToUse,
-        sectionTitle: sectionTitleToUse,
-        nearbyContext: nearbyContextToUse,
-        imageUrl: imageUrls[0],
-        imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
-        attachmentsMeta: attachmentsMeta.length > 0 ? attachmentsMeta : undefined,
-        mode,
-      });
-
-      updateLiveTranscriptMessage(msg.id, {
-        visualRectify: result,
-        visualError: undefined,
-        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-        ...(attachmentsMeta.length > 0 ? { attachmentsMeta } : {}),
-        ...(imageUrls.length > 0 ? { snapshotPreviewUrls: imageUrls } : {}),
-        ...(imageUrls[0] && result.highlights.length > 0
-          ? { snapshotPreviewUrl: imageUrls[0] }
-          : {}),
-      });
-    } catch (err) {
-      const message = formatGeminiErrorMessage(err, 'Could not generate visual card right now.');
-      updateLiveTranscriptMessage(msg.id, {
-        visualError: {
-          message,
-          prompt: promptToUse,
-          ...(mode ? { mode } : {}),
-          messageId: msg.id,
-          ...(retryPayload?.attachmentIds ? { attachmentIds: retryPayload.attachmentIds } : {}),
-          ...(retryPayload?.attachmentsMeta ? { attachmentsMeta: retryPayload.attachmentsMeta } : {}),
-          ...(retryPayload?.imageUrls ? { imageUrls: retryPayload.imageUrls } : {}),
-          ...(selectedTextToUse ? { selectedText: selectedTextToUse } : {}),
-          ...(pageTitleToUse ? { pageTitle: pageTitleToUse } : {}),
-          ...(sectionTitleToUse ? { sectionTitle: sectionTitleToUse } : {}),
-          ...(nearbyContextToUse ? { nearbyContext: nearbyContextToUse } : {}),
-          stage: 'retry_required',
-        },
-      });
-      addToast({
-        title: 'Retry required',
-        description: message,
-        tone: 'warning',
-      });
-    } finally {
-      setVisualLoadingId(null);
-    }
   };
 
   const statusBadgeText =
@@ -513,8 +389,6 @@ export function LiveTutorView({
               messages={liveTranscript}
               isSolvingText={isSolvingText}
               isTutorSpeaking={isTutorSpeaking}
-              visualProgressStage={visualProgressStage}
-              visualExplanationsEnabled={liveTutorSettings.visualExplanations}
               persistentMemoryEnabled={liveTutorSettings.persistentMemory}
               pendingSuggestions={pendingMemorySuggestions}
               isExtractingMemories={isExtractingMemories}
@@ -524,9 +398,6 @@ export function LiveTutorView({
                 const key = `${finalized.length}:${finalized[finalized.length - 1]?.id ?? ''}`;
                 return key !== lastExtractedTranscriptKey;
               })()}
-              visualLoadingId={visualLoadingId}
-              onVisualizeMessage={(m) => void handleVisualizeMessage(m)}
-              onRetryVisual={(m) => void handleVisualizeMessage(m)}
               onSelectFollowUp={(q) => void runDoubtQuery({ question: q, source: 'text' })}
               onExtractMemories={() => void handleExtractMemories({ manual: true })}
               onApproveMemory={approveMemorySuggestion}

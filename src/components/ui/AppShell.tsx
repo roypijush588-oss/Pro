@@ -1066,11 +1066,6 @@ export function AppShell({
                   label: 'Persistent Memory',
                   hint: 'Remember preferences and topics across sessions',
                 },
-                {
-                  key: 'visualExplanations',
-                  label: 'Visual Explanations',
-                  hint: 'Interactive highlights, steps & diagrams',
-                },
               ] as const
             ).map((item) => {
               const checked = liveTutorSettings[item.key];

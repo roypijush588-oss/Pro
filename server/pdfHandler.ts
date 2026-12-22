@@ -214,9 +214,9 @@ export async function generatePdfBufferFromHtml(html: string): Promise<Buffer> {
     await page.setRequestInterception(true);
     page.on('request', (interceptedRequest) => {
       if (isAllowedPdfRequest(interceptedRequest.url(), interceptedRequest.resourceType())) {
-        interceptedRequest.continue();
+        interceptedRequest.continue().catch(() => {});
       } else {
-        interceptedRequest.abort('blockedbyclient');
+        interceptedRequest.abort('blockedbyclient').catch(() => {});
       }
     });
 

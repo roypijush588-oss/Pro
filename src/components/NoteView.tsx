@@ -16,6 +16,8 @@ import {
   GraduationCap,
   Maximize2,
   Minimize2,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { MathContent } from './MathContent';
 import {
@@ -39,7 +41,7 @@ import {
   prepareTextForSpeech,
   splitTextIntoSpeechChunks,
 } from '../lib/speechText';
-import html2pdf from 'html2pdf.js';
+import { exportElementToPdf } from '../lib/pdfExport';
 import { renderOriginIcon } from './HistoryView';
 import { cn } from '../lib/utils';
 
@@ -80,6 +82,7 @@ export function NoteView({
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [convertingAction, setConvertingAction] = useState<'flashcards' | 'quiz' | null>(null);
+  const [copiedNote, setCopiedNote] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
 
   // TTS state for note read-aloud
@@ -118,6 +121,7 @@ export function NoteView({
     setIsEditing(false);
     setIsConfirmingDelete(false);
     setLastSavedAt(null);
+    setCopiedNote(false);
     return () => {
       stopAudioPlayback();
     };
@@ -224,6 +228,8 @@ export function NoteView({
 
       const nextPrefetch =
         index + 1 < chunks.length ? generateSpeech(chunks[index + 1], 'Kore') : undefined;
+      // Avoid unhandled rejection if playback stops or unmounts before the next chunk plays.
+      nextPrefetch?.catch(() => {});
 
       audio.onended = () => {
         if (playbackSessionRef.current !== sessionId) return;
@@ -293,13 +299,40 @@ export function NoteView({
     }
   };
 
+  const handleCopyNote = async () => {
+    let textToCopy = (editedSummary || note.summary || '').trim();
+    if (isPracticeQuiz && !isEditing && resolvedPracticeQuestions.length > 0) {
+      textToCopy = resolvedPracticeQuestions
+        .map((q, idx) => {
+          const lines = [`${idx + 1}. ${q.text}`];
+          if (q.options && q.options.length > 0) {
+            q.options.forEach((opt, oIdx) => {
+              lines.push(`   ${String.fromCharCode(65 + oIdx)}. ${opt}`);
+            });
+          }
+          lines.push(`   Answer: ${q.answer}`);
+          if (q.explanation) {
+            lines.push(`   Explanation: ${q.explanation}`);
+          }
+          return lines.join('\n');
+        })
+        .join('\n\n');
+    }
+    if (!textToCopy) return;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedNote(true);
+      window.setTimeout(() => setCopiedNote(false), 2000);
+      addToast({ title: 'Copied to clipboard', tone: 'success' });
+    } catch {
+      addToast({ title: 'Could not copy automatically', tone: 'warning' });
+    }
+  };
+
   const downloadPDF = () => {
-    const opt = {
-      margin: 0.75,
-      filename: `${note.title || 'study-note'}.pdf`,
-      image: { type: 'jpeg' as const, quality: 0.98 },
-      html2canvas: { scale: 2 },
-      jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
+    const filename = note.title || 'study-note';
+    const onError = () => {
+      addToast({ title: 'Could not export PDF. Please try again.', tone: 'warning' });
     };
 
     if (isPracticeQuiz && !isEditing) {
@@ -378,12 +411,11 @@ export function NoteView({
         container.appendChild(block);
       });
 
-      html2pdf().set(opt).from(container).save();
+      exportElementToPdf({ element: container, filename, margin: 0.75, onError });
       return;
     }
 
-    if (!contentRef.current) return;
-    html2pdf().set(opt).from(contentRef.current).save();
+    exportElementToPdf({ element: contentRef.current, filename, margin: 0.75, onError });
   };
 
   const handleTurnIntoFlashcards = async () => {
@@ -571,6 +603,7 @@ export function NoteView({
             ) : isPracticeQuiz ? (
               <PracticeQuizSession
                 questions={resolvedPracticeQuestions}
+                sessionId={note.id}
                 fallbackTopic={note.title}
                 onComplete={({ total }) => recordStudyActivity(Math.max(1, total))}
                 variant={embedded ? 'embedded' : 'card'}
@@ -738,12 +771,31 @@ export function NoteView({
           </div>
 
           {/* Secondary utilities */}
-          <div className="grid grid-cols-4 gap-1 border-t border-[#E7EBF3]/80 dark:border-[#24324D]/80 pt-2">
+          <div className="grid grid-cols-5 gap-1 border-t border-[#E7EBF3]/80 dark:border-[#24324D]/80 pt-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyNote()}
+              aria-label="Copy content"
+              className={cn(
+                'inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 min-h-[44px] sm:min-h-[36px] px-1.5 sm:px-2 py-1.5 rounded-[10px] text-[10px] sm:text-[11px] font-semibold transition-colors',
+                copiedNote
+                  ? 'bg-[#E9F6F1] dark:bg-emerald-500/15 text-[#187B62] dark:text-emerald-300'
+                  : 'text-[#566177] dark:text-slate-300 hover:bg-white dark:hover:bg-[#162038] hover:text-[#172033] dark:hover:text-white'
+              )}
+            >
+              {copiedNote ? (
+                <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              ) : (
+                <Copy className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              )}
+              <span>{copiedNote ? 'Copied' : 'Copy'}</span>
+            </button>
+
             <button
               type="button"
               onClick={downloadPDF}
               aria-label="Download PDF"
-              className="inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 min-h-[44px] sm:min-h-[36px] px-2 py-1.5 rounded-[10px] text-[11px] font-semibold text-[#566177] dark:text-slate-300 hover:bg-white dark:hover:bg-[#162038] hover:text-[#172033] dark:hover:text-white transition-colors"
+              className="inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 min-h-[44px] sm:min-h-[36px] px-1.5 sm:px-2 py-1.5 rounded-[10px] text-[10px] sm:text-[11px] font-semibold text-[#566177] dark:text-slate-300 hover:bg-white dark:hover:bg-[#162038] hover:text-[#172033] dark:hover:text-white transition-colors"
             >
               <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
               <span>Download</span>

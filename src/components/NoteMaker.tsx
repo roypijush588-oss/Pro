@@ -3,17 +3,19 @@ import { motion } from 'motion/react';
 import {
   ArrowRight,
   Check,
+  Copy,
   Download,
   ExternalLink,
   FileText,
   Image as ImageIcon,
   Plus,
+  Trash2,
   Type,
   Upload,
   WifiOff,
   X,
 } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { exportElementToPdf } from '../lib/pdfExport';
 import { createNotes, formatGeminiErrorMessage } from '../lib/gemini';
 import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -74,6 +76,7 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
   const [generatedNotes, setGeneratedNotes] = useState<string | null>(null);
   const [generatedTitle, setGeneratedTitle] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [copiedNotes, setCopiedNotes] = useState(false);
 
   const isOnline = useOnlineStatus();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -109,6 +112,27 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
 
   const canCreate =
     sourceMode === 'image' ? imageUrls.length > 0 : Boolean(text.trim() || topic.trim());
+
+  const handleClearAll = () => {
+    setTopic('');
+    setText('');
+    setImageUrls([]);
+    setGeneratedNotes(null);
+    setGeneratedTitle('');
+    setErrorMessage(null);
+    setCopiedNotes(false);
+  };
+
+  const handleCopyNotes = async () => {
+    if (!generatedNotes) return;
+    try {
+      await navigator.clipboard.writeText(generatedNotes);
+      setCopiedNotes(true);
+      window.setTimeout(() => setCopiedNotes(false), 2000);
+    } catch {
+      // Clipboard API unavailable in restricted context
+    }
+  };
 
   const handleCreateNotes = async () => {
     if (!canCreate) return;
@@ -171,17 +195,14 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
   };
 
   const downloadPDF = () => {
-    if (!contentRef.current) return;
-    html2pdf()
-      .set({
-        margin: 0.75,
-        filename: `${(generatedTitle || 'study_notes').replace(/[^a-z0-9]/gi, '_').toLowerCase()}.pdf`,
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2 },
-        jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
-      })
-      .from(contentRef.current)
-      .save();
+    exportElementToPdf({
+      element: contentRef.current,
+      filename: generatedTitle || 'study_notes',
+      margin: 0.75,
+      onError: () => {
+        setErrorMessage('Could not export PDF right now. Please try again.');
+      },
+    });
   };
 
   return (
@@ -310,6 +331,12 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
               <textarea
                 value={text}
                 onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && canCreate && isOnline && !isProcessing) {
+                    e.preventDefault();
+                    void handleCreateNotes();
+                  }
+                }}
                 placeholder="Paste a textbook section or add the important points you want to organise..."
                 className="w-full min-h-[120px] p-3 rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#0E1628] text-[12px] leading-relaxed text-[#172033] dark:text-slate-100 placeholder:text-[#9AA4B5] resize-y outline-none focus:border-[#315FE8] focus:ring-2 focus:ring-[#B9CAFF]/60"
               />
@@ -426,19 +453,28 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
             />
           )}
 
-          <PrimaryButton
-            variant="brand"
-            fullWidth
-            onClick={handleCreateNotes}
-            disabled={!canCreate || !isOnline || isProcessing}
-            loading={isProcessing}
-            loadingText="Creating note preview..."
-            leftIcon={!isOnline ? <WifiOff className="w-4 h-4" /> : <FileText className="w-3.5 h-3.5" />}
-            rightIcon={!isProcessing && isOnline ? <ArrowRight className="w-3.5 h-3.5" /> : undefined}
-            className="!min-h-[38px] !rounded-[10px] !text-[11px] !font-bold !bg-[#315FE8] hover:!bg-[#2448C7] shadow-[0_5px_13px_rgba(49,95,232,0.22)]"
-          >
-            {!isOnline ? 'Offline — connect to create' : 'Create note sheet'}
-          </PrimaryButton>
+          <div className="flex flex-wrap items-center gap-2">
+            <SecondaryButton
+              onClick={handleClearAll}
+              disabled={!topic.trim() && !text.trim() && imageUrls.length === 0 && !generatedNotes && !errorMessage}
+              leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+              className="!min-h-[38px] !rounded-[10px] !px-3 !text-[11px] !font-bold"
+            >
+              Clear
+            </SecondaryButton>
+            <PrimaryButton
+              variant="brand"
+              onClick={handleCreateNotes}
+              disabled={!canCreate || !isOnline || isProcessing}
+              loading={isProcessing}
+              loadingText="Creating note preview..."
+              leftIcon={!isOnline ? <WifiOff className="w-4 h-4" /> : <FileText className="w-3.5 h-3.5" />}
+              rightIcon={!isProcessing && isOnline ? <ArrowRight className="w-3.5 h-3.5" /> : undefined}
+              className="flex-1 !min-h-[38px] !rounded-[10px] !text-[11px] !font-bold !bg-[#315FE8] hover:!bg-[#2448C7] shadow-[0_5px_13px_rgba(49,95,232,0.22)]"
+            >
+              {!isOnline ? 'Offline — connect to create' : 'Create note sheet'}
+            </PrimaryButton>
+          </div>
 
           {isProcessing && (
             <LoadingState
@@ -466,7 +502,20 @@ export function NoteMaker({ onOpenNotes }: NoteMakerProps) {
                     </h3>
                   )}
                 </div>
-                <div className="flex items-center gap-2 print:hidden">
+                <div className="flex flex-wrap items-center gap-1.5 print:hidden">
+                  <SecondaryButton
+                    leftIcon={
+                      copiedNotes ? (
+                        <Check className="w-3.5 h-3.5 text-[#187B62] dark:text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )
+                    }
+                    onClick={() => void handleCopyNotes()}
+                    className="!min-h-[32px] !px-2.5 !py-1 !text-[11px] !rounded-[9px]"
+                  >
+                    {copiedNotes ? 'Copied' : 'Copy'}
+                  </SecondaryButton>
                   <SecondaryButton
                     leftIcon={<Download className="w-3.5 h-3.5" />}
                     onClick={downloadPDF}

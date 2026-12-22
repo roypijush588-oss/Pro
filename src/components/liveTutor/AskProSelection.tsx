@@ -72,6 +72,7 @@ export function AskProSelection({
         onMouseDown={(e) => e.preventDefault()}
         onClick={handleActivate}
         aria-label="Ask Pro about selected text"
+        aria-haspopup="dialog"
         className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-1.5 rounded-full bg-[#192D5A] dark:bg-[#315FE8] text-white border border-white/15 shadow-[0_10px_28px_rgba(17,27,50,0.34)] hover:bg-[#315FE8] dark:hover:bg-[#2448C7] text-xs font-bold tracking-tight whitespace-nowrap transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]"
       >
         <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#93C5FD]" />

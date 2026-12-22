@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
+  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -13,7 +14,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { exportElementToPdf } from '../lib/pdfExport';
 import {
   formatGeminiErrorMessage,
   generateFlashcards,
@@ -106,6 +107,7 @@ export function Summarizer({
   const [isMakingFlashcards, setIsMakingFlashcards] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [generatedNote, setGeneratedNote] = useState<Note | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewContentRef = useRef<HTMLDivElement>(null);
@@ -369,18 +371,27 @@ export function Summarizer({
     }
   };
 
+  const handleCopySummary = async () => {
+    if (!generatedNote?.summary) return;
+    try {
+      await navigator.clipboard.writeText(generatedNote.summary);
+      setCopiedSummary(true);
+      window.setTimeout(() => setCopiedSummary(false), 2000);
+    } catch {
+      // Clipboard API unavailable in restricted context
+    }
+  };
+
   const downloadPDF = () => {
-    if (!previewContentRef.current || !generatedNote) return;
-    html2pdf()
-      .set({
-        margin: 0.75,
-        filename: `${generatedNote.title.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.pdf`,
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2 },
-        jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
-      })
-      .from(previewContentRef.current)
-      .save();
+    if (!generatedNote) return;
+    exportElementToPdf({
+      element: previewContentRef.current,
+      filename: generatedNote.title || 'summary',
+      margin: 0.75,
+      onError: () => {
+        addToast({ title: 'Could not export PDF. Please try again.', tone: 'warning' });
+      },
+    });
   };
 
   return (
@@ -587,6 +598,12 @@ export function Summarizer({
                 id="summary-source-text"
                 value={text}
                 onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && hasActiveInput && isOnline && !isProcessing) {
+                    e.preventDefault();
+                    void handleSummarize();
+                  }
+                }}
                 placeholder="Paste a paragraph, textbook section or your class notes..."
                 className="w-full min-h-[135px] px-[11px] py-[10px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#0E1628] text-[11px] leading-[1.6] text-[#172033] dark:text-slate-100 placeholder:text-[#9AA4B5] resize-y outline-none focus:border-[#315FE8]"
               />
@@ -749,6 +766,19 @@ export function Summarizer({
                     Saved to library
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5 print:hidden">
+                    <SecondaryButton
+                      onClick={() => void handleCopySummary()}
+                      leftIcon={
+                        copiedSummary ? (
+                          <Check className="w-3.5 h-3.5 text-[#187B62] dark:text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )
+                      }
+                      className="!min-h-[32px] !px-2.5 !py-1 !text-[10px] !rounded-[9px]"
+                    >
+                      {copiedSummary ? 'Copied' : 'Copy'}
+                    </SecondaryButton>
                     <SecondaryButton
                       onClick={downloadPDF}
                       leftIcon={<Download className="w-3.5 h-3.5" />}

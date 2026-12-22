@@ -16,6 +16,7 @@ const BARE_LATEX_COMMAND_RE =
  * - Converts \( ... \) -> $ ... $
  * - Trims inner whitespace inside single $ ... $ spans (remark-math v6 ignores `$ x $`)
  * - Adds safe outer spacing when $...$ touches Unicode letters (e.g., Bengali/Hindi)
+ * - Converts Bengali numerals (০-৯) inside math spans to strict ASCII 0-9 digits
  * - Ensures blank lines before headings, lists, and GFM Markdown table blocks
  */
 export function normalizeMathText(input: string): string {
@@ -71,41 +72,39 @@ export function normalizeMathText(input: string): string {
         return trimmed ? `$${trimmed}$` : '';
       });
 
-      // Trim whitespace immediately inside single-dollar inline math `$ expr $` -> `$expr$`
-      // while leaving currency like `$50 and $100` untouched.
+      // Handle single-dollar inline math spans in one left-to-right pass so a prose gap
+      // between two math spans (e.g. "$a$ এবং $b$") is never misread as a math span itself.
+      // Trims inner whitespace, enforces ASCII 0-9 digits inside math, preserves currency,
+      // and adds outer spacing when touching adjacent Unicode letters/digits.
       text = text.replace(
         /(?<!\\)(?<!\$)\$(?!\$)([^$\n]{1,220}?)(?<!\$)\$(?!\$)/g,
-        (full, inner: string) => {
+        (full, inner: string, offset: number, source: string) => {
           const trimmed = inner.trim();
           if (!trimmed) return full;
           if (/^\d[\d,.]*\s+[A-Za-z]{2,}\s+/.test(inner)) {
             return full;
           }
-          if (inner === trimmed) return full;
-          return `$${trimmed}$`;
+          const normalizedInner = bengaliDigitsToAscii(trimmed);
+          const before = offset > 0 ? source[offset - 1] : '';
+          const after = offset + full.length < source.length ? source[offset + full.length] : '';
+          const needsLeadingSpace = before !== '' && /[\p{L}\p{M}\p{N}]/u.test(before);
+          const needsTrailingSpace = after !== '' && /[\p{L}\p{M}]/u.test(after);
+          return `${needsLeadingSpace ? ' ' : ''}$${normalizedInner}$${needsTrailingSpace ? ' ' : ''}`;
         }
-      );
-
-      // Ensure $...$ touching adjacent Unicode word characters (e.g. Bengali/Hindi/letters) has a space around it
-      // without touching escaped \$ or double $$.
-      text = text.replace(
-        /([\p{L}\p{M}\p{N}])(\$(?!\$)[^$\n]+?\$(?!\$))/gu,
-        '$1 $2'
-      );
-      text = text.replace(
-        /(\$(?!\$)[^$\n]+?\$(?!\$))([\p{L}\p{M}])/gu,
-        '$1 $2'
       );
 
       // Wrap standalone/bare LaTeX math expressions that omitted $...$ delimiters
       // (e.g. MCQ options like "\frac{a+b}{b} = \frac{c+d}{d}").
       if (!text.includes('$') && !text.includes('\n') && BARE_LATEX_COMMAND_RE.test(text)) {
         const trimmedBare = text.trim();
-        // Only auto-wrap when the string is purely mathematical/ASCII (no prose scripts like Bengali/Hindi)
-        if (trimmedBare && !/[\u0980-\u09FF\u0900-\u097F]/.test(trimmedBare)) {
-          text = `$${trimmedBare}$`;
+        // Only auto-wrap when the string has no prose letters (allow Bengali digits ০-৯ so they normalize cleanly)
+        if (trimmedBare && !/[\u0980-\u09E5\u09F0-\u09FF\u0900-\u097F]/.test(trimmedBare)) {
+          text = `$${bengaliDigitsToAscii(trimmedBare)}$`;
         }
       }
+
+      // Enforce strict ASCII 0-9 digits inside display $$...$$ math blocks as well
+      text = text.replace(/\$\$[\s\S]*?\$\$/g, (displaySpan) => bengaliDigitsToAscii(displaySpan));
 
       // Promote standalone single-dollar equation lines in multiline prose (e.g. "standard form:\n$ax^2 + bx + c = 0$\nwhere...")
       // to display math blocks while leaving single-line inline expressions (MCQ options, badges) untouched.

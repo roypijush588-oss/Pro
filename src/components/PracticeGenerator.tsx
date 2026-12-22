@@ -8,7 +8,7 @@ import {
   Plus,
   RotateCcw,
 } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { exportElementToPdf } from '../lib/pdfExport';
 import { generateStructuredPractice, formatGeminiErrorMessage } from '../lib/gemini';
 import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import {
@@ -32,6 +32,7 @@ import { cn } from '../lib/utils';
 
 export function PracticeGenerator() {
   const notes = useStore((state) => state.notes);
+  const practiceProgress = useStore((state) => state.practiceProgress);
   const addNote = useStore((state) => state.addNote);
   const recordStudyActivity = useStore((state) => state.recordStudyActivity);
 
@@ -47,6 +48,7 @@ export function PracticeGenerator() {
   const isOnline = useOnlineStatus();
 
   const [questions, setQuestions] = useState<PracticeQuestionItem[]>([]);
+  const [activePracticeId, setActivePracticeId] = useState<string | undefined>(undefined);
   const [quizTitle, setQuizTitle] = useState<string | undefined>(undefined);
   const [loadedNoteTitle, setLoadedNoteTitle] = useState<string | null>(null);
   const [resetSignal, setResetSignal] = useState(0);
@@ -56,17 +58,14 @@ export function PracticeGenerator() {
   const recentNotes = useMemo(() => notes.slice(0, 4), [notes]);
 
   const downloadPDF = () => {
-    if (!contentRef.current) return;
-    html2pdf()
-      .set({
-        margin: 0.75,
-        filename: 'practice_session.pdf',
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2 },
-        jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
-      })
-      .from(contentRef.current)
-      .save();
+    exportElementToPdf({
+      element: contentRef.current,
+      filename: quizTitle || 'practice_session',
+      margin: 0.75,
+      onError: () => {
+        setErrorMessage('Could not export PDF right now. Please try again.');
+      },
+    });
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -95,9 +94,11 @@ export function PracticeGenerator() {
   const startQuiz = (
     nextQuestions: PracticeQuestionItem[],
     title?: string,
-    warning?: string | null
+    warning?: string | null,
+    sessionId?: string
   ) => {
     setQuestions(nextQuestions);
+    setActivePracticeId(sessionId);
     setQuizTitle(title);
     setPartialNotice(warning ?? null);
     setResetSignal((prev) => prev + 1);
@@ -145,11 +146,12 @@ export function PracticeGenerator() {
           'Practice Session'
         );
 
-        startQuiz(batchResult.questions, derivedTitle, batchResult.warningMessage);
+        const noteId = `practice-${Date.now()}`;
+        startQuiz(batchResult.questions, derivedTitle, batchResult.warningMessage, noteId);
 
         const markdown = formatStructuredQuestionsMarkdown(batchResult.categories);
         addNote({
-          id: `practice-${Date.now()}`,
+          id: noteId,
           title: derivedTitle,
           originalText:
             promptText.trim() ||
@@ -377,6 +379,11 @@ export function PracticeGenerator() {
               <div className="grid gap-1.5">
                 {recentNotes.map((note) => {
                   const savedQuizQuestions = resolveNotePracticeQuestions(note);
+                  const savedProgress =
+                    savedQuizQuestions.length > 0 ? practiceProgress[note.id] : undefined;
+                  const savedAnsweredCount = savedProgress
+                    ? savedProgress.submittedIds.length
+                    : 0;
                   return (
                     <button
                       key={note.id}
@@ -384,7 +391,7 @@ export function PracticeGenerator() {
                       disabled={isProcessing}
                       onClick={() => {
                         if (savedQuizQuestions.length > 0) {
-                          startQuiz(savedQuizQuestions, note.title, null);
+                          startQuiz(savedQuizQuestions, note.title, null, note.id);
                           return;
                         }
                         setInputType('text');
@@ -398,7 +405,9 @@ export function PracticeGenerator() {
                       </p>
                       <p className="text-[9px] text-[#748097] dark:text-slate-400 tabular-nums">
                         {savedQuizQuestions.length > 0
-                          ? `${savedQuizQuestions.length} questions · ${formatHistoryTimestamp(note.date)}`
+                          ? savedProgress && !savedProgress.isFinished && savedAnsweredCount > 0
+                            ? `${savedAnsweredCount}/${savedQuizQuestions.length} answered · Resume`
+                            : `${savedQuizQuestions.length} questions · ${formatHistoryTimestamp(note.date)}`
                           : `${note.folder} · ${formatHistoryTimestamp(note.date)}`}
                       </p>
                     </button>
@@ -418,6 +427,7 @@ export function PracticeGenerator() {
           )}
           <PracticeQuizSession
             questions={questions}
+            sessionId={activePracticeId}
             fallbackTopic={quizTitle}
             onBackToGenerator={() => setView('setup')}
             onNewQuiz={() => setView('setup')}

@@ -29,8 +29,10 @@ import {
   Sparkles,
   Plus,
   Check,
+  Search,
+  Trash2,
 } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { exportElementToPdf } from '../lib/pdfExport';
 import { MathContent } from './MathContent';
 import { PageHeader, SectionHeader } from './ui/Typography';
 import { SelectField, TextArea } from './ui/InputField';
@@ -63,6 +65,8 @@ export function FlashcardsView({ onPracticeAsQuiz }: FlashcardsViewProps) {
     activeFlashcardSetId,
     setActiveFlashcardSetId,
     addFlashcardSet,
+    deleteFlashcardSet,
+    restoreFlashcardSet,
     setFlashcardMastery,
     resetFlashcardSetMastery,
     addQuizSet,
@@ -80,6 +84,7 @@ export function FlashcardsView({ onPracticeAsQuiz }: FlashcardsViewProps) {
   const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
   const [showDeckBrowser, setShowDeckBrowser] = useState(false);
   const [showCreator, setShowCreator] = useState(false);
+  const [deckSearch, setDeckSearch] = useState('');
   const [starterDeck, setStarterDeck] = useState(INITIAL_STARTER_DECK);
   const [currentSetId, setCurrentSetId] = useState<string | null>(
     () => activeFlashcardSetId || flashcardSets[0]?.id || null
@@ -169,6 +174,38 @@ export function FlashcardsView({ onPracticeAsQuiz }: FlashcardsViewProps) {
     return learningCards.length > 0 ? learningCards : activeSet.cards;
   }, [activeSet, reviewLearningOnly]);
 
+  const filteredFlashcardSets = useMemo(() => {
+    const query = deckSearch.trim().toLowerCase();
+    if (!query) return flashcardSets;
+    return flashcardSets.filter((set) => set.title.toLowerCase().includes(query));
+  }, [flashcardSets, deckSearch]);
+
+  const handleDeleteDeck = (deckId: string) => {
+    const index = flashcardSets.findIndex((s) => s.id === deckId);
+    if (index < 0) return;
+    const removed = flashcardSets[index];
+    stopCardAudio();
+    deleteFlashcardSet(deckId);
+    if (currentSetId === deckId) {
+      const nextRemaining = flashcardSets.filter((s) => s.id !== deckId);
+      setCurrentSetId(nextRemaining[0]?.id ?? null);
+      setCurrentCardIndex(0);
+      setIsFlipped(false);
+      setReviewLearningOnly(false);
+    }
+    addToast(
+      {
+        title: `Deleted "${removed.title.replace(/\s+Flashcards$/i, '')}"`,
+        tone: 'info',
+        actionLabel: 'Undo',
+        onAction: () => {
+          restoreFlashcardSet(removed, index);
+        },
+      },
+      6000
+    );
+  };
+
   const safeCardIndex =
     visibleCards.length > 0 ? Math.min(currentCardIndex, visibleCards.length - 1) : 0;
   const activeCard = visibleCards[safeCardIndex];
@@ -181,17 +218,14 @@ export function FlashcardsView({ onPracticeAsQuiz }: FlashcardsViewProps) {
   }, [reviewLearningOnly, stats.learning]);
 
   const downloadPDF = () => {
-    if (!contentRef.current) return;
-    html2pdf()
-      .set({
-        margin: 0.75,
-        filename: `${activeSet?.title || 'flashcards'}.pdf`,
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2 },
-        jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
-      })
-      .from(contentRef.current)
-      .save();
+    exportElementToPdf({
+      element: contentRef.current,
+      filename: activeSet?.title || 'flashcards',
+      margin: 0.75,
+      onError: () => {
+        addToast({ title: 'Could not export PDF. Please try again.', tone: 'warning' });
+      },
+    });
   };
 
   const handleGenerate = async () => {
@@ -341,6 +375,9 @@ export function FlashcardsView({ onPracticeAsQuiz }: FlashcardsViewProps) {
       if (audioSessionRef.current !== sessionId) {
         URL.revokeObjectURL(url);
         return;
+      }
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
       }
       audioUrlRef.current = url;
       const audio = new Audio(url);
@@ -606,52 +643,85 @@ export function FlashcardsView({ onPracticeAsQuiz }: FlashcardsViewProps) {
 
           {flashcardSets.length > 0 && (
             <section className="space-y-3.5">
-              <SectionHeader title="Your decks" meta={`${flashcardSets.length}`} />
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {flashcardSets.map((set) => {
-                  const total = set.cards.length;
-                  const mastered = set.cards.filter((c) => c.mastery === 'mastered').length;
-                  const learning = set.cards.filter((c) => c.mastery === 'learning').length;
-                  const mPct = total > 0 ? Math.round((mastered / total) * 100) : 0;
-                  const lPct = total > 0 ? Math.round((learning / total) * 100) : 0;
-
-                  return (
-                    <motion.button
-                      key={set.id}
-                      type="button"
-                      whileTap={{ scale: 0.985 }}
-                      onClick={() => {
-                        setCurrentSetId(set.id);
-                        setShowDeckBrowser(false);
-                        setShowCreator(false);
-                        setActiveFlashcardSetId(set.id);
-                        setCurrentCardIndex(0);
-                        setIsFlipped(false);
-                        setReviewLearningOnly(false);
-                      }}
-                      className="text-left bg-white dark:bg-[#131C31] p-4 rounded-[18px] border border-[#E7EBF3] dark:border-[#24324D] shadow-[0_4px_18px_rgba(25,41,74,0.045)] hover:border-[#315FE8] dark:hover:border-[#3B82F6]/60 transition-colors flex flex-col justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
-                    >
-                      <div>
-                        <h4 className="font-display font-bold text-sm text-[#172033] dark:text-slate-100 line-clamp-2">
-                          {set.title.replace(/\s+Flashcards$/i, '')}
-                        </h4>
-                        <p className="text-xs text-[#748097] dark:text-slate-400 mt-1.5 tabular-nums">
-                          {total} card{total === 1 ? '' : 's'} · {mastered} mastered
-                        </p>
-                      </div>
-
-                      <div className="h-1.5 w-full rounded-full bg-[#EDF0F6] dark:bg-[#24324D] overflow-hidden flex">
-                        {mPct > 0 && (
-                          <div className="h-full bg-[#187B62] transition-all" style={{ width: `${mPct}%` }} />
-                        )}
-                        {lPct > 0 && (
-                          <div className="h-full bg-[#C27A25] transition-all" style={{ width: `${lPct}%` }} />
-                        )}
-                      </div>
-                    </motion.button>
-                  );
-                })}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <SectionHeader title="Your decks" meta={`${flashcardSets.length}`} />
+                {flashcardSets.length >= 4 && (
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-3.5 h-3.5 text-[#8C96A8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={deckSearch}
+                      onChange={(e) => setDeckSearch(e.target.value)}
+                      placeholder="Search decks..."
+                      aria-label="Search flashcard decks"
+                      className="w-full h-9 pl-8 pr-3 rounded-[10px] border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#0E1628] text-xs text-[#172033] dark:text-slate-100 placeholder:text-[#8C96A8] outline-none focus:border-[#315FE8]"
+                    />
+                  </div>
+                )}
               </div>
+              {filteredFlashcardSets.length === 0 ? (
+                <p className="text-xs text-[#748097] dark:text-slate-400 py-4 text-center">
+                  No decks match &ldquo;{deckSearch.trim()}&rdquo;.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {filteredFlashcardSets.map((set) => {
+                    const total = set.cards.length;
+                    const mastered = set.cards.filter((c) => c.mastery === 'mastered').length;
+                    const learning = set.cards.filter((c) => c.mastery === 'learning').length;
+                    const mPct = total > 0 ? Math.round((mastered / total) * 100) : 0;
+                    const lPct = total > 0 ? Math.round((learning / total) * 100) : 0;
+
+                    return (
+                      <div
+                        key={set.id}
+                        className="relative bg-white dark:bg-[#131C31] rounded-[18px] border border-[#E7EBF3] dark:border-[#24324D] shadow-[0_4px_18px_rgba(25,41,74,0.045)] hover:border-[#315FE8] dark:hover:border-[#3B82F6]/60 transition-colors flex items-stretch"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCurrentSetId(set.id);
+                            setShowDeckBrowser(false);
+                            setShowCreator(false);
+                            setActiveFlashcardSetId(set.id);
+                            setCurrentCardIndex(0);
+                            setIsFlipped(false);
+                            setReviewLearningOnly(false);
+                          }}
+                          className="flex-1 min-w-0 p-4 text-left flex flex-col justify-between gap-3 rounded-l-[18px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#315FE8]/40"
+                        >
+                          <div>
+                            <h4 className="font-display font-bold text-sm text-[#172033] dark:text-slate-100 line-clamp-2">
+                              {set.title.replace(/\s+Flashcards$/i, '')}
+                            </h4>
+                            <p className="text-xs text-[#748097] dark:text-slate-400 mt-1.5 tabular-nums">
+                              {total} card{total === 1 ? '' : 's'} · {mastered} mastered
+                            </p>
+                          </div>
+
+                          <div className="h-1.5 w-full rounded-full bg-[#EDF0F6] dark:bg-[#24324D] overflow-hidden flex">
+                            {mPct > 0 && (
+                              <div className="h-full bg-[#187B62] transition-all" style={{ width: `${mPct}%` }} />
+                            )}
+                            {lPct > 0 && (
+                              <div className="h-full bg-[#C27A25] transition-all" style={{ width: `${lPct}%` }} />
+                            )}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDeck(set.id)}
+                          aria-label={`Delete ${set.title}`}
+                          title="Delete deck"
+                          className="px-3 text-[#94A3B8] hover:text-rose-600 dark:hover:text-rose-400 rounded-r-[18px] inline-flex items-center justify-center shrink-0 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           )}
         </div>
@@ -707,6 +777,12 @@ export function FlashcardsView({ onPracticeAsQuiz }: FlashcardsViewProps) {
                       e.preventDefault();
                       stopCardAudio();
                       setIsFlipped((prev) => !prev);
+                    } else if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      nextCard();
+                    } else if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      prevCard();
                     }
                   }}
                   aria-label={`Flashcard ${safeCardIndex + 1}: showing ${isFlipped ? 'answer' : 'question'}. Press Enter to flip.`}
@@ -1096,6 +1172,16 @@ export function FlashcardsView({ onPracticeAsQuiz }: FlashcardsViewProps) {
               >
                 Download PDF
               </SecondaryButton>
+
+              {!isStarterActive && (
+                <SecondaryButton
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                  onClick={() => handleDeleteDeck(activeSet.id)}
+                  className="w-full !min-h-[36px] !rounded-[10px] !text-xs !font-bold !text-rose-600 dark:!text-rose-400 hover:!bg-rose-50 dark:hover:!bg-rose-500/10 hover:!border-rose-200 dark:hover:!border-rose-500/30"
+                >
+                  Delete deck
+                </SecondaryButton>
+              )}
             </div>
           </aside>
         </div>

@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  AlertCircle,
   ArrowUp,
   AudioLines,
+  BookmarkPlus,
   Check,
   Copy,
   Eye,
@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Square,
   SquarePen,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -24,7 +25,6 @@ import {
 import {
   formatGeminiErrorMessage,
   generateSpeech,
-  generateVisualRectify as generateVisualRectifyApi,
   solveLiveDoubt,
   transcribeAudio,
 } from '../../lib/gemini';
@@ -32,7 +32,6 @@ import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../../lib/image
 import {
   buildUnifiedAskProTimeline,
   extractAttachmentMeta,
-  formatVisualProgressLabel,
   normalizeQuickDoubtAttachments,
 } from '../../lib/liveTutorHelpers';
 import {
@@ -42,6 +41,7 @@ import {
 } from '../../lib/speechText';
 import { useLiveTutor } from '../../contexts/LiveTutorContext';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
+import { deriveHistoryTitle } from '../../lib/historyUtils';
 import { formatMemoriesForPrompt, retrieveRelevantMemories } from '../../services/memoryService';
 import { captureProAppViewport, extractVisibleScreenTextSummary } from '../../services/screenContextService';
 import { useStore } from '../../store/useStore';
@@ -50,11 +50,9 @@ import type {
   QuickDoubtActionKind,
   QuickDoubtAttachment,
   QuickDoubtContext,
-  VisualRectifyMode,
 } from '../../types/liveTutor';
 import { MathContent } from '../MathContent';
 import { GeminiOrb, type GeminiOrbVisualState } from './GeminiOrb';
-import { VisualExplanationCard } from './VisualExplanationCard';
 
 interface AskProMiniChatProps {
   currentRoute: string;
@@ -185,12 +183,11 @@ export function AskProMiniChat({
   const dismissAskProMiniChat = useStore((s) => s.dismissAskProMiniChat);
   const openAskProMiniChat = useStore((s) => s.openAskProMiniChat);
   const addMiniChatMessage = useStore((s) => s.addMiniChatMessage);
-  const updateMiniChatMessage = useStore((s) => s.updateMiniChatMessage);
   const liveTutorSettings = useStore((s) => s.liveTutorSettings);
   const liveTranscript = useStore((s) => s.liveTranscript);
-  const updateLiveTranscriptMessage = useStore((s) => s.updateLiveTranscriptMessage);
   const memories = useStore((s) => s.memories);
   const touchMemoriesUsed = useStore((s) => s.touchMemoriesUsed);
+  const addNote = useStore((s) => s.addNote);
   const recordStudyActivity = useStore((s) => s.recordStudyActivity);
   const addToast = useStore((s) => s.addToast);
   const isOnline = useOnlineStatus();
@@ -203,10 +200,7 @@ export function AskProMiniChat({
     isMicActive,
     isMicMuted,
     isSpeakerMuted,
-    visualProgressStage,
-    visualStatusLabel,
     syncedTutorAttachmentIds,
-    clearVisualError,
     micLevel,
     outputLevel,
     micPermissionDenied,
@@ -225,9 +219,14 @@ export function AskProMiniChat({
   const [inputText, setInputText] = useState('');
   const [isSolving, setIsSolving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastFailedQuery, setLastFailedQuery] = useState<{
+    question: string;
+    action?: QuickDoubtActionKind;
+  } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [visualLoadingId, setVisualLoadingId] = useState<string | null>(null);
+  const [savedMsgIds, setSavedMsgIds] = useState<Set<string>>(() => new Set());
   const imageFileInputRef = useRef<HTMLInputElement>(null);
+  const activeRequestIdRef = useRef(0);
 
   // Per-message natural speech playback
   const [playingAudioMsgId, setPlayingAudioMsgId] = useState<string | null>(null);
@@ -339,7 +338,7 @@ export function AskProMiniChat({
     const el = scrollContainerRef.current;
     if (!el || miniChatState !== 'open') return;
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [unifiedMessages, isSolving, visualProgressStage, miniChatState]);
+  }, [unifiedMessages, isSolving, miniChatState]);
 
   // Auto-resize mini-chat textarea
   useEffect(() => {
@@ -460,6 +459,8 @@ export function AskProMiniChat({
       }
 
       setErrorMsg(null);
+      setLastFailedQuery(null);
+      const requestId = ++activeRequestIdRef.current;
       const targetContextId = activeQuickDoubt?.id ?? null;
       const selectedText =
         activeQuickDoubt?.selectedText ||
@@ -522,10 +523,13 @@ export function AskProMiniChat({
           imageUrls: contextImageUrls.length > 0 ? contextImageUrls : undefined,
           attachmentsMeta: contextAttachmentsMeta.length > 0 ? contextAttachmentsMeta : undefined,
           memoriesText: formatMemoriesForPrompt(relevant) || undefined,
-          includeVisual: liveTutorSettings.visualExplanations,
+          includeVisual: false,
         });
 
-        if ((useStore.getState().activeQuickDoubt?.id ?? null) !== targetContextId) {
+        if (
+          activeRequestIdRef.current !== requestId ||
+          (useStore.getState().activeQuickDoubt?.id ?? null) !== targetContextId
+        ) {
           return;
         }
 
@@ -536,7 +540,6 @@ export function AskProMiniChat({
           timestamp: Date.now(),
           source: params.action ? 'quick_doubt' : 'text',
           ...(targetContextId ? { miniChatSessionId: targetContextId } : {}),
-          ...(res.visualRectify ? { visualRectify: res.visualRectify } : {}),
           ...(Array.isArray(res.followUps) && res.followUps.length > 0
             ? { followUps: res.followUps }
             : {}),
@@ -547,17 +550,20 @@ export function AskProMiniChat({
                 snapshotPreviewUrls: userAttachments.map((a) => a.dataUrl),
               }
             : {}),
-          ...(userAttachments[0]?.dataUrl && res.visualRectify?.highlights.length
-            ? { snapshotPreviewUrl: userAttachments[0].dataUrl }
-            : {}),
         });
         recordStudyActivity(1);
       } catch (err: unknown) {
-        if ((useStore.getState().activeQuickDoubt?.id ?? null) === targetContextId) {
+        if (
+          activeRequestIdRef.current === requestId &&
+          (useStore.getState().activeQuickDoubt?.id ?? null) === targetContextId
+        ) {
           setErrorMsg(formatGeminiErrorMessage(err, 'Pro could not respond right now.'));
+          setLastFailedQuery({ question: trimmed, action: params.action });
         }
       } finally {
-        setIsSolving(false);
+        if (activeRequestIdRef.current === requestId) {
+          setIsSolving(false);
+        }
       }
     },
     [
@@ -570,7 +576,6 @@ export function AskProMiniChat({
       liveTutorSettings.persistentMemory,
       liveTutorSettings.screenAwareness,
       liveTutorSettings.screenConsentGranted,
-      liveTutorSettings.visualExplanations,
       memories,
       recordStudyActivity,
       touchMemoriesUsed,
@@ -611,9 +616,7 @@ export function AskProMiniChat({
     unifiedMessages.length,
   ]);
 
-  const handleAttachImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files ? Array.from(e.target.files) : [];
-    e.target.value = '';
+  const attachImageFiles = async (files: File[]) => {
     if (files.length === 0) return;
     setErrorMsg(null);
     try {
@@ -671,6 +674,28 @@ export function AskProMiniChat({
     }
   };
 
+  const handleAttachImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    await attachImageFiles(files);
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void attachImageFiles(imageFiles);
+    }
+  };
+
   const handleRemoveAttachment = (attId: string) => {
     if (!activeQuickDoubt) return;
     const remaining = attachedImages.filter((a) => a.id !== attId);
@@ -682,8 +707,54 @@ export function AskProMiniChat({
     });
   };
 
+  const handleClearAllAttachments = () => {
+    if (!activeQuickDoubt) return;
+    setActiveQuickDoubt({
+      ...activeQuickDoubt,
+      relatedImageDataUrl: undefined,
+      relatedImageAlt: undefined,
+      attachments: [],
+    });
+  };
+
+  const handleSaveReplyToNotes = (msg: LiveTranscriptMessage) => {
+    if (savedMsgIds.has(msg.id)) return;
+    const titleSeed =
+      activeQuickDoubt?.sectionTitle || activeQuickDoubt?.selectedText || currentPageTitle;
+    const title = deriveHistoryTitle(titleSeed, msg.text, `${currentPageTitle} — Ask Pro`);
+    addNote({
+      id: `askpro-${Date.now()}`,
+      title,
+      originalText: activeQuickDoubt?.selectedText || currentPageTitle,
+      summary: msg.text,
+      date: new Date().toISOString(),
+      folder: activeQuickDoubt?.subjectHint || currentPageTitle || 'Ask Pro',
+      origin: 'notes',
+      originDetail: 'Ask Pro',
+      syncSource: 'online',
+    });
+    setSavedMsgIds((prev) => {
+      const next = new Set(prev);
+      next.add(msg.id);
+      return next;
+    });
+    addToast({
+      title: 'Saved to My Notes',
+      description: title,
+      tone: 'success',
+    });
+  };
+
   const handleStartNewPageChat = useCallback(
     (autoExplain: boolean) => {
+      activeRequestIdRef.current += 1;
+      stopAudioPlayback();
+      setIsSolving(false);
+      setInputText('');
+      setErrorMsg(null);
+      setLastFailedQuery(null);
+      setSavedMsgIds(new Set());
+
       const summary = extractVisibleScreenTextSummary();
       const topicHeading = summary.visibleHeading || currentPageTitle;
       const snippet =
@@ -702,7 +773,7 @@ export function AskProMiniChat({
         skipAutoExplain: !autoExplain,
       });
     },
-    [currentPageTitle, currentRoute, openAskProMiniChat]
+    [currentPageTitle, currentRoute, openAskProMiniChat, stopAudioPlayback]
   );
 
   const handleToggleVoicePro = () => {
@@ -784,6 +855,8 @@ export function AskProMiniChat({
 
       const nextPrefetch =
         index + 1 < chunks.length ? generateSpeech(chunks[index + 1], 'Kore') : undefined;
+      // Avoid unhandled rejection if playback stops or unmounts before the next chunk plays.
+      nextPrefetch?.catch(() => {});
 
       audio.onended = () => {
         if (playbackSessionRef.current !== sessionId) return;
@@ -837,12 +910,20 @@ export function AskProMiniChat({
 
   const handleSubmitText = () => {
     const trimmed = inputText.trim();
-    if (!trimmed || isSolving || isTranscribing) return;
+    const hasImages = attachedImages.length > 0;
+    const effectiveQuestion =
+      trimmed ||
+      (hasImages
+        ? attachedImages.length > 1
+          ? 'Explain the attached images clearly.'
+          : 'Explain the attached image clearly.'
+        : '');
+    if (!effectiveQuestion || isSolving || isTranscribing) return;
     setInputText('');
-    if (isLiveConnected && sendLiveTextMessage(trimmed)) {
+    if (isLiveConnected && sendLiveTextMessage(effectiveQuestion)) {
       return;
     }
-    void runMiniDoubtQuery({ question: trimmed });
+    void runMiniDoubtQuery({ question: effectiveQuestion });
   };
 
   const handleSelectFollowUp = (question: string) => {
@@ -852,128 +933,6 @@ export function AskProMiniChat({
       return;
     }
     void runMiniDoubtQuery({ question: trimmed });
-  };
-
-  const handleVisualizeMessage = async (msg: LiveTranscriptMessage) => {
-    if (!liveTutorSettings.visualExplanations || !isOnline) return;
-    clearVisualError();
-    setVisualLoadingId(msg.id);
-    const isVoiceTurn = liveTranscript.some((m) => m.id === msg.id);
-    const retryPayload = msg.visualError;
-    const rawMode = retryPayload?.mode;
-    const mode: VisualRectifyMode | undefined =
-      rawMode === 'highlight' ||
-      rawMode === 'math_rectify' ||
-      rawMode === 'diagram' ||
-      rawMode === 'compare'
-        ? rawMode
-        : undefined;
-
-    const promptToUse =
-      retryPayload?.prompt ||
-      `Create a visual explanation or step-by-step rectification for this concept:\n${msg.text.slice(0, 1200)}`;
-    const selectedTextToUse = retryPayload?.selectedText ?? activeQuickDoubt?.selectedText;
-    const pageTitleToUse = retryPayload?.pageTitle || activeQuickDoubt?.pageTitle || currentPageTitle;
-    const sectionTitleToUse = retryPayload?.sectionTitle ?? activeQuickDoubt?.sectionTitle;
-    const nearbyContextToUse = retryPayload?.nearbyContext ?? activeQuickDoubt?.nearbyContext;
-
-    try {
-      // Preserve exact original image context when retrying; otherwise use all currently attached images.
-      let targetImageUrls: string[] = [];
-      let targetAttachmentsMeta = retryPayload?.attachmentsMeta ?? [];
-      let targetAttachmentIds = retryPayload?.attachmentIds ?? [];
-
-      if (retryPayload?.imageUrls && retryPayload.imageUrls.length > 0) {
-        targetImageUrls = retryPayload.imageUrls;
-      } else if (retryPayload?.attachmentIds && retryPayload.attachmentIds.length > 0) {
-        const matched = attachedImages.filter((a) => retryPayload.attachmentIds!.includes(a.id));
-        if (matched.length > 0) {
-          targetImageUrls = matched.map((a) => a.dataUrl);
-          targetAttachmentsMeta = extractAttachmentMeta(matched);
-          targetAttachmentIds = matched.map((a) => a.id);
-        }
-      } else if (msg.snapshotPreviewUrls && msg.snapshotPreviewUrls.length > 0) {
-        targetImageUrls = msg.snapshotPreviewUrls;
-        targetAttachmentsMeta = msg.attachmentsMeta ?? [];
-        targetAttachmentIds = msg.attachmentIds ?? [];
-      } else if (attachedImages.length > 0) {
-        targetImageUrls = attachedImages.map((a) => a.dataUrl);
-        targetAttachmentsMeta = extractAttachmentMeta(attachedImages);
-        targetAttachmentIds = attachedImages.map((a) => a.id);
-      }
-
-      if (
-        targetImageUrls.length === 0 &&
-        (retryPayload?.usedScreenSnapshot || !retryPayload) &&
-        liveTutorSettings.screenAwareness &&
-        liveTutorSettings.screenConsentGranted
-      ) {
-        const snap = await captureProAppViewport({
-          pageRoute: activeQuickDoubt?.pageRoute || currentRoute,
-          pageTitle: pageTitleToUse,
-        }).catch(() => null);
-        if (snap) {
-          targetImageUrls = [snap.imageDataUrl];
-          targetAttachmentsMeta = [{ id: 'viewport-snapshot', alt: 'Visible Pro screen snapshot' }];
-        }
-      }
-
-      const result = await generateVisualRectifyApi({
-        prompt: promptToUse,
-        selectedText: selectedTextToUse,
-        pageTitle: pageTitleToUse,
-        sectionTitle: sectionTitleToUse,
-        nearbyContext: nearbyContextToUse,
-        imageUrl: targetImageUrls[0],
-        imageUrls: targetImageUrls.length > 0 ? targetImageUrls : undefined,
-        attachmentsMeta: targetAttachmentsMeta.length > 0 ? targetAttachmentsMeta : undefined,
-        mode,
-      });
-
-      const patch: Partial<LiveTranscriptMessage> = {
-        visualRectify: result,
-        visualError: undefined,
-        ...(targetAttachmentIds.length > 0 ? { attachmentIds: targetAttachmentIds } : {}),
-        ...(targetAttachmentsMeta.length > 0 ? { attachmentsMeta: targetAttachmentsMeta } : {}),
-        ...(targetImageUrls.length > 0 ? { snapshotPreviewUrls: targetImageUrls } : {}),
-        ...(targetImageUrls[0] && result.highlights.length > 0
-          ? { snapshotPreviewUrl: targetImageUrls[0] }
-          : {}),
-      };
-      if (isVoiceTurn) {
-        updateLiveTranscriptMessage(msg.id, patch);
-      } else {
-        updateMiniChatMessage(msg.id, patch);
-      }
-    } catch (err) {
-      const message = formatGeminiErrorMessage(err, 'Could not generate visual card right now.');
-      const nextErrPayload = {
-        message,
-        prompt: promptToUse,
-        ...(mode ? { mode } : {}),
-        messageId: msg.id,
-        ...(retryPayload?.attachmentIds ? { attachmentIds: retryPayload.attachmentIds } : attachedImages.length > 0 ? { attachmentIds: attachedImages.map((a) => a.id) } : {}),
-        ...(retryPayload?.attachmentsMeta ? { attachmentsMeta: retryPayload.attachmentsMeta } : attachedImages.length > 0 ? { attachmentsMeta: extractAttachmentMeta(attachedImages) } : {}),
-        ...(retryPayload?.imageUrls ? { imageUrls: retryPayload.imageUrls } : attachedImages.length > 0 ? { imageUrls: attachedImages.map((a) => a.dataUrl) } : {}),
-        ...(selectedTextToUse ? { selectedText: selectedTextToUse } : {}),
-        ...(pageTitleToUse ? { pageTitle: pageTitleToUse } : {}),
-        ...(sectionTitleToUse ? { sectionTitle: sectionTitleToUse } : {}),
-        ...(nearbyContextToUse ? { nearbyContext: nearbyContextToUse } : {}),
-        stage: 'retry_required' as const,
-      };
-      if (isVoiceTurn) {
-        updateLiveTranscriptMessage(msg.id, { visualError: nextErrPayload });
-      } else {
-        updateMiniChatMessage(msg.id, { visualError: nextErrPayload });
-      }
-      addToast({
-        title: 'Retry required',
-        description: message,
-        tone: 'warning',
-      });
-    } finally {
-      setVisualLoadingId(null);
-    }
   };
 
   const startVoiceRecording = async () => {
@@ -1047,14 +1006,17 @@ export function AskProMiniChat({
       recorder.start(250);
       setIsRecording(true);
       setRecordingSeconds(0);
+      let elapsedSeconds = 0;
       recordingTimerRef.current = window.setInterval(() => {
-        setRecordingSeconds((prev) => {
-          if (prev >= 89) {
+        elapsedSeconds += 1;
+        if (elapsedSeconds >= 90) {
+          setRecordingSeconds(89);
+          if (recorder.state !== 'inactive') {
             recorder.stop();
-            return prev;
           }
-          return prev + 1;
-        });
+          return;
+        }
+        setRecordingSeconds(elapsedSeconds);
       }, 1000);
     } catch {
       cleanupRecordingResources();
@@ -1184,7 +1146,13 @@ export function AskProMiniChat({
                   <button
                     type="button"
                     onClick={() => {
+                      activeRequestIdRef.current += 1;
                       stopAudioPlayback();
+                      setIsSolving(false);
+                      setInputText('');
+                      setErrorMsg(null);
+                      setLastFailedQuery(null);
+                      setSavedMsgIds(new Set());
                       dismissAskProMiniChat();
                     }}
                     aria-label="Close and clear mini chat"
@@ -1332,8 +1300,28 @@ export function AskProMiniChat({
                 )}
 
                 {!activeQuickDoubt && unifiedMessages.length === 0 && !isSolving && (
-                  <div className="py-2 text-sm text-[#566177] dark:text-slate-300 leading-relaxed">
-                    Ask any question about <strong className="font-semibold text-[#172033] dark:text-white">{currentPageTitle}</strong>, attach an image, or tap the voice button below to talk with <strong className="font-semibold text-[#172033] dark:text-white">Voice Pro</strong>.
+                  <div className="space-y-3 py-1">
+                    <div className="text-sm text-[#566177] dark:text-slate-300 leading-relaxed">
+                      Ask any question about <strong className="font-semibold text-[#172033] dark:text-white">{currentPageTitle}</strong>, attach or paste an image, or tap the voice button below to talk with <strong className="font-semibold text-[#172033] dark:text-white">Voice Pro</strong>.
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {MINI_QUICK_ACTIONS.map((item) => (
+                        <button
+                          key={item.action}
+                          type="button"
+                          disabled={isSolving || isTranscribing}
+                          onClick={() =>
+                            void runMiniDoubtQuery({
+                              question: `${item.label}: ${currentPageTitle}`,
+                              action: item.action,
+                            })
+                          }
+                          className="min-h-[34px] px-3 py-1 rounded-lg border border-[#D4E0FA] dark:border-[#2B4173] bg-[#F5F8FF] dark:bg-[#131E38] hover:border-[#315FE8] text-xs font-semibold text-[#192D5A] dark:text-blue-200 hover:bg-[#EDF2FF] dark:hover:bg-[#1A2D55] transition-colors disabled:opacity-50"
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -1363,35 +1351,6 @@ export function AskProMiniChat({
                           <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#315FE8] animate-pulse align-middle rounded-xs" />
                         )}
                       </div>
-
-                      {msg.visualRectify && (
-                        <VisualExplanationCard
-                          result={msg.visualRectify}
-                          snapshotPreviewUrl={msg.snapshotPreviewUrl}
-                        />
-                      )}
-
-                      {msg.visualError && !msg.visualRectify && (
-                        <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30 px-3 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                            <span className="truncate">
-                              <strong className="font-semibold mr-1">
-                                {formatVisualProgressLabel('retry_required')}:
-                              </strong>
-                              {msg.visualError.message}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={visualLoadingId === msg.id || !isOnline}
-                            onClick={() => void handleVisualizeMessage(msg)}
-                            className="shrink-0 px-2.5 py-1 rounded-lg bg-white dark:bg-[#131C31] border border-amber-300 dark:border-amber-700 font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 disabled:opacity-50"
-                          >
-                            {visualLoadingId === msg.id ? 'Retrying...' : 'Retry'}
-                          </button>
-                        </div>
-                      )}
 
                       {!msg.isPartial && msg.followUps && msg.followUps.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -1448,26 +1407,29 @@ export function AskProMiniChat({
                               </>
                             )}
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveReplyToNotes(msg)}
+                            disabled={savedMsgIds.has(msg.id)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#315FE8] dark:hover:text-[#60A5FA] py-1 px-2 rounded-md disabled:cursor-default"
+                          >
+                            {savedMsgIds.has(msg.id) ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                <span className="text-emerald-600 dark:text-emerald-400">Saved</span>
+                              </>
+                            ) : (
+                              <>
+                                <BookmarkPlus className="w-3.5 h-3.5" />
+                                <span>Save</span>
+                              </>
+                            )}
+                          </button>
                         </div>
                       )}
                     </div>
                   );
                 })}
-
-                {visualProgressStage && (
-                  <div className="rounded-2xl border border-[#DCE5FD] dark:border-[#273B66] bg-[#F5F8FF] dark:bg-[#131E38] px-4 py-3 flex items-center gap-3 animate-pro-visual-enter">
-                    <Loader2 className="w-4 h-4 animate-spin text-[#315FE8] shrink-0" />
-                    <span className="text-xs font-semibold text-[#192D5A] dark:text-blue-200">
-                      {formatVisualProgressLabel(visualProgressStage)}...
-                    </span>
-                  </div>
-                )}
-
-                {!visualProgressStage && visualStatusLabel === 'ready' && (
-                  <div className="px-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                    {formatVisualProgressLabel('ready')}
-                  </div>
-                )}
 
                 {isSolving && (
                   <div className="flex items-center gap-2 text-xs font-medium text-[#64748B] dark:text-slate-400 px-1 py-1">
@@ -1481,15 +1443,37 @@ export function AskProMiniChat({
                     role="alert"
                     className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2"
                   >
-                    <span>{errorMsg}</span>
-                    <button
-                      type="button"
-                      onClick={() => setErrorMsg(null)}
-                      aria-label="Dismiss error"
-                      className="p-0.5"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    <span className="min-w-0">{errorMsg}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {lastFailedQuery && isOnline && !isSolving && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const retry = lastFailedQuery;
+                            void runMiniDoubtQuery({
+                              question: retry.question,
+                              action: retry.action,
+                              hideUserMessage: true,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#131C31] border border-rose-200 dark:border-rose-700 font-bold text-rose-700 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Retry</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg(null);
+                          setLastFailedQuery(null);
+                        }}
+                        aria-label="Dismiss error"
+                        className="p-0.5"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1515,6 +1499,16 @@ export function AskProMiniChat({
                           ? ` · ${syncedTutorAttachmentIds.length} synced with Voice Pro`
                           : ''}
                       </span>
+                      {attachedImages.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={handleClearAllAttachments}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline shrink-0"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Clear all</span>
+                        </button>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 overflow-x-auto pb-1">
                       {attachedImages.map((att, idx) => (
@@ -1591,8 +1585,9 @@ export function AskProMiniChat({
                         rows={1}
                         value={inputText}
                         onChange={(e) => setInputText(e.target.value)}
+                        onPaste={handleComposerPaste}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey) {
+                          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                             e.preventDefault();
                             handleSubmitText();
                           }
@@ -1603,7 +1598,9 @@ export function AskProMiniChat({
                             ? 'Transcribing voice...'
                             : isLiveConnected
                               ? 'Type to send to Voice Pro...'
-                              : 'Ask about this...'
+                              : attachedImages.length > 0
+                                ? 'Ask about this image...'
+                                : 'Ask about this...'
                         }
                         aria-label="Ask about selected text"
                         className="flex-1 min-w-0 min-h-[38px] max-h-[104px] py-1.5 pl-1 text-sm text-[#172033] dark:text-slate-100 placeholder:text-[#8E99AD] dark:placeholder:text-slate-500 bg-transparent outline-none resize-none leading-6"
@@ -1626,11 +1623,11 @@ export function AskProMiniChat({
                       )}
                     </div>
 
-                    {isLiveActiveOrConnecting || inputText.trim() ? (
+                    {isLiveActiveOrConnecting || inputText.trim() || attachedImages.length > 0 ? (
                       <button
                         type="button"
                         onClick={handleSubmitText}
-                        disabled={!inputText.trim() || isSolving || isTranscribing}
+                        disabled={(!inputText.trim() && attachedImages.length === 0) || isSolving || isTranscribing}
                         aria-label="Send doubt question"
                         className="w-11 h-11 rounded-full bg-[#192D5A] dark:bg-[#315FE8] hover:bg-[#315FE8] dark:hover:bg-[#2448C7] text-white inline-flex items-center justify-center shrink-0 shadow-[0_4px_12px_rgba(49,95,232,0.28)] disabled:opacity-40 transition-colors"
                       >

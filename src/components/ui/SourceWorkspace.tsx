@@ -113,6 +113,12 @@ export function SourceWorkspace({
                 id={textAreaId}
                 value={textValue}
                 onChange={(e) => onTextChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isSubmitDisabled) {
+                    e.preventDefault();
+                    onSubmit();
+                  }
+                }}
                 placeholder={textPlaceholder}
                 className="w-full min-h-[160px] sm:min-h-[195px] p-3.5 rounded-[12px] bg-[#FBFBFF] dark:bg-[#0E1628] border border-[#D9E0EC] dark:border-[#24324D] text-[14px] sm:text-[15px] leading-relaxed text-[#172033] dark:text-slate-100 placeholder:text-[#9AA4B5] dark:placeholder:text-slate-500 resize-y outline-none transition-all focus:bg-white dark:focus:bg-[#131C31] focus:border-[#315FE8] dark:focus:border-[#3B82F6] focus:ring-2 focus:ring-[#315FE8]/15"
               />

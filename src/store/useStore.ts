@@ -102,6 +102,145 @@ export interface QuizSet {
   requestedCount?: number;
 }
 
+export interface SavedPracticeProgress {
+  currentIndex: number;
+  answers: Record<string, string>;
+  submittedIds: string[];
+  flaggedIds: string[];
+  isFinished: boolean;
+  updatedAt: string;
+}
+
+const MAX_SAVED_PRACTICE_SESSIONS = 40;
+
+export function sanitizePracticeProgressMap(
+  raw: unknown
+): Record<string, SavedPracticeProgress> {
+  if (!raw || typeof raw !== 'object') return {};
+  const entries: Array<[string, SavedPracticeProgress]> = [];
+
+  for (const [sessionId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!sessionId.trim() || !value || typeof value !== 'object') continue;
+    const item = value as Record<string, unknown>;
+    const answers: Record<string, string> = {};
+    if (item.answers && typeof item.answers === 'object') {
+      for (const [qId, ans] of Object.entries(item.answers as Record<string, unknown>)) {
+        if (qId && typeof ans === 'string') {
+          answers[qId] = ans;
+        }
+      }
+    }
+    const submittedIds = Array.isArray(item.submittedIds)
+      ? Array.from(
+          new Set(item.submittedIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+        )
+      : [];
+    const flaggedIds = Array.isArray(item.flaggedIds)
+      ? Array.from(
+          new Set(item.flaggedIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+        )
+      : [];
+    const currentIndex =
+      typeof item.currentIndex === 'number' && Number.isFinite(item.currentIndex) && item.currentIndex >= 0
+        ? Math.floor(item.currentIndex)
+        : 0;
+    const isFinished = Boolean(item.isFinished);
+    const updatedAt =
+      typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : new Date().toISOString();
+
+    entries.push([
+      sessionId,
+      {
+        currentIndex,
+        answers,
+        submittedIds,
+        flaggedIds,
+        isFinished,
+        updatedAt,
+      },
+    ]);
+  }
+
+  entries.sort((a, b) => b[1].updatedAt.localeCompare(a[1].updatedAt));
+  return Object.fromEntries(entries.slice(0, MAX_SAVED_PRACTICE_SESSIONS));
+}
+
+export interface SavedExamDraft {
+  answers: Record<number, string>;
+  flaggedIndices: number[];
+  currentQIndex: number;
+  secondsRemaining: number;
+  elapsedSeconds: number;
+  durationMinutes: number;
+  updatedAt: string;
+}
+
+const MAX_SAVED_EXAM_DRAFTS = 20;
+
+export function sanitizeExamDraftsMap(
+  raw: unknown
+): Record<string, SavedExamDraft> {
+  if (!raw || typeof raw !== 'object') return {};
+  const entries: Array<[string, SavedExamDraft]> = [];
+
+  for (const [quizId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!quizId.trim() || !value || typeof value !== 'object') continue;
+    const item = value as Record<string, unknown>;
+    const answers: Record<number, string> = {};
+    if (item.answers && typeof item.answers === 'object') {
+      for (const [key, ans] of Object.entries(item.answers as Record<string, unknown>)) {
+        const idx = Number(key);
+        if (Number.isInteger(idx) && idx >= 0 && typeof ans === 'string') {
+          answers[idx] = ans;
+        }
+      }
+    }
+    const flaggedIndices = Array.isArray(item.flaggedIndices)
+      ? Array.from(
+          new Set(
+            item.flaggedIndices.filter(
+              (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+            )
+          )
+        )
+      : [];
+    const currentQIndex =
+      typeof item.currentQIndex === 'number' && Number.isFinite(item.currentQIndex) && item.currentQIndex >= 0
+        ? Math.floor(item.currentQIndex)
+        : 0;
+    const secondsRemaining =
+      typeof item.secondsRemaining === 'number' && Number.isFinite(item.secondsRemaining) && item.secondsRemaining >= 0
+        ? Math.floor(item.secondsRemaining)
+        : 0;
+    const elapsedSeconds =
+      typeof item.elapsedSeconds === 'number' && Number.isFinite(item.elapsedSeconds) && item.elapsedSeconds >= 0
+        ? Math.floor(item.elapsedSeconds)
+        : 0;
+    const durationMinutes =
+      typeof item.durationMinutes === 'number' && Number.isFinite(item.durationMinutes) && item.durationMinutes > 0
+        ? Math.floor(item.durationMinutes)
+        : 30;
+    const updatedAt =
+      typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : new Date().toISOString();
+
+    entries.push([
+      quizId,
+      {
+        answers,
+        flaggedIndices,
+        currentQIndex,
+        secondsRemaining,
+        elapsedSeconds,
+        durationMinutes,
+        updatedAt,
+      },
+    ]);
+  }
+
+  entries.sort((a, b) => b[1].updatedAt.localeCompare(a[1].updatedAt));
+  return Object.fromEntries(entries.slice(0, MAX_SAVED_EXAM_DRAFTS));
+}
+
 export function normalizePersistedQuizQuestion(raw: unknown, idx: number): MCQ | null {
   if (!raw || typeof raw !== 'object') return null;
   const q = raw as Record<string, unknown>;
@@ -391,7 +530,7 @@ const DEFAULT_LIVE_TUTOR_SETTINGS: LiveTutorSettings = {
   liveVoice: true,
   screenAwareness: false,
   persistentMemory: true,
-  visualExplanations: true,
+  visualExplanations: false,
   screenConsentGranted: false,
 };
 
@@ -399,6 +538,8 @@ interface AppState {
   notes: Note[];
   flashcardSets: FlashcardSet[];
   quizSets: QuizSet[];
+  practiceProgress: Record<string, SavedPracticeProgress>;
+  examDrafts: Record<string, SavedExamDraft>;
   pendingSummaries: PendingSummary[];
   studyChatMessages: StudyChatMessage[];
   studyRoadmap: StudyRoadmap | null;
@@ -476,10 +617,16 @@ interface AppState {
   restoreNote: (note: Note, index?: number) => void;
   clearLibrary: () => void;
   addFlashcardSet: (set: FlashcardSet) => void;
+  deleteFlashcardSet: (id: string) => void;
+  restoreFlashcardSet: (set: FlashcardSet, index?: number) => void;
   setFlashcardMastery: (setId: string, cardId: string, mastery: FlashcardMastery) => void;
   resetFlashcardSetMastery: (setId: string) => void;
   addQuizSet: (set: QuizSet) => void;
   deleteQuizSet: (id: string) => void;
+  savePracticeProgress: (sessionId: string, progress: SavedPracticeProgress) => void;
+  clearPracticeProgress: (sessionId: string) => void;
+  saveExamDraft: (quizId: string, draft: SavedExamDraft) => void;
+  clearExamDraft: (quizId: string) => void;
   enqueueSummary: (item: Omit<PendingSummary, 'id' | 'status'>) => void;
   updateQueuedSummaryStatus: (id: string, status: PendingSummary['status'], error?: string) => void;
   removeQueuedSummary: (id: string) => void;
@@ -493,6 +640,8 @@ export const useStore = create<AppState>()(
       notes: [],
       flashcardSets: [],
       quizSets: [],
+      practiceProgress: {},
+      examDrafts: {},
       pendingSummaries: [],
       studyChatMessages: [],
       studyRoadmap: null,
@@ -807,11 +956,16 @@ export const useStore = create<AppState>()(
           ),
         })),
       deleteNote: (id) =>
-        set((state) => ({
-          notes: state.notes.filter((n) => n.id !== id),
-          activeChatSessionId:
-            state.activeChatSessionId === id ? null : state.activeChatSessionId,
-        })),
+        set((state) => {
+          const nextProgress = { ...state.practiceProgress };
+          delete nextProgress[id];
+          return {
+            notes: state.notes.filter((n) => n.id !== id),
+            practiceProgress: nextProgress,
+            activeChatSessionId:
+              state.activeChatSessionId === id ? null : state.activeChatSessionId,
+          };
+        }),
       restoreNote: (note, index) =>
         set((state) => {
           if (state.notes.some((n) => n.id === note.id)) {
@@ -830,10 +984,50 @@ export const useStore = create<AppState>()(
           notes: [],
           flashcardSets: [],
           quizSets: [],
+          practiceProgress: {},
+          examDrafts: {},
           pendingSummaries: [],
           activeChatSessionId: null,
           activeFlashcardSetId: null,
           activeQuizSetId: null,
+        }),
+      savePracticeProgress: (sessionId, progress) =>
+        set((state) => {
+          if (!sessionId.trim()) return state;
+          const next = sanitizePracticeProgressMap({
+            ...state.practiceProgress,
+            [sessionId]: {
+              ...progress,
+              updatedAt: progress.updatedAt || new Date().toISOString(),
+            },
+          });
+          return { practiceProgress: next };
+        }),
+      clearPracticeProgress: (sessionId) =>
+        set((state) => {
+          if (!sessionId || !(sessionId in state.practiceProgress)) return state;
+          const next = { ...state.practiceProgress };
+          delete next[sessionId];
+          return { practiceProgress: next };
+        }),
+      saveExamDraft: (quizId, draft) =>
+        set((state) => {
+          if (!quizId.trim()) return state;
+          const next = sanitizeExamDraftsMap({
+            ...state.examDrafts,
+            [quizId]: {
+              ...draft,
+              updatedAt: draft.updatedAt || new Date().toISOString(),
+            },
+          });
+          return { examDrafts: next };
+        }),
+      clearExamDraft: (quizId) =>
+        set((state) => {
+          if (!quizId || !(quizId in state.examDrafts)) return state;
+          const next = { ...state.examDrafts };
+          delete next[quizId];
+          return { examDrafts: next };
         }),
       addFlashcardSet: (flashcardSet) =>
         set((state) => ({
@@ -850,6 +1044,24 @@ export const useStore = create<AppState>()(
           ],
           activeFlashcardSetId: flashcardSet.id,
         })),
+      deleteFlashcardSet: (id) =>
+        set((state) => ({
+          flashcardSets: state.flashcardSets.filter((s) => s.id !== id),
+          activeFlashcardSetId: state.activeFlashcardSetId === id ? null : state.activeFlashcardSetId,
+        })),
+      restoreFlashcardSet: (flashcardSet, index) =>
+        set((state) => {
+          if (state.flashcardSets.some((s) => s.id === flashcardSet.id)) {
+            return state;
+          }
+          const next = [...state.flashcardSets];
+          if (typeof index === 'number' && index >= 0 && index <= next.length) {
+            next.splice(index, 0, flashcardSet);
+          } else {
+            next.unshift(flashcardSet);
+          }
+          return { flashcardSets: next };
+        }),
       setFlashcardMastery: (setId, cardId, mastery) =>
         set((state) => ({
           flashcardSets: state.flashcardSets.map((s) =>
@@ -886,10 +1098,15 @@ export const useStore = create<AppState>()(
           activeQuizSetId: quizSet.id,
         })),
       deleteQuizSet: (id) =>
-        set((state) => ({
-          quizSets: state.quizSets.filter((q) => q.id !== id),
-          activeQuizSetId: state.activeQuizSetId === id ? null : state.activeQuizSetId,
-        })),
+        set((state) => {
+          const nextDrafts = { ...state.examDrafts };
+          delete nextDrafts[id];
+          return {
+            quizSets: state.quizSets.filter((q) => q.id !== id),
+            examDrafts: nextDrafts,
+            activeQuizSetId: state.activeQuizSetId === id ? null : state.activeQuizSetId,
+          };
+        }),
       enqueueSummary: (item) =>
         set((state) => ({
           pendingSummaries: [
@@ -937,6 +1154,8 @@ export const useStore = create<AppState>()(
         })),
         flashcardSets: state.flashcardSets,
         quizSets: state.quizSets,
+        practiceProgress: state.practiceProgress,
+        examDrafts: state.examDrafts,
         pendingSummaries: state.pendingSummaries,
         studyChatMessages: sanitizeChatMessagesForStorage(state.studyChatMessages),
         studyRoadmap: state.studyRoadmap,
@@ -1056,6 +1275,8 @@ export const useStore = create<AppState>()(
               }))
           : [];
         const safeQuizSets: QuizSet[] = sanitizePersistedQuizSets(persisted.quizSets);
+        const safePracticeProgress = sanitizePracticeProgressMap(persisted.practiceProgress);
+        const safeExamDrafts = sanitizeExamDraftsMap(persisted.examDrafts);
         const safeStudyChatMessages = sanitizeMessages(persisted.studyChatMessages);
         const rawRoadmap = persisted.studyRoadmap;
         const safeStudyRoadmap: StudyRoadmap | null =
@@ -1153,10 +1374,7 @@ export const useStore = create<AppState>()(
             typeof rawTutorSettings.persistentMemory === 'boolean'
               ? rawTutorSettings.persistentMemory
               : DEFAULT_LIVE_TUTOR_SETTINGS.persistentMemory,
-          visualExplanations:
-            typeof rawTutorSettings.visualExplanations === 'boolean'
-              ? rawTutorSettings.visualExplanations
-              : DEFAULT_LIVE_TUTOR_SETTINGS.visualExplanations,
+          visualExplanations: false,
           screenConsentGranted:
             typeof rawTutorSettings.screenConsentGranted === 'boolean'
               ? rawTutorSettings.screenConsentGranted
@@ -1182,6 +1400,8 @@ export const useStore = create<AppState>()(
           notes: mergedNotes,
           flashcardSets: safeFlashcardSets,
           quizSets: safeQuizSets,
+          practiceProgress: safePracticeProgress,
+          examDrafts: safeExamDrafts,
           pendingSummaries: Array.isArray(persisted.pendingSummaries) ? persisted.pendingSummaries : [],
           studyChatMessages: safeStudyChatMessages,
           studyRoadmap: safeStudyRoadmap && safeStudyRoadmap.steps.length > 0 ? safeStudyRoadmap : null,

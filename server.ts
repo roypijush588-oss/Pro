@@ -75,4 +75,7 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((err: unknown) => {
+  console.error('Failed to start server:', err instanceof Error ? err.message : 'Unknown error');
+  process.exit(1);
+});

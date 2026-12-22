@@ -104,45 +104,13 @@
       .animate-gemini-breathe {
         animation: gemini-orb-breathe 3.2s ease-in-out infinite;
       }
-      @keyframes pro-visual-enter {
-        from {
-          opacity: 0;
-          transform: translateY(6px);
-        }
-        to {
-          opacity: 1;
-          transform: translateY(0);
-        }
-      }
-      .animate-pro-visual-enter {
-        animation: pro-visual-enter 220ms cubic-bezier(0.22, 1, 0.36, 1);
-      }
       @media (prefers-reduced-motion: reduce) {
         .animate-gemini-spin,
-        .animate-gemini-breathe,
-        .animate-pro-visual-enter {
+        .animate-gemini-breathe {
           animation: none !important;
         }
       }
     </style>
-    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-    <script>
-      window.MathJax = {
-        tex: {
-          inlineMath: [['\\(', '\\)']],
-          displayMath: [['\\[', '\\]']],
-          processEscapes: true,
-        },
-        options: {
-          ignoreHtmlClass: 'tex2jax_ignore|katex|katex-display',
-        },
-      };
-    </script>
-    <script
-      id="MathJax-script"
-      async
-      src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
-    ></script>
     <style>
       .formula-box {
         background-color: #E9F6F1;
@@ -230,24 +198,6 @@
         color: #60A5FA;
       }
     </style>
-    <script type="importmap">
-      {
-        "imports": {
-          "react/": "https://esm.sh/react@^19.2.4/",
-          "react": "https://esm.sh/react@^19.2.4",
-          "react-dom/": "https://esm.sh/react-dom@^19.2.4/",
-          "jspdf": "https://esm.sh/jspdf@^2.5.1",
-          "html2canvas": "https://esm.sh/html2canvas@^1.4.1",
-          "mermaid": "https://esm.sh/mermaid@10"
-        }
-      }
-    </script>
-    <link
-      rel="stylesheet"
-      href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"
-      integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV"
-      crossorigin="anonymous"
-    />
   </head>
   <body class="bg-[#F5F7FB] dark:bg-[#09101D] text-[#172033] dark:text-slate-100 antialiased">
     <div id="root"></div>

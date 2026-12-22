@@ -5,7 +5,9 @@ import {
   ArrowRight,
   Bookmark,
   BookmarkCheck,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   HelpCircle,
   MessageCircle,
@@ -16,7 +18,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { exportElementToPdf } from '../lib/pdfExport';
 import { generateStructuredQuestions, chatWithSummary, formatGeminiErrorMessage } from '../lib/gemini';
 import { MAX_UPLOAD_IMAGES, prepareMultipleImageDataUrls } from '../lib/imageUtils';
 import { normalizeComparableAnswer } from '../lib/mathText';
@@ -98,6 +100,20 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
   const [activeCategoryId, setActiveCategoryId] = useState<string>('ALL');
   const [expandedQuestion, setExpandedQuestion] = useState<string | null>(null);
   const [savedQuestions, setSavedQuestions] = useState<Set<string>>(() => loadSavedQuestionIds());
+  const [copiedSet, setCopiedSet] = useState(false);
+
+  const handleCopySet = async () => {
+    if (!data) return;
+    const markdown = formatStructuredQuestionsMarkdown(data.categories);
+    if (!markdown) return;
+    try {
+      await navigator.clipboard.writeText(markdown);
+      setCopiedSet(true);
+      window.setTimeout(() => setCopiedSet(false), 2000);
+    } catch {
+      // Clipboard API unavailable in restricted context
+    }
+  };
 
   const downloadPDF = () => {
     if (!data) return;
@@ -166,16 +182,14 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
       });
     });
 
-    html2pdf()
-      .set({
-        margin: 0.5,
-        filename: 'question_bank.pdf',
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2 },
-        jsPDF: { unit: 'in' as const, format: 'letter', orientation: 'portrait' as const },
-      })
-      .from(container)
-      .save();
+    exportElementToPdf({
+      element: container,
+      filename: 'question_bank',
+      margin: 0.5,
+      onError: () => {
+        setErrorMessage('Could not export PDF right now. Please try again.');
+      },
+    });
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -457,8 +471,20 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
               <>
                 <button
                   type="button"
+                  onClick={() => void handleCopySet()}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] sm:min-h-[36px] px-[10px] sm:px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[10px] sm:text-[11px] font-bold hover:border-[#C3CDE0]"
+                >
+                  {copiedSet ? (
+                    <Check className="w-3.5 h-3.5 text-[#187B62] dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {copiedSet ? 'Copied' : 'Copy set'}
+                </button>
+                <button
+                  type="button"
                   onClick={downloadPDF}
-                  className="inline-flex items-center gap-1.5 min-h-[34px] sm:min-h-[36px] px-[10px] sm:px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[10px] sm:text-[11px] font-bold"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] sm:min-h-[36px] px-[10px] sm:px-[13px] rounded-[10px] border border-[#D9E0EC] dark:border-[#24324D] bg-white dark:bg-[#131C31] text-[#4F5B72] dark:text-slate-200 text-[10px] sm:text-[11px] font-bold hover:border-[#C3CDE0]"
                 >
                   <Download className="w-3.5 h-3.5" />
                   PDF
@@ -528,7 +554,7 @@ export function QuestionGenerator({ onStartPractice }: QuestionGeneratorProps) {
                   setExpandedQuestion(null);
                   setShowGenerator(true);
                 }}
-                className="ml-auto px-[10px] py-[6px] rounded-[20px] text-[9px] font-bold bg-[#EDF2FF] text-[#315FE8]"
+                className="ml-auto px-[10px] py-[6px] rounded-[20px] text-[9px] font-bold bg-[#EDF2FF] dark:bg-blue-500/15 text-[#315FE8] dark:text-blue-300 hover:bg-[#DFE8FF] dark:hover:bg-blue-500/25 transition-colors"
               >
                 New set
               </button>

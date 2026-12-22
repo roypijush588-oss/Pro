@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BookOpen,
   Calculator,
+  CalendarCheck,
   CheckCircle2,
   ChevronRight,
   ClipboardCheck,
@@ -122,6 +123,8 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
     notes,
     flashcardSets,
     quizSets,
+    practiceProgress,
+    examDrafts,
     studyActivity,
     setActiveFlashcardSetId,
     setActiveQuizSetId,
@@ -175,12 +178,21 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
     const items: JumpBackItem[] = [];
 
     for (const note of notes) {
-      const ts = Date.parse(note.date);
+      const noteTs = Date.parse(note.date);
+      const progress = practiceProgress[note.id];
+      const progressTs =
+        progress && !progress.isFinished && progress.submittedIds.length > 0
+          ? Date.parse(progress.updatedAt)
+          : NaN;
+      const sortTime = Math.max(
+        Number.isFinite(noteTs) ? noteTs : 0,
+        Number.isFinite(progressTs) ? progressTs : 0
+      );
       items.push({
         kind: 'note',
         id: `note-${note.id}`,
         title: note.title,
-        sortTime: Number.isFinite(ts) ? ts : 0,
+        sortTime,
         note,
       });
     }
@@ -203,22 +215,25 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
 
     for (const quiz of quizSets) {
       const ts = Date.parse(quiz.updatedAt || '');
+      const draft = examDrafts[quiz.id];
+      const draftTs = draft ? Date.parse(draft.updatedAt) : NaN;
       const fallbackNum = Number(quiz.id);
+      const baseTs = Number.isFinite(ts)
+        ? ts
+        : Number.isFinite(fallbackNum) && fallbackNum > 1_000_000_000_000
+          ? fallbackNum
+          : 0;
       items.push({
         kind: 'quiz',
         id: `quiz-${quiz.id}`,
         title: quiz.title,
-        sortTime: Number.isFinite(ts)
-          ? ts
-          : Number.isFinite(fallbackNum) && fallbackNum > 1_000_000_000_000
-            ? fallbackNum
-            : 0,
+        sortTime: Math.max(baseTs, Number.isFinite(draftTs) ? draftTs : 0),
         quiz,
       });
     }
 
     return items.sort((a, b) => b.sortTime - a.sortTime);
-  }, [notes, flashcardSets, quizSets]);
+  }, [notes, flashcardSets, quizSets, practiceProgress, examDrafts]);
 
   const subjectProgressRows = useMemo(() => {
     return SUBJECT_TRACKERS.map((subj) => {
@@ -265,6 +280,12 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
       label: 'Homework',
       subtitle: 'Step by step',
       icon: <Calculator className="w-[16px] h-[16px]" />,
+    },
+    {
+      tab: 'revision',
+      label: 'Revision',
+      subtitle: 'Weekly plan',
+      icon: <CalendarCheck className="w-[16px] h-[16px]" />,
     },
   ];
 
@@ -662,6 +683,14 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
                 if (item.kind === 'note') {
                   const origin = inferHistoryOrigin(item.note);
                   const meta = HISTORY_ORIGIN_META[origin];
+                  const savedProgress = practiceProgress[item.note.id];
+                  const totalQ = item.note.practiceQuestions?.length ?? 0;
+                  const answeredQ = savedProgress?.submittedIds.length ?? 0;
+                  const hasPracticeResume = Boolean(
+                    savedProgress && !savedProgress.isFinished && answeredQ > 0
+                  );
+                  const practicePct =
+                    totalQ > 0 ? Math.min(100, Math.round((answeredQ / totalQ) * 100)) : 0;
                   return (
                     <motion.button
                       key={item.id}
@@ -678,8 +707,18 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
                           {item.title}
                         </b>
                         <span className="block text-[9px] text-[#748097] dark:text-slate-400 mt-[2px] truncate">
-                          {meta.label} · {formatHistoryTimestamp(item.note.date)}
+                          {hasPracticeResume
+                            ? `Resume · ${answeredQ}${totalQ > 0 ? `/${totalQ}` : ''} answered`
+                            : `${meta.label} · ${formatHistoryTimestamp(item.note.date)}`}
                         </span>
+                        {hasPracticeResume && totalQ > 0 && (
+                          <div className="h-[4px] rounded-[20px] bg-[#E9EDF5] dark:bg-[#1E2B45] overflow-hidden mt-[7px]">
+                            <div
+                              className="h-full rounded-[20px] bg-[#315FE8]"
+                              style={{ width: `${practicePct}%` }}
+                            />
+                          </div>
+                        )}
                       </div>
                       <span className="w-[31px] h-[31px] rounded-full border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#162038] grid place-items-center text-[#315FE8] text-[16px] shrink-0">
                         ›
@@ -724,6 +763,13 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
                   );
                 }
 
+                const draft = examDrafts[item.quiz.id];
+                const totalExamQ = item.quiz.questions.length;
+                const answeredExamQ = draft
+                  ? Object.values(draft.answers).filter((v) => v.trim().length > 0).length
+                  : 0;
+                const examPct =
+                  totalExamQ > 0 ? Math.min(100, Math.round((answeredExamQ / totalExamQ) * 100)) : 0;
                 return (
                   <motion.button
                     key={item.id}
@@ -740,8 +786,18 @@ export function StudyHub({ onNavigate, onOpenNote, onResumeChat }: StudyHubProps
                         {item.title}
                       </b>
                       <span className="block text-[9px] text-[#748097] dark:text-slate-400 mt-[2px] truncate">
-                        Mock Exam · {item.quiz.questions.length} questions
+                        {draft
+                          ? `Resume · ${answeredExamQ}/${totalExamQ} answered`
+                          : `Mock Exam · ${totalExamQ} questions`}
                       </span>
+                      {draft && totalExamQ > 0 && (
+                        <div className="h-[4px] rounded-[20px] bg-[#E9EDF5] dark:bg-[#1E2B45] overflow-hidden mt-[7px]">
+                          <div
+                            className="h-full rounded-[20px] bg-[#7954C7]"
+                            style={{ width: `${examPct}%` }}
+                          />
+                        </div>
+                      )}
                     </div>
                     <span className="w-[31px] h-[31px] rounded-full border border-[#E7EBF3] dark:border-[#24324D] bg-white dark:bg-[#162038] grid place-items-center text-[#315FE8] text-[16px] shrink-0">
                       ›
